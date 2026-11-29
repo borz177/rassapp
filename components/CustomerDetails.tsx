@@ -1,10 +1,9 @@
 import CopyablePhone from './CopyablePhone';
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import SaleActionsMenu from './SaleActionsMenu';
 import { UserX } from 'lucide-react';
-import { useWatchlistSubmitAccess } from '../src/hooks/useWatchlistSubmitAccess';
-import WatchlistQuickAddSheet from './WatchlistQuickAddSheet';
+import { watchlistCanRequestAccess, watchlistCanSubmit, type WatchlistStatus } from '../src/watchlist';
 import {Customer, Sale, Payment, Account, Investor, AppSettings, CustomerDocument, User, Supplier, Task, RetailSale} from '../types';
 import { ICONS } from '../constants';
 import TopBarBack from './TopBarBack';
@@ -15,6 +14,8 @@ import { formatCurrency, formatDate, normalizePhoneForWhatsApp, retailCashIn, re
 import { fundingShares } from '../src/funding';
 import { offlineStorage } from '../services/offlineStorage';
 import { api, API_URL } from '../services/api';
+
+const WatchlistQuickAddSheet = lazy(() => import('./WatchlistQuickAddSheet'));
 
 interface CustomerDetailsProps {
   customer: Customer;
@@ -32,6 +33,7 @@ interface CustomerDetailsProps {
   initialSaleDirect?: boolean;
   onDeleteCustomer?: (customerId: string) => void;
   user?: User | null;
+  watchlistStatus?: WatchlistStatus | null;
   suppliers?: Supplier[];
   onPaySupplier?: (sale: Sale) => void;
   onCreateTask?: (draft: Partial<Task>) => void;
@@ -51,13 +53,13 @@ interface CustomerDetailsProps {
 const CustomerDetails: React.FC<CustomerDetailsProps> = ({
     customer, sales, accounts, investors, appSettings, onBack,
     onInitiatePayment, onUndoPayment, onEditPayment, onUpdateCustomer,
-    initialSaleId, initialSaleDirect = true, onDeleteCustomer, user, suppliers, onPaySupplier, onCreateTask,
+    initialSaleId, initialSaleDirect = true, onDeleteCustomer, user, watchlistStatus, suppliers, onPaySupplier, onCreateTask,
     onDeleteSale, contractTemplatesAllowed,
     retailSales = [], onInitiateRetailPayment
 }) => {
     const supplierList: Supplier[] = suppliers || [];
     const isEmployee = user?.role === 'employee';
-    const watchlistAllowed = useWatchlistSubmitAccess(user);
+    const watchlistAllowed = watchlistCanRequestAccess(user) && watchlistCanSubmit(watchlistStatus);
     const [watchlistOpen, setWatchlistOpen] = useState(false);
     const canWatchlist = watchlistAllowed && !customer.id.startsWith('system_');
     useEffect(() => setWatchlistOpen(false), [user?.id, customer.id]);
@@ -1091,7 +1093,7 @@ ${customer.name}!
                 {(close: () => void) => renderSale(selectedSale, initialSaleDirect && !!initialSaleId && selectedSale.id === initialSaleId ? onBack : close)}
             </SubPage>
         )}
-        {watchlistOpen && user && canWatchlist && <WatchlistQuickAddSheet userId={user.id} customerId={customer.id} onClose={() => setWatchlistOpen(false)} />}
+        {watchlistOpen && user && canWatchlist && <Suspense fallback={null}><WatchlistQuickAddSheet userId={user.id} customerId={customer.id} onClose={() => setWatchlistOpen(false)} /></Suspense>}
         </>
     );
 };

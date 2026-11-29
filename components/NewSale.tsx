@@ -1180,16 +1180,25 @@ if (mode === 'CASH') {
         </div>
 
         <div className="bg-white dark:bg-slate-800 p-4 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm">
-          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Касса (Приход)</label>
-          <select required
-                  className="w-full p-3 bg-white dark:bg-slate-900 border rounded-lg outline-none text-slate-900 dark:text-white border-slate-300 dark:border-slate-600"
-                  value={formData.accountId}
-                  onChange={e => setFormData(prev => ({ ...prev, accountId: e.target.value }))}>
-            {/* Скрытые счета не предлагаем, но уже выбранный оставляем — иначе при
-                редактировании договора со скрытым счётом значение слетело бы на чужой */}
-            {accounts.filter(a => !a.isArchived || a.id === formData.accountId)
-                     .map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-          </select>
+          <label htmlFor="sale-account" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Касса (Приход)</label>
+          <div className="flex items-center rounded-lg border border-slate-300 bg-white focus-within:border-indigo-500 dark:border-slate-600 dark:bg-slate-900">
+            <select id="sale-account" required
+                    className="min-w-0 flex-1 rounded-lg bg-transparent p-3 outline-none text-slate-900 dark:text-white"
+                    value={formData.accountId}
+                    onChange={e => setFormData(prev => ({ ...prev, accountId: e.target.value }))}>
+              {/* Скрытые счета не предлагаем, но уже выбранный оставляем — иначе при
+                  редактировании договора со скрытым счётом значение слетело бы на чужой */}
+              {accounts.filter(a => !a.isArchived || a.id === formData.accountId)
+                       .map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+            </select>
+            {coFundPossible && !fundingLocked && (
+              <button type="button" aria-label="Добавить счёт" title="Добавить счёт для закупа"
+                      onClick={() => setFundingExtra([...fundingExtra, { accountId: '', amount: '' }])}
+                      className="mr-1.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white transition hover:bg-indigo-500 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900">
+                {ICONS.Add}
+              </button>
+            )}
+          </div>
 
           {coFundPossible && !formData.id && fundingExtra.length === 0 && buyTotal > 0 && (accountBalances[formData.accountId] ?? Infinity) < buyTotal && (
             <p className="text-xs text-amber-700 dark:text-amber-400 mt-2">
@@ -1197,7 +1206,7 @@ if (mode === 'CASH') {
             </p>
           )}
 
-          {coFundPossible && (fundingExtra.length > 0 ? (
+          {coFundPossible && fundingExtra.length > 0 && (
             <div className="mt-3 space-y-2">
               <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide">Финансирование закупа</p>
               <div className="flex items-center justify-between gap-2 text-sm px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900/50">
@@ -1225,20 +1234,11 @@ if (mode === 'CASH') {
                 </div>
               ))}
               {fundingError && <p className="text-xs text-rose-600 dark:text-rose-400">{fundingError}</p>}
-              {!fundingLocked && (
-                <button type="button" onClick={() => setFundingExtra([...fundingExtra, { accountId: '', amount: '' }])}
-                        className="text-xs font-bold text-indigo-600 dark:text-indigo-400">+ Ещё счёт</button>
-              )}
               <p className="text-[11px] text-slate-400 dark:text-slate-500 leading-snug">
                 Платежи клиента и прибыль делятся между счетами в этих долях.{isFinancialLocked ? ' По договору уже есть платежи — доли не меняются.' : !coFundingAllowed ? (coFundingPlanAllowed ? ' Чтобы изменить доли, включите «Закуп с нескольких счетов» в настройках.' : ' Изменить доли можно на тарифах «Бизнес» и «Бизнес Pro».') : ''}
               </p>
             </div>
-          ) : !fundingLocked && (
-            <button type="button" onClick={() => setFundingExtra([{ accountId: '', amount: '' }])}
-                    className="mt-2 text-xs font-bold text-indigo-600 dark:text-indigo-400">
-              + Добавить счёт — закуп с нескольких счетов
-            </button>
-          ))}
+          )}
         </div>
 
         {showSupplierField && (

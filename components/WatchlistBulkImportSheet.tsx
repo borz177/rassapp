@@ -61,10 +61,11 @@ export default function WatchlistBulkImportSheet({ userId, request, onClose, onS
       {!preview ? <>
         <WatchlistField label="Вставьте список">
           <textarea className={wlInput} value={text} rows={7} maxLength={120000} disabled={busy} spellCheck={false} autoComplete="off"
-            placeholder="Иванов Иван Иванович 17.04.1988 Длительная просрочка"
+            placeholder={'Иванов Иван Иванович Длительная просрочка\nПетров Пётр Петрович 17.04.1988 Неисполнение обязательств'}
             onChange={e => { setText(e.target.value); resetPreview(); }} />
         </WatchlistField>
-        <p className="text-xs text-slate-500 dark:text-slate-400">До 100 строк. Вставьте из Excel или напишите через пробелы. Порядок полей — ФИО, дата рождения, причина.</p>
+        <p className="text-xs text-slate-500 dark:text-slate-400">До 100 строк, каждый клиент с новой строки. Дата рождения необязательна: укажите ФИО и причину или только ФИО и выберите общую причину ниже. Из Excel можно вставить два столбца — ФИО и причина; дату или год добавьте между ними, если известны.</p>
+        <p className="text-xs text-slate-500 dark:text-slate-400">Через пробелы можно указать «Длительная просрочка» или «Неисполнение обязательств». Произвольное описание без даты отделите от ФИО табуляцией или знаком « — ».</p>
         <WatchlistField label="Причина для строк без причины">
           <select className={wlInput} value={defaultReason} disabled={busy} onChange={e => { setDefaultReason(e.target.value); resetPreview(); }}>
             <option value="">Не задана</option>
@@ -85,9 +86,9 @@ export default function WatchlistBulkImportSheet({ userId, request, onClose, onS
           <ul className="max-h-64 divide-y divide-slate-200 overflow-auto rounded-xl border border-slate-200 text-sm dark:divide-slate-700 dark:border-slate-700">
             {rows.map(row => <li key={row.number} className="space-y-1 break-words px-3 py-2">
               {'error' in row ? <p className="text-red-700 dark:text-red-300">Строка {row.number} · {row.error}</p> : <>
-                <p className="font-medium">{row.name}{row.birthYear && ` · ${watchlistBirthDateLabel(row)}`}</p>
+                <p className="font-medium">{row.name} · {watchlistBirthDateLabel(row)}</p>
                 <p className="text-xs text-slate-500 dark:text-slate-400">{row.reason === 'other' ? row.reasonDetails : WATCHLIST_REASONS[row.reason]}</p>
-                {row.duplicate && <p className="text-xs text-amber-700 dark:text-amber-300">Совпали ФИО и дата или год рождения. Строка будет пропущена.</p>}
+                {row.duplicate && <p className="text-xs text-amber-700 dark:text-amber-300">{row.birthYear ? 'Совпали ФИО и дата или год рождения.' : 'Запись с таким ФИО без даты рождения уже есть.'} Строка будет пропущена.</p>}
                 {!row.duplicate && row.review && <p className="text-xs text-amber-700 dark:text-amber-300">Запись требует проверки из-за предыдущего решения.</p>}
               </>}
             </li>)}

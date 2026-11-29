@@ -5314,6 +5314,7 @@ if (!user && !showSplash) {
                       onDeleteSale={handleDeleteSale}
                       readOnly={isInvestor}
                       user={user}
+                      watchlistStatus={watchlistStatus}
                       employees={employees}
                       appSettings={appSettings}
                       onCreateTask={checkAccess("TASKS") ? handleCreateTaskFor : undefined}
@@ -5444,6 +5445,7 @@ if (!user && !showSplash) {
                                        onDeleteCustomer={handleDeleteCustomer}
                                        suppliers={suppliers} onPaySupplier={handlePaySupplier}
                                        initialSaleId={initialSaleIdForDetails} initialSaleDirect={initialSaleDirect} appSettings={appSettings} user={user}
+                                       watchlistStatus={watchlistStatus}
                                        onDeleteSale={handleDeleteSale}
                                        contractTemplatesAllowed={checkAccess('CONTRACT_TEMPLATES')}
                                        retailSales={retailSales} onInitiateRetailPayment={handleInitiateRetailPayment}

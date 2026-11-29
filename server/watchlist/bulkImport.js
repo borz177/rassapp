@@ -8,12 +8,22 @@ const reasonLabels = {
 };
 
 function importColumns(line) {
-  if (line.includes('\t')) return line.split('\t').map(value => value.trim());
+  if (line.includes('\t')) {
+    const columns = line.split('\t').map(value => value.trim());
+    // Два столбца из Excel могут содержать ФИО и причину без столбца даты.
+    if (columns.length === 2 && columns[1] && !/^[\d—–-]/u.test(columns[1])) return [columns[0], '', columns[1]];
+    return columns;
+  }
+  const emptyDate = line.trim().match(/^(.+?)\s+[—–-](?:\s+(.+))?$/u);
+  if (emptyDate) return [emptyDate[1], '', emptyDate[2] || ''];
   const parts = line.trim().match(/^(.+?)\s+(\d\S*)(?:\s+(.+))?$/u);
-  return parts ? parts.slice(1) : [line.trim()];
+  if (parts) return parts.slice(1);
+  const withoutDate = line.trim().match(/^(.+?)\s+(длительная\s+просрочка|неисполнение\s+обязательств|другая\s+причина|overdue|unfulfilled|other)$/iu);
+  return withoutDate ? [withoutDate[1], '', withoutDate[2].replace(/\s+/g, ' ')] : [line.trim()];
 }
 
 function importBirthDate(value) {
+  if (/^[—–-]$/u.test(value)) value = '';
   if (!value || /^\d{4}$/.test(value)) return { birthYear: P.birthYear(value) };
   const iso = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/u);
   const local = value.match(/^(\d{1,2})([./-])(\d{1,2})\2(\d{4})$/u);

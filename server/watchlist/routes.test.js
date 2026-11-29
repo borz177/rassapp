@@ -644,6 +644,36 @@ test('общий список: реальная локальная PostgreSQL, �
         await pool.query('DELETE FROM client_watchlist_entries WHERE id=ANY($1::text[])', [created]);
       }
     });
+    await t.test('массовое добавление без даты: ФИО с причиной, Excel из двух столбцов, публикация и повторы', async () => {
+      const names = ['Безгодов Тест Спискович', 'Безгодова Пример Списковна', 'Безгодов Пример Спискович'];
+      const body = { text: `${names[0]} Длительная просрочка\n${names[1]}\tСинтетическое описание\n${names[2]}`, defaultReason: 'unfulfilled' };
+      const created = [];
+      try {
+        const preview = await adm('/entries/import/preview', body);
+        assert.deepEqual(preview.rows.map(row => [row.name, row.birthYear, row.birthDate, row.reason, row.duplicate]), [
+          [names[0], null, undefined, 'overdue', false],
+          [names[1], null, undefined, 'other', false],
+          [names[2], null, undefined, 'unfulfilled', false],
+        ]);
+        assert.deepEqual(await adm('/entries/import', { ...body, action: 'publish', basisVerified: true }), { published: 3, pending: 0, skipped: 0 });
+        for (const name of names) {
+          const entry = (await adm('/entries?name=' + encodeURIComponent(name))).items[0];
+          created.push(entry.id);
+          assert.equal(entry.birthYear, null);
+          assert.equal(entry.birthDate, undefined);
+          assert.equal(entry.status, 'published');
+          const match = (await user('/search', { name, birthYear: 1990 })).items[0];
+          assert.equal(match.id, entry.id);
+          assert.equal(match.birthYear, null);
+          assert.equal(match.birthDate, undefined);
+        }
+        assert.deepEqual((await adm('/entries/import/preview', body)).rows.map(row => row.duplicate), [true, true, true]);
+        assert.deepEqual(await adm('/entries/import', { ...body, action: 'pending' }), { published: 0, pending: 0, skipped: 3 });
+        assert.deepEqual((await pool.query('SELECT * FROM data_items ORDER BY id')).rows, snapshot);
+      } finally {
+        await pool.query('DELETE FROM client_watchlist_entries WHERE id=ANY($1::text[])', [created]);
+      }
+    });
     await t.test('Telegram HTML: очередь, изоляция, исправления, дубликаты и отдельная ручная публикация', async () => {
       const name='Архивов Пример Тестович';
       const message=(id)=>`<div class="message default clearfix" id="message${id}"><div class="body">

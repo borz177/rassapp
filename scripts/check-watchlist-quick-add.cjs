@@ -33,15 +33,16 @@ app.whenReady().then(async () => {
         if(!['localhost','127.0.0.1'].includes(url.hostname))throw Error('External calls forbidden');return originalFetch(input,opts);
       };
       window.manager={id:'owner',role:'admin',permissions:{canEdit:true,canDelete:true}};
-      window.mountCustomer=(role='admin',initialSaleId=null)=>uiRoot.render(h(Customer,{key:Math.random(),customer,sales:[sale],accounts:[],investors:[],appSettings:{showCents:false},user:{...manager,role},onBack:()=>{},onInitiatePayment:()=>{},initialSaleId}));
-      window.mountContracts=()=>uiRoot.render(h(Contracts,{key:Math.random(),sales:[sale],customers:[customer],accounts:[],activeTab:'ALL',onTabChange:()=>{},onViewSchedule:()=>{},onEditSale:()=>{},onDeleteSale:()=>{},appSettings:{showCents:false},user:manager}));
+      window.cachedAccess=()=>({policyVersion:'test',enabled:true,accepted:true,searchPaused:false,submissionsPaused:false,access:{status:mock.granted?'granted':'revoked',canSearch:mock.granted,canSubmit:mock.granted}});
+      window.mountCustomer=(role='admin',initialSaleId=null)=>uiRoot.render(h(Customer,{key:Math.random(),customer,sales:[sale],accounts:[],investors:[],appSettings:{showCents:false},user:{...manager,role},watchlistStatus:cachedAccess(),onBack:()=>{},onInitiatePayment:()=>{},initialSaleId}));
+      window.mountContracts=()=>uiRoot.render(h(Contracts,{key:Math.random(),sales:[sale],customers:[customer],accounts:[],activeTab:'ALL',onTabChange:()=>{},onViewSchedule:()=>{},onEditSale:()=>{},onDeleteSale:()=>{},appSettings:{showCents:false},user:manager,watchlistStatus:cachedAccess()}));
       window.mountList=()=>uiRoot.render(h(List,{key:Math.random(),customers:[customer],userId:'owner'}));
       mountCustomer();return true;
     })()`);
     await until(`!!document.querySelector('button[aria-label="В чёрный список"]')`);
-    assert.equal(await js('mock.statusCalls'),1);
+    assert.equal(await js('mock.statusCalls'),0);
     await click('В чёрный список');await until(`!!document.querySelector('select')`);
-    assert.deepEqual(await js('mock.previewCalls.at(-1)'),{customerId:'client'});
+    assert.deepEqual(await js('mock.previewCalls.at(-1)'),{customerId:'client',checkPublishedName:true,includeGuarantors:true});
     assert(!await js(`!!document.querySelector('input[aria-label="Поиск своих клиентов"]')`));
     assert(await js(`document.querySelector('[role=dialog]').textContent.includes('1988 г.')`));
     assert(!await js(`document.querySelector('[role=dialog]').textContent.includes('003456')`));
@@ -49,6 +50,7 @@ app.whenReady().then(async () => {
     await field('Причина','other');await confirm();
     assert(await js(`[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='Отправить').disabled`));
     await field('Описание причины','Синтетическая причина');
+    await confirm();
     await js(`mock.mode='hold';[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='Отправить').click();[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='Отправить'||e.textContent.trim()==='Отправляем…').click();true`);
     await until('mock.hold!==null');assert.equal(await js('mock.entries.length'),1);
     assert.deepEqual(await js('mock.entries[0]'),{customerId:'client',fingerprint:'server-fingerprint',reason:'other',reasonDetails:'Синтетическая причина',confirmed:true});
@@ -60,7 +62,7 @@ app.whenReady().then(async () => {
     await js('mountContracts();true');await until(`!!document.querySelector('button[aria-label="Меню"]')`);
     const count=await js('mock.statusCalls');await wait(200);assert.equal(await js('mock.statusCalls'),count);
     await click('Меню');await until(`Array.from(document.querySelectorAll('button')).some(e=>e.textContent.trim()==='В чёрный список')`);await click('В чёрный список');await until(`!!document.querySelector('select')`);
-    assert.deepEqual(await js('mock.previewCalls.at(-1)'),{customerId:'client'});
+    assert.deepEqual(await js('mock.previewCalls.at(-1)'),{customerId:'client',checkPublishedName:true,includeGuarantors:true});
     assert(!await js(`!!document.querySelector('input[aria-label="Поиск своих клиентов"]')`));
     await win.setSize(390,844);await wait(100);assert(await js('document.documentElement.scrollWidth<=innerWidth+1'));
     fs.writeFileSync('/tmp/rassapp-watchlist-quick-add.png',(await win.webContents.capturePage()).toPNG());
@@ -77,7 +79,7 @@ app.whenReady().then(async () => {
 
     await js(`mock.granted=false;mountCustomer();true`);await wait(350);assert(!await js(`!!document.querySelector('button[aria-label="В чёрный список"]')`));
     await js(`mock.granted=true;mountCustomer('employee');true`);const employeeCalls=await js('mock.statusCalls');await wait(350);assert.equal(await js('mock.statusCalls'),employeeCalls);assert(!await js(`!!document.querySelector('button[aria-label="В чёрный список"]')`));
-    await js(`mountCustomer('manager');true`);const managerCalls=await js('mock.statusCalls');await wait(350);assert.equal(await js('mock.statusCalls'),managerCalls);assert(!await js(`!!document.querySelector('button[aria-label="В чёрный список"]')`));
+    await js(`mountCustomer('manager');true`);const managerCalls=await js('mock.statusCalls');await wait(350);assert.equal(await js('mock.statusCalls'),managerCalls);assert(await js(`!!document.querySelector('button[aria-label="В чёрный список"]')`));
     await js(`mountCustomer();true`);await until(`!!document.querySelector('button[aria-label="В чёрный список"]')`);
     await js('mock.granted=false;true');await click('В чёрный список');await until(`document.body.textContent.includes('Добавление недоступно')`);assert(!await js(`!!document.querySelector('select')`));
     console.log('PASS denied/employee access hidden; permission rechecked on opening the form');

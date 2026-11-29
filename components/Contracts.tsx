@@ -1,5 +1,5 @@
 import CopyablePhone from './CopyablePhone';
-import React, { useMemo, useRef, useState, useEffect } from 'react';
+import React, { useMemo, useRef, useState, useEffect, lazy, Suspense } from 'react';
 import { useProgressiveList } from '../src/hooks/useProgressiveList';
 import Sheet from './Sheet';
 import { useSheetDrag } from '../src/sheetDrag';
@@ -21,11 +21,12 @@ import GlassSheet, { SheetSection, SheetChoice, sheetInputClass } from './GlassS
 import { FilterChip, ChipGroup } from './FilterChips';
 import ShareDebtorsSheet, { type DebtorRow } from './ShareDebtorsSheet';
 import ShareContractSheet from './ShareContractSheet';
-import WatchlistQuickAddSheet from './WatchlistQuickAddSheet';
-import { useWatchlistSubmitAccess } from '../src/hooks/useWatchlistSubmitAccess';
+import { watchlistCanRequestAccess, watchlistCanSubmit, type WatchlistStatus } from '../src/watchlist';
 import { getSellerPhone } from '../src/utils';
 import { contractMetrics, AGING, daysWord, type AgingBucket, type ContractMetrics } from '../src/contractMetrics';
 import { expectedPaymentsInPeriod } from '../src/utils';
+
+const WatchlistQuickAddSheet = lazy(() => import('./WatchlistQuickAddSheet'));
 
 interface ContractsProps {
   sales: Sale[];
@@ -38,6 +39,7 @@ interface ContractsProps {
   onDeleteSale: (saleId: string) => void | Promise<void>;
   readOnly?: boolean;
   user?: User | null;
+  watchlistStatus?: WatchlistStatus | null;
   employees?: User[];
   appSettings?: AppSettings;
   /** Вторая печатная форма доступна со «Стандарта» и выше */
@@ -483,10 +485,10 @@ const time = (d?: string | null) => (d ? new Date(d).getTime() : 0);
 const Contracts: React.FC<ContractsProps> = ({
   sales, customers, accounts, activeTab, onTabChange,
   onViewSchedule, onEditSale, onDeleteSale, readOnly = false,
-  user, employees = [], appSettings, contractTemplatesAllowed = true, onCreateTask
+  user, watchlistStatus, employees = [], appSettings, contractTemplatesAllowed = true, onCreateTask
 }) => {
   const isEmployee = user?.role === 'employee';
-  const watchlistAllowed = useWatchlistSubmitAccess(user);
+  const watchlistAllowed = watchlistCanRequestAccess(user) && watchlistCanSubmit(watchlistStatus);
   const [watchlistCustomerId, setWatchlistCustomerId] = useState<string | null>(null);
   useEffect(() => { if (!watchlistAllowed) setWatchlistCustomerId(null); }, [watchlistAllowed, user?.id]);
   const [searchTerm, setSearchTerm] = useState('');
@@ -1659,7 +1661,7 @@ useEffect(() => {
 )}
 
       {/* Модалка информации */}
-      {watchlistCustomerId && user && watchlistAllowed && <WatchlistQuickAddSheet userId={user.id} customerId={watchlistCustomerId} onClose={() => setWatchlistCustomerId(null)} />}
+      {watchlistCustomerId && user && watchlistAllowed && <Suspense fallback={null}><WatchlistQuickAddSheet userId={user.id} customerId={watchlistCustomerId} onClose={() => setWatchlistCustomerId(null)} /></Suspense>}
       {selectedSaleForInfo && (
         <ContractInfoModal
           // 🔒 Берём свежую запись из sales по id, а не сохранённый в state снимок —
