@@ -263,6 +263,78 @@ test('общий список: реальная локальная PostgreSQL, �
       assert.equal(m.length, 1); assert.equal(m[0].birthYear, null);
       await user('/search', { name: '%' }, 400);
     });
+    await t.test('счётчик всей опубликованной базы: страницы, срок, отзыв и действующий допуск', async () => {
+      const readCount = () => user('/status?includeCount=true');
+      const initial = await readCount();
+      const baseline = initial.publishedCount, baselineToday = initial.publishedToday;
+      assert.equal(typeof baseline, 'number');
+      assert.equal(typeof baselineToday, 'number');
+      assert.equal((await user('/status')).publishedCount, undefined, 'Фоновые проверки статуса не считают базу');
+      assert.equal((await user('/status')).publishedToday, undefined);
+      const created = [];
+      const oldSettings = (await pool.query('SELECT * FROM client_watchlist_settings WHERE id=1')).rows[0];
+      const oldAccess = (await pool.query("SELECT * FROM client_watchlist_access WHERE user_id='owner'")).rows[0];
+      const subscription = (await pool.query("SELECT subscription FROM users WHERE id='owner'")).rows[0].subscription;
+      const todayStart = (await pool.query("SELECT date_trunc('day',now() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow' AS day")).rows[0].day;
+      try {
+        for (let n = 0; n < 40; n++) {
+          const entryId = crypto.randomUUID(); created.push(entryId);
+          const status = n < 37 ? 'published' : ['pending', 'hidden', 'rejected'][n - 37];
+          const expires = n === 35 ? new Date(Date.now() + 86400000) : n === 36 ? new Date(Date.now() - 86400000) : null;
+          const published = n === 1 ? todayStart : n === 2 ? new Date(todayStart.getTime() - 1)
+            : n === 4 ? new Date(Date.now() + 86400000) : n === 0 || n === 3 || n >= 35 ? new Date() : null;
+          await pool.query(`INSERT INTO client_watchlist_entries(id,owner_id,customer_id,status,payload,name_index,year_index,expires_at,policy_version,published_at)
+            VALUES($1,'admin',$2,$3,$4,$5,$6,$7,$8,$9)`, [entryId, `count:${entryId}`, status,
+            vault.encrypt(entryId, 'entry', { identity: { name: 'Счётчик Тест Примерович', birthYear: null }, reason: 'overdue',
+              ...(n === 3 ? { telegramSource: { publishedAt: '2020-01-01T00:00:00Z', source: 'Тестовый архив' } } : {}) }),
+            vault.index('name', 'счетчик тест примерович'), vault.index('year', ['счетчик тест примерович', null]), expires, POLICY_VERSION, published]);
+        }
+        require('./revocations').createRevocations(revocationFile).add(created[0]);
+        // 35 бессрочных + одна будущая дата − один отзыв. Истёкшие и заявки не входят.
+        const totals = await readCount();
+        assert.equal(totals.publishedCount, baseline + 35);
+        // Полночь МСК включена, вчера/будущее исключены. Старое сообщение,
+        // опубликованное из архива сегодня, считается сегодняшним добавлением.
+        assert.equal(totals.publishedToday, baselineToday + 3);
+        const adminTotals = await req('admin', 'watchlist/status?includeCount=true');
+        assert.equal(adminTotals.publishedCount, baseline + 35);
+        assert.equal(adminTotals.publishedToday, baselineToday + 3);
+        const hiddenFor = async (change, restore) => {
+          await change();
+          try {
+            const hidden = await readCount();
+            assert.equal(hidden.publishedCount, undefined);
+            assert.equal(hidden.publishedToday, undefined);
+          }
+          finally { await restore(); }
+        };
+        await hiddenFor(() => pool.query("UPDATE client_watchlist_access SET can_search=false WHERE user_id='owner'"),
+          () => pool.query("UPDATE client_watchlist_access SET can_search=$1 WHERE user_id='owner'", [oldAccess.can_search]));
+        await hiddenFor(() => pool.query("UPDATE client_watchlist_access SET status='revoked' WHERE user_id='owner'"),
+          () => pool.query("UPDATE client_watchlist_access SET status=$1 WHERE user_id='owner'", [oldAccess.status]));
+        await hiddenFor(() => pool.query('UPDATE client_watchlist_settings SET search_paused=true WHERE id=1'),
+          () => pool.query('UPDATE client_watchlist_settings SET search_paused=$1 WHERE id=1', [oldSettings.search_paused]));
+        await hiddenFor(() => pool.query("UPDATE client_watchlist_settings SET mode='off' WHERE id=1"),
+          () => pool.query('UPDATE client_watchlist_settings SET mode=$1 WHERE id=1', [oldSettings.mode]));
+        await hiddenFor(() => pool.query("UPDATE users SET subscription=$1 WHERE id='owner'", [{ plan: 'BUSINESS', expiresAt: '2020-01-01' }]),
+          () => pool.query("UPDATE users SET subscription=$1 WHERE id='owner'", [subscription]));
+        await hiddenFor(() => pool.query("DELETE FROM client_watchlist_acceptances WHERE user_id='owner' AND version=$1", [POLICY_VERSION]),
+          () => pool.query("INSERT INTO client_watchlist_acceptances(user_id,version) VALUES('owner',$1)", [POLICY_VERSION]));
+        const temporaryFile = revocationFile + '.unavailable';
+        fs.renameSync(revocationFile, temporaryFile);
+        try {
+          const hidden = await readCount();
+          assert.equal(hidden.publishedCount, undefined);
+          assert.equal(hidden.publishedToday, undefined);
+        }
+        finally { fs.renameSync(temporaryFile, revocationFile); }
+        assert.equal((await readCount()).publishedCount, baseline + 35);
+      } finally {
+        await pool.query('DELETE FROM client_watchlist_entries WHERE id=ANY($1::text[])', [created]);
+      }
+      assert.equal((await readCount()).publishedCount, baseline);
+      assert.equal((await readCount()).publishedToday, baselineToday);
+    });
     await t.test('предпросмотр предупреждает о совпадении ФИО из другого аккаунта только при доступном поиске', async () => {
       const customerId = 'other_client';
       const original = (await pool.query('SELECT data FROM data_items WHERE id=$1', [customerId])).rows[0].data;

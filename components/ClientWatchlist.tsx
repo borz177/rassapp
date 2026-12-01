@@ -29,7 +29,7 @@ const ClientWatchlist: React.FC<{ customers: Customer[]; userId: string }> = ({ 
   const read = async () => {
     if (!alive.current || document.hidden) return;
     const [s, m, a] = await Promise.all([
-      api.watchlistRequest<WatchlistStatus>('/watchlist/status'),
+      api.watchlistRequest<WatchlistStatus>('/watchlist/status?includeCount=true'),
       api.watchlistRequest<WatchlistPage<WatchlistEntry>>('/watchlist/mine'),
       api.watchlistRequest<WatchlistPage<any>>('/watchlist/appeals/mine'),
     ]);
@@ -52,6 +52,9 @@ const ClientWatchlist: React.FC<{ customers: Customer[]; userId: string }> = ({ 
   const granted = status?.access?.status === 'granted';
   const canSearch = granted && status?.accepted && status.enabled && status.access?.canSearch && !status.searchPaused;
   const canAdd = granted && status?.accepted && status.enabled && status.access?.canSubmit && !status.submissionsPaused;
+  const publishedCount = status?.publishedCount;
+  const publishedToday = status?.publishedToday;
+  const showToday = typeof publishedToday === 'number' && Number.isSafeInteger(publishedToday) && publishedToday > 0 && publishedToday <= (publishedCount ?? 0);
   const resetAdd = () => { setAdd(false); setDraftCustomerId(null); setClientQuery(''); setReason('overdue'); setReasonDetails(''); setResponse(''); setConfirmed(false); };
   const changeReason = (value: string) => { setReason(value); if (value !== 'other') setReasonDetails(''); };
   const reasonValid = reason !== 'other' || reasonDetails.trim().length >= 3;
@@ -75,6 +78,22 @@ const ClientWatchlist: React.FC<{ customers: Customer[]; userId: string }> = ({ 
         {canAdd && <button className={`${wlButton} shrink-0 whitespace-nowrap`} onClick={() => { resetAdd(); setMineOpen(false); setSelected(null); setAdd(true); }}>+ Добавить</button>}
       </div>
     </div>
+    {canSearch && typeof publishedCount === 'number' && Number.isSafeInteger(publishedCount) && publishedCount >= 0 && <div
+      role="status" aria-label={`Записей в общей базе: ${publishedCount.toLocaleString('ru-RU')}`}
+      className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-slate-700 dark:bg-slate-800">
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-slate-700 dark:text-indigo-300"><ClipboardList size={20} aria-hidden="true" /></span>
+        <div className="min-w-0"><p className="text-sm font-semibold">Записей в общей базе</p><p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">Доступно для проверки</p></div>
+      </div>
+      <div className="flex shrink-0 flex-col items-end gap-1">
+        <span className="whitespace-nowrap text-2xl font-bold tracking-tight tabular-nums text-slate-900 dark:text-white sm:text-3xl">{publishedCount.toLocaleString('ru-RU')}</span>
+        {showToday && <span aria-label={`Опубликовано сегодня: ${publishedToday.toLocaleString('ru-RU')}, по московскому времени`}
+          title="Опубликовано сегодня по московскому времени"
+          className="inline-flex items-center whitespace-nowrap rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-red-700 ring-1 ring-inset ring-red-600/10 dark:bg-red-950/50 dark:text-red-300 dark:ring-red-400/20">
+          +{publishedToday.toLocaleString('ru-RU')} сегодня
+        </span>}
+      </div>
+    </div>}
     <aside aria-label="Конфиденциальность" className="flex items-start gap-2.5 rounded-xl border border-slate-200/80 bg-slate-50/80 px-3 py-2.5 dark:border-slate-700 dark:bg-slate-800/60">
       <LockKeyhole size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-slate-500 dark:text-slate-400" />
       <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300"><strong className="font-semibold text-slate-800 dark:text-slate-100">Конфиденциально.</strong> Сведения предназначены только для проверки клиентов. Разглашение, публикация и передача третьим лицам запрещены.</p>

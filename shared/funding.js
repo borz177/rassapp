@@ -34,12 +34,25 @@ export const fundingShares = (sale) => {
 /**
  * Делит сумму по долям с точностью до копейки: части округлены, а остаток
  * округления уходит первой (основной) — сумма частей всегда равна целому.
+ * Если на основном счёте не хватает копеек для выравнивания, распределяем
+ * сумму по наибольшим дробным остаткам, без отрицательного поступления.
  */
 export const splitByShares = (amount, shares) => {
   const total = Number(amount) || 0;
   const parts = shares.map(s => round2(total * s.share));
   const rest = round2(total - parts.reduce((n, x) => n + x, 0));
   parts[0] = round2(parts[0] + rest);
+  const sign = Math.sign(total);
+  if (parts.some(part => part * sign < 0)) {
+    const cents = Math.round(Math.abs(total) * 100);
+    const raw = shares.map(s => cents * s.share);
+    const allocated = raw.map(Math.floor);
+    const order = raw.map((value, index) => ({ index, fraction: value - allocated[index] }))
+      .sort((a, b) => b.fraction - a.fraction || a.index - b.index);
+    const remainder = cents - allocated.reduce((sum, value) => sum + value, 0);
+    for (let i = 0; i < remainder; i++) allocated[order[i].index]++;
+    return allocated.map(value => value === 0 ? 0 : sign * value / 100);
+  }
   return parts;
 };
 

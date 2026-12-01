@@ -14,6 +14,8 @@ export type WatchlistReasonDraft = { reason: 'overdue' | 'unfulfilled'; reasonDe
 export const WATCHLIST_BASES: Record<string, string> = { subject_consent: 'Отдельное согласие клиента', other_lawful_basis: 'Иное законное основание' };
 export interface WatchlistStatus {
   adminAccess?: boolean; adminOnly?: boolean;
+  publishedCount?: number;
+  publishedToday?: number;
   policyVersion: string; accepted: boolean; enabled: boolean; searchPaused: boolean; submissionsPaused: boolean; autoPublish?: boolean;
   access: null | { status: string; canSearch: boolean; canSubmit: boolean };
 }

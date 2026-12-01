@@ -13,7 +13,7 @@ const { interpretSelection } = require('./archiveSelection');
 const digest = value => crypto.createHash('sha256').update(String(value)).digest('hex');
 const id = () => crypto.randomUUID();
 const same = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
-const publishedSearchFilter = "status='published' AND (expires_at IS NULL OR expires_at>now()) AND NOT(id=ANY($2::text[]))";
+const publishedSearchFilter = (revokedParameter = '$2') => `status='published' AND (expires_at IS NULL OR expires_at>now()) AND NOT(id=ANY(${revokedParameter}::text[]))`;
 
 function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSecret = loadTotpSecret(),
   revocationFile = process.env.WATCHLIST_REVOCATION_FILE || (process.env.WATCHLIST_KEY_FILE ? process.env.WATCHLIST_KEY_FILE + '.revocations' : null) } = {}) {
@@ -207,7 +207,24 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     const admin = req.watchlistActor.role === 'admin';
     const accepted = (await db.query('SELECT 1 FROM client_watchlist_acceptances WHERE user_id=$1 AND version=$2', [req.user.id, P.POLICY_VERSION])).rowCount > 0;
     let ledgerReady = false; try { revocations.read(); ledgerReady = true; } catch {}
+    let publishedCount, publishedToday;
+    // Счётчик нужен только на странице списка. Он использует тот же допуск
+    // и тот же фильтр публикаций, что поиск, без чтения персональных полей.
+    if (req.query.includeCount === 'true') {
+      try {
+        await permitted(db, req, 'search');
+        const counts = (await db.query(`SELECT count(*)::int AS count,
+          count(*) FILTER (WHERE published_at >= (date_trunc('day', now() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow')
+            AND published_at <= now())::int AS today
+          FROM client_watchlist_entries WHERE ${publishedSearchFilter('$1')}`, [[...revocations.read()]])).rows[0];
+        publishedCount = counts.count;
+        publishedToday = counts.today;
+      } catch (e) {
+        if (![403, 503].includes(e.status)) throw e;
+      }
+    }
     return { policyVersion: P.POLICY_VERSION, accepted, adminAccess: admin, adminOnly: admin && s.mode === 'off',
+      ...(publishedCount !== undefined ? { publishedCount, publishedToday } : {}),
       access: admin ? { status: 'granted', canSearch: true, canSubmit: true } : a ? { status: a.status, canSearch: a.can_search, canSubmit: a.can_submit } : null,
       enabled: !!vault && ledgerReady && (admin || (s.legal_ready && s.mode !== 'off' && (s.mode !== 'pilot' || !!a?.pilot))), autoPublish: s.auto_publish && s.legal_ready && s.mode !== 'off',
       searchPaused: s.search_paused, submissionsPaused: s.submissions_paused };
@@ -233,7 +250,7 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     const name = P.normalizeName(req.body?.name), year = P.birthYear(req.body?.birthYear);
     const match = year === null ? 'name_index=$1' : 'year_index=ANY($1::text[])';
     const key = year === null ? vault.index('name', name) : [vault.index('year', [name, year]), vault.index('year', [name, null])];
-    const r = await db.query(`SELECT id,owner_id,customer_id,policy_version,payload,published_at FROM client_watchlist_entries WHERE ${match} AND ${publishedSearchFilter}
+    const r = await db.query(`SELECT id,owner_id,customer_id,policy_version,payload,published_at FROM client_watchlist_entries WHERE ${match} AND ${publishedSearchFilter()}
       ORDER BY id LIMIT 21`, [key, [...revocations.read()]]);
     // Для «Другой причины» выдаём только её отдельное описание, не старое note.
     // Основание, ответы автора, решения и прочие служебные поля закрыты.
@@ -252,7 +269,7 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     });
     if (clients.size) {
       const { rows } = await db.query(`SELECT id,payload,related_client_index FROM client_watchlist_entries
-        WHERE related_client_index=ANY($1::text[]) AND ${publishedSearchFilter} ORDER BY published_at DESC NULLS LAST,id`,
+        WHERE related_client_index=ANY($1::text[]) AND ${publishedSearchFilter()} ORDER BY published_at DESC NULLS LAST,id`,
       [[...clients.keys()], [...revocations.read()]]);
       for (const row of rows) {
         const client = clients.get(row.related_client_index);
@@ -283,7 +300,7 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     }
     const key = vault.index('name', P.normalizeName(preview.name));
     const result = await db.query(`SELECT EXISTS (SELECT 1 FROM client_watchlist_entries
-      WHERE name_index=$1 AND ${publishedSearchFilter}) AS matched`, [key, [...revocations.read()]]);
+      WHERE name_index=$1 AND ${publishedSearchFilter()}) AS matched`, [key, [...revocations.read()]]);
     await event(db, req.user.id, 'SEARCH');
     return { ...preview, hasPublishedNameMatch: result.rows[0].matched };
   });
