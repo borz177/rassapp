@@ -36,6 +36,7 @@ async function ensureTables(pool) {
     ALTER TABLE client_watchlist_entries ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
     ALTER TABLE client_watchlist_entries ADD COLUMN IF NOT EXISTS review_required boolean NOT NULL DEFAULT false;
     ALTER TABLE client_watchlist_entries ADD COLUMN IF NOT EXISTS related_client_index text;
+    ALTER TABLE client_watchlist_entries ADD COLUMN IF NOT EXISTS displayed_published_at timestamptz;
     CREATE UNIQUE INDEX IF NOT EXISTS client_watchlist_entry_active ON client_watchlist_entries(owner_id,customer_id)
       WHERE status IN ('pending','needs_info','published','hidden');
     CREATE INDEX IF NOT EXISTS client_watchlist_name ON client_watchlist_entries(name_index) WHERE status='published';

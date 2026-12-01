@@ -9,6 +9,7 @@ const bcrypt = require('bcryptjs');
 const { Pool } = require('pg');
 const { createVault } = require('./crypto');
 const { registerWatchlistRoutes } = require('./routes');
+const { backfillPublicationDates } = require('./publicationDates');
 const { POLICY_VERSION, PREVIOUS_POLICY_VERSION } = require('./policy');
 const acceptRules = { accepted: true, version: POLICY_VERSION, shownVersion: POLICY_VERSION };
 const url = process.env.DATABASE_URL;
@@ -55,6 +56,30 @@ test('общий список: реальная локальная PostgreSQL, �
       assert.deepEqual((await pool.query('SELECT * FROM data_items ORDER BY id')).rows, snapshot);
     });
     const config = { activeVersion: 'test', keys: { test: crypto.randomBytes(32).toString('base64') }, searchKey: crypto.randomBytes(32).toString('base64') }, vault = createVault(config);
+    await t.test('дата для счётчика: перенос старой базы порциями без изменения записей и повторной расшифровки', async () => {
+      const actual = '2026-11-30T21:05:00.000Z', source = '2020-01-01T10:00:00.000Z';
+      const records = Array.from({ length: 505 }, (_, n) => {
+        const id = crypto.randomUUID();
+        const data = { identity: { name: 'Дата Тест Публикации' },
+          ...(n % 3 !== 0 ? { telegramSource: { publishedAt: source, ...(n % 3 === 2 ? { dateFromImport: true } : {}) } } : {}) };
+        return { id, payload: vault.encrypt(id, 'entry', data), expected: n % 3 === 1 ? source : actual };
+      });
+      try {
+        await pool.query(`INSERT INTO client_watchlist_entries(id,owner_id,customer_id,status,payload,policy_version,published_at)
+          SELECT id,'admin',id,'published',payload,$2,$3 FROM jsonb_to_recordset($1::jsonb) AS v(id text,payload jsonb)`,
+        [JSON.stringify(records), POLICY_VERSION, actual]);
+        const before = (await pool.query('SELECT * FROM client_watchlist_entries WHERE id=ANY($1::text[]) ORDER BY id', [records.map(r => r.id)])).rows;
+        await backfillPublicationDates(pool, vault);
+        const after = (await pool.query('SELECT * FROM client_watchlist_entries WHERE id=ANY($1::text[]) ORDER BY id', [records.map(r => r.id)])).rows;
+        const dates = new Map(records.map(r => [r.id, r.expected]));
+        after.forEach((row, i) => {
+          assert.equal(row.displayed_published_at.toISOString(), dates.get(row.id));
+          assert.deepEqual({ ...row, displayed_published_at: null }, before[i]);
+        });
+        await backfillPublicationDates(pool, { decrypt() { throw Error('Готовые записи не должны расшифровываться повторно'); } });
+        assert.deepEqual((await pool.query('SELECT * FROM client_watchlist_entries WHERE id=ANY($1::text[]) ORDER BY id', [records.map(r => r.id)])).rows, after);
+      } finally { await pool.query('DELETE FROM client_watchlist_entries WHERE id=ANY($1::text[])', [records.map(r => r.id)]); }
+    });
     const app = express(); app.use(express.json());
     const auth = (req, res, next) => {
       if (!req.get('x-auth-token')) return res.sendStatus(401);
@@ -281,24 +306,30 @@ test('общий список: реальная локальная PostgreSQL, �
           const entryId = crypto.randomUUID(); created.push(entryId);
           const status = n < 37 ? 'published' : ['pending', 'hidden', 'rejected'][n - 37];
           const expires = n === 35 ? new Date(Date.now() + 86400000) : n === 36 ? new Date(Date.now() - 86400000) : null;
-          const published = n === 1 ? todayStart : n === 2 ? new Date(todayStart.getTime() - 1)
-            : n === 4 ? new Date(Date.now() + 86400000) : n === 0 || n === 3 || n >= 35 ? new Date() : null;
+          const published = n === 1 ? todayStart : [2, 5, 6].includes(n) ? new Date(todayStart.getTime() - 1)
+            : n === 4 ? new Date(Date.now() + 86400000) : n === 0 || n === 3 || [7, 8, 9].includes(n) || n >= 35 ? new Date() : null;
+          const telegramSource = [3, 8].includes(n) ? { publishedAt: '2020-01-01T00:00:00Z' }
+            : [5, 6].includes(n) ? { publishedAt: todayStart.toISOString(), ...(n === 6 ? { dateFromImport: true } : {}) }
+            : n === 7 ? { publishedAt: 'ошибка даты' }
+            : n === 9 ? { publishedAt: new Date(todayStart.getTime() + 86400000).toISOString() } : null;
           await pool.query(`INSERT INTO client_watchlist_entries(id,owner_id,customer_id,status,payload,name_index,year_index,expires_at,policy_version,published_at)
             VALUES($1,'admin',$2,$3,$4,$5,$6,$7,$8,$9)`, [entryId, `count:${entryId}`, status,
             vault.encrypt(entryId, 'entry', { identity: { name: 'Счётчик Тест Примерович', birthYear: null }, reason: 'overdue',
-              ...(n === 3 ? { telegramSource: { publishedAt: '2020-01-01T00:00:00Z', source: 'Тестовый архив' } } : {}) }),
+              ...(telegramSource ? { telegramSource: { ...telegramSource, source: 'Тестовый архив' } } : {}) }),
             vault.index('name', 'счетчик тест примерович'), vault.index('year', ['счетчик тест примерович', null]), expires, POLICY_VERSION, published]);
         }
+        await backfillPublicationDates(pool, vault);
         require('./revocations').createRevocations(revocationFile).add(created[0]);
         // 35 бессрочных + одна будущая дата − один отзыв. Истёкшие и заявки не входят.
         const totals = await readCount();
         assert.equal(totals.publishedCount, baseline + 35);
-        // Полночь МСК включена, вчера/будущее исключены. Старое сообщение,
-        // опубликованное из архива сегодня, считается сегодняшним добавлением.
-        assert.equal(totals.publishedToday, baselineToday + 3);
+        // Считаем дату карточки: полночь МСК включена, вчера/будущее исключены.
+        // Старая публикация из сегодняшнего импорта не считается сегодняшней;
+        // сегодняшняя дата источника учитывается независимо от даты импорта.
+        assert.equal(totals.publishedToday, baselineToday + 4);
         const adminTotals = await req('admin', 'watchlist/status?includeCount=true');
         assert.equal(adminTotals.publishedCount, baseline + 35);
-        assert.equal(adminTotals.publishedToday, baselineToday + 3);
+        assert.equal(adminTotals.publishedToday, baselineToday + 4);
         const hiddenFor = async (change, restore) => {
           await change();
           try {
@@ -838,8 +869,10 @@ test('общий список: реальная локальная PostgreSQL, �
         await adm(record,{...submission,version:edited.version+1,action:'save'},409);
         const active=(await adm('/entries?name='+encodeURIComponent(name))).items[0];
         assert.equal(active.publishedAt,'2026-04-01T09:30:15.000Z');
-        const storedPublication=(await pool.query('SELECT published_at FROM client_watchlist_entries WHERE id=$1',[active.id])).rows[0].published_at;
+        const storedDates=(await pool.query('SELECT published_at,displayed_published_at FROM client_watchlist_entries WHERE id=$1',[active.id])).rows[0];
+        const storedPublication=storedDates.published_at;
         assert(Date.parse(storedPublication)>Date.parse(active.publishedAt),'Фактическая дата публикации сохраняется отдельно');
+        assert.equal(storedDates.displayed_published_at.toISOString(), active.publishedAt, 'Ручная публикация: счётчик использует дату карточки');
         await adm(`/entries/${active.id}/delete`,{version:active.version,confirmed:true});
         assert.equal((await adm(`/archives/${job.id}`)).items[0].state,'removed');
         assert.deepEqual((await adm(record+'/history')).items,[]);
@@ -948,13 +981,17 @@ test('общий список: реальная локальная PostgreSQL, �
         assert.equal(noBirth.reason,'other');
         assert.equal(noBirth.reasonDetails,defaults.defaultReasonDetails);
         assert.equal(noBirth.telegramSource.dateFromImport,true);
-        const actualPublication=(await pool.query('SELECT published_at FROM client_watchlist_entries WHERE id=$1',[noBirth.id])).rows[0].published_at;
+        const noSourceDates=(await pool.query('SELECT published_at,displayed_published_at FROM client_watchlist_entries WHERE id=$1',[noBirth.id])).rows[0];
+        const actualPublication=noSourceDates.published_at;
         assert.equal(new Date(noBirth.publishedAt).getTime(),new Date(actualPublication).getTime());
+        assert.equal(noSourceDates.displayed_published_at.getTime(), actualPublication.getTime(), 'Нет даты источника: используется фактическая публикация');
         const [publicNoDate] = (await user('/search',{name:anonymousDate})).items;
         assert.equal(publicNoDate.publishedAt,noBirth.publishedAt);
         const [retained] = (await adm('/entries?name='+encodeURIComponent(taggedName))).items;
         assert.equal(retained.reason,'overdue');
         assert.equal(retained.telegramSource.dateFromImport,undefined);
+        assert.equal((await pool.query('SELECT displayed_published_at FROM client_watchlist_entries WHERE id=$1',[retained.id])).rows[0].displayed_published_at.toISOString(), retained.publishedAt,
+          'Массовая публикация: дата для счётчика совпадает с исходной датой карточки');
         assert.equal((await adm(`/archives/${bulkJob.id}/records/1/history`)).items[0].action,'publish');
         const afterPublish = await adm(`/archives/${bulkJob.id}`);
         assert.equal(afterPublish.draftCount,2);

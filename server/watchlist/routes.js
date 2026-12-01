@@ -7,7 +7,8 @@ const { createRevocations } = require('./revocations');
 const P = require('./policy');
 const { parseImport } = require('./bulkImport');
 const multer = require('multer');
-const { MAX_BYTES, MAX_MIB, publicationDate } = require('./telegramArchive');
+const { MAX_BYTES, MAX_MIB } = require('./telegramArchive');
+const { displayedPublication, backfillPublicationDates } = require('./publicationDates');
 const { createArchiveImports, draftFields, verifyDraft, withPublicationDate, MAX_ARCHIVE_RECORDS } = require('./archiveImports');
 const { interpretSelection } = require('./archiveSelection');
 const digest = value => crypto.createHash('sha256').update(String(value)).digest('hex');
@@ -80,6 +81,7 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
   async function prepareTables() {
     await ensureTables(pool);
     if (!vault) return;
+    await backfillPublicationDates(pool, vault);
     const { rows } = await pool.query(`SELECT id,owner_id,payload FROM client_watchlist_entries
       WHERE customer_id LIKE 'guarantor:%' AND related_client_index IS NULL AND payload IS NOT NULL`);
     for (const row of rows) {
@@ -89,11 +91,6 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
       await pool.query(`UPDATE client_watchlist_entries SET related_client_index=$2
         WHERE id=$1 AND related_client_index IS NULL AND payload=$3`, [row.id, relatedClientIndex(row.owner_id, customerId), row.payload]);
     }
-  }
-  function displayedPublication(r, d) {
-    const sourceDate = d?.telegramSource && !d.telegramSource.dateFromImport
-      ? publicationDate(d.telegramSource.publishedAt) : null;
-    return sourceDate || r.published_at || undefined;
   }
   function ownEntry(r, includeBirthDate = false) {
     try {
@@ -210,12 +207,13 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     let publishedCount, publishedToday;
     // Счётчик нужен только на странице списка. Он использует тот же допуск
     // и тот же фильтр публикаций, что поиск, без чтения персональных полей.
+    // «Сегодня» относится к дате в карточке, а не дате загрузки старого архива.
     if (req.query.includeCount === 'true') {
       try {
         await permitted(db, req, 'search');
         const counts = (await db.query(`SELECT count(*)::int AS count,
-          count(*) FILTER (WHERE published_at >= (date_trunc('day', now() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow')
-            AND published_at <= now())::int AS today
+          count(*) FILTER (WHERE displayed_published_at >= (date_trunc('day', now() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow')
+            AND displayed_published_at <= now())::int AS today
           FROM client_watchlist_entries WHERE ${publishedSearchFilter('$1')}`, [[...revocations.read()]])).rows[0];
         publishedCount = counts.count;
         publishedToday = counts.today;
@@ -320,12 +318,13 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
       ...(guarantor ? { guarantor } : {}),
       ...(adminImport ? { adminImport: true } : {}),
       ...(publicationMode ? { publication: { mode: publicationMode, settingsVersion: s.version, at: new Date().toISOString() } } : {}) };
-    const r = await db.query(`INSERT INTO client_watchlist_entries(id,owner_id,customer_id,payload,name_index,year_index,source_fingerprint,status,policy_version,review_required,published_at,expires_at,related_client_index)
+    const r = await db.query(`INSERT INTO client_watchlist_entries(id,owner_id,customer_id,payload,name_index,year_index,source_fingerprint,status,policy_version,review_required,published_at,expires_at,related_client_index,displayed_published_at)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $8='published' THEN now() ELSE NULL END,
-        CASE WHEN $8='published' AND NOT $12::boolean THEN now()+($11::int * interval '1 day') ELSE NULL END,$13) RETURNING *`, [entryId, owner, preview.customerId, vault.encrypt(entryId, 'entry', data),
+        CASE WHEN $8='published' AND NOT $12::boolean THEN now()+($11::int * interval '1 day') ELSE NULL END,$13,
+        CASE WHEN $8='published' THEN COALESCE($14::timestamptz,now()) ELSE NULL END) RETURNING *`, [entryId, owner, preview.customerId, vault.encrypt(entryId, 'entry', data),
       vault.index('name', P.normalizeName(preview.name)), vault.index('year', [P.normalizeName(preview.name), preview.birthYear]), preview.fingerprint,
       publicationMode ? 'published' : 'pending', P.POLICY_VERSION, review, s.publication_days, s.publication_until_removed,
-      guarantor ? relatedClientIndex(owner, guarantor.customerId) : null]);
+      guarantor ? relatedClientIndex(owner, guarantor.customerId) : null, displayedPublication({}, data) || null]);
     await event(db, owner, adminImport ? 'ENTRY_ADMIN_IMPORTED' : 'ENTRY_SUBMITTED', entryId);
     if (publicationMode) await event(db, owner, publicationMode === 'auto' ? 'ENTRY_AUTO_PUBLISHED' : 'ENTRY_PUBLISH', entryId);
     return ownEntry(r.rows[0]);
@@ -810,9 +809,10 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
       related_client_index=CASE WHEN $2='terminated' THEN NULL ELSE related_client_index END,
       source_fingerprint=CASE WHEN $2='terminated' THEN NULL ELSE source_fingerprint END,
       published_at=CASE WHEN $2='published' THEN now() ELSE published_at END,
+      displayed_published_at=CASE WHEN $2='published' THEN COALESCE($8::timestamptz,now()) ELSE displayed_published_at END,
       policy_version=CASE WHEN $2='published' AND $6::boolean THEN $7 ELSE policy_version END,
       expires_at=CASE WHEN $2='published' THEN CASE WHEN $5::boolean THEN NULL ELSE now()+($4::int * interval '1 day') END ELSE expires_at END WHERE id=$1`,
-    [r.id, status, encrypted, s.publication_days, s.publication_until_removed, data?.adminImport === true, P.POLICY_VERSION]);
+    [r.id, status, encrypted, s.publication_days, s.publication_until_removed, data?.adminImport === true, P.POLICY_VERSION, displayedPublication({}, data) || null]);
     if (data?.telegramSource) await archives.recordDecision(db,r.id,req.user.id,b.action);
     await event(db, req.user.id, 'ENTRY_' + b.action.toUpperCase(), r.id);
   });
