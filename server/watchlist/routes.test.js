@@ -111,6 +111,8 @@ test('общий список: реальная локальная PostgreSQL, �
       assert.equal((await user('/status')).access.status, 'requested');
       await req('other', 'watchlist/accept', acceptRules, 403);
       await adm('/entries', undefined, 403);
+      await adm('/contributors', undefined, 403);
+      await req('owner', 'admin/watchlist/contributors', undefined, 403);
     });
     await t.test('админ: пароль + TOTP, защита повтора и привязка сессии', async () => {
       await req('admin', 'admin/watchlist/unlock', { password: 'wrong', code: currentCode() }, 403);
@@ -443,6 +445,56 @@ test('общий список: реальная локальная PostgreSQL, �
       await pool.query("UPDATE client_watchlist_admin_sessions SET expires_at=now()-interval '1 second'");
       await adm('/overview', undefined, 403);
       await pool.query("UPDATE client_watchlist_admin_sessions SET expires_at=now()+interval '5 minutes'");
+    });
+    await t.test('статистика авторов: все страницы, автор вместо модератора, действующие одобрения и исключения', async () => {
+      const baseline = (await adm('/overview')).counts.published;
+      const authors = Array.from({ length: 23 }, (_, n) => `stats-author-${String(n).padStart(2, '0')}`);
+      const ids = [], expected = new Map(authors.map((id, n) => [id, { added: n === 0 ? 31 : 1, published: n === 0 ? 25 : 1 }]));
+      const add = async (owner, status = 'published', expires = null, deleted = null) => {
+        const id = crypto.randomUUID(); ids.push(id);
+        await pool.query(`INSERT INTO client_watchlist_entries(id,owner_id,customer_id,status,policy_version,published_at,expires_at,deleted_at)
+          VALUES($1,$2,$1,$3,$4,now(),$5,$6)`, [id, owner, status, POLICY_VERSION, expires, deleted]);
+        return id;
+      };
+      try {
+        for (const author of authors) {
+          await pool.query("INSERT INTO users(id,name,email,role) VALUES($1,'Тестовый Автор',$2,'manager')", [author, author + '@synthetic.test']);
+          await add(author);
+        }
+        for (let n = 0; n < 24; n++) await add(authors[0]);
+        for (const status of ['pending', 'needs_info', 'hidden', 'rejected', 'expired']) await add(authors[0], status);
+        await add(authors[0], 'published', new Date(Date.now() - 86400000));
+        await add(authors[0], 'withdrawn'); await add(authors[0], 'terminated');
+        await add(authors[0], 'published', null, new Date());
+        require('./revocations').createRevocations(revocationFile).add(await add(authors[0]));
+        // Модератор не становится автором при одобрении или повторном решении.
+        for (let n = 0; n < 2; n++) await pool.query("INSERT INTO client_watchlist_events(actor_id,action,target_id) VALUES('admin','ENTRY_PUBLISH',$1)", [ids[0]]);
+        const firstPage = await adm('/contributors'); assert.equal(firstPage.items.length, 20); assert.equal(firstPage.hasMore, true);
+        const secondPage = await adm('/contributors?offset=20'); assert.equal(secondPage.hasMore, false);
+        const all = [...firstPage.items, ...secondPage.items];
+        assert.equal(new Set(all.map(row => row.userId)).size, all.length, 'Сортировка страниц стабильна');
+        assert.equal(all[0].userId, authors[0]);
+        for (const author of authors) {
+          const row = all.find(row => row.userId === author);
+          assert.deepEqual(row, { userId: author, name: 'Тестовый Автор', email: author + '@synthetic.test', ...expected.get(author) });
+        }
+        const overview = await adm('/overview');
+        assert.equal(overview.counts.published, baseline + 47);
+        assert.equal(all.reduce((sum, row) => sum + row.published, 0), overview.counts.published);
+        await adm('/contributors?offset=-1', undefined, 400);
+        const file = revocationFile + '.unavailable'; fs.renameSync(revocationFile, file);
+        try {
+          assert.equal((await adm('/overview')).counts.published, null);
+          await adm('/contributors', undefined, 503);
+        } finally { fs.renameSync(file, revocationFile); }
+        const events = (await pool.query("SELECT * FROM client_watchlist_events WHERE action='ADMIN_CONTRIBUTORS_READ'")).rows;
+        assert.ok(events.length >= 2);
+        assert.ok(!JSON.stringify(events).includes('@synthetic.test'));
+      } finally {
+        await pool.query('DELETE FROM client_watchlist_events WHERE target_id=ANY($1::text[])', [ids]);
+        await pool.query('DELETE FROM client_watchlist_entries WHERE id=ANY($1::text[])', [ids]);
+        await pool.query('DELETE FROM users WHERE id=ANY($1::text[])', [authors]);
+      }
     });
     await t.test('дамп реестра/журнал не содержат персональные поля, нарушение целостности закрывает выдачу', async () => {
       const rows = (await pool.query('SELECT * FROM client_watchlist_entries')).rows;
@@ -1084,6 +1136,7 @@ test('общий список: реальная локальная PostgreSQL, �
       assert.deepEqual((await pool.query('SELECT * FROM data_items ORDER BY id')).rows, snapshot);
       await pool.query("UPDATE users SET role='manager' WHERE id='admin'");
       await adm('/overview', undefined, 403);
+      await adm('/contributors', undefined, 403);
     });
     await t.test('отсутствие ключей не создаёт открытого хранения, но отзыв остаётся возможен', async () => {
       const app2 = express(); app2.use(express.json());

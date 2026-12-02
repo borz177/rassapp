@@ -423,16 +423,33 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
   });
   adminRoute('get', '/overview', async (req, db) => {
     const s = await settings(db);
-    let revocationsReady = false; try { revocations.read(); revocationsReady = true; } catch {}
+    let revokedIds; try { revokedIds = [...revocations.read()]; } catch {}
+    const revocationsReady = !!revokedIds;
     const counts = (await db.query(`SELECT
       (SELECT count(*)::int FROM client_watchlist_access WHERE status='requested') AS access,
       (SELECT count(*)::int FROM client_watchlist_entries WHERE status IN ('pending','needs_info')) AS pending,
-      (SELECT count(*)::int FROM client_watchlist_entries WHERE status='published' AND (expires_at IS NULL OR expires_at>now())) AS published,
-      (SELECT count(*)::int FROM client_watchlist_appeals WHERE status<>'resolved') AS appeals`)).rows[0];
+      CASE WHEN $2::boolean THEN (SELECT count(*)::int FROM client_watchlist_entries
+        WHERE ${publishedSearchFilter('$1')} AND deleted_at IS NULL) ELSE NULL END AS published,
+      (SELECT count(*)::int FROM client_watchlist_appeals WHERE status<>'resolved') AS appeals`, [revokedIds || [], revocationsReady])).rows[0];
     await event(db, req.user.id, 'ADMIN_OVERVIEW_READ');
     return { counts, settings: { version: s.version, mode: s.mode, legalReady: s.legal_ready, searchPaused: s.search_paused, submissionsPaused: s.submissions_paused, autoPublish: s.auto_publish,
       searchLimit: s.search_limit, publicationDays: s.publication_days, publicationUntilRemoved: s.publication_until_removed, legalReference: s.legal_reference && vault ? vault.decrypt('settings', 'legal', s.legal_reference).reference : '' },
       protection: { encryptionReady: !!vault, revocationsReady, keyVersion: vault?.version || null, secondFactor: true, restoreCheck: 'not_verified' }, policyVersion: P.POLICY_VERSION };
+  });
+  adminRoute('get', '/contributors', async (req, db) => {
+    const { limit: take, offset } = P.page(req.query);
+    const revokedIds = [...revocations.read()];
+    // Автор — владелец записи, а не администратор, принявший решение.
+    // Не читаем зашифрованные материалы; удалённые и отозванные не учитываем.
+    const r = await db.query(`SELECT e.owner_id AS "userId",u.name,u.email,
+      count(*)::int AS added,
+      count(*) FILTER (WHERE e.status='published' AND (e.expires_at IS NULL OR e.expires_at>now()))::int AS published
+      FROM client_watchlist_entries e JOIN users u ON u.id=e.owner_id
+      WHERE e.deleted_at IS NULL AND e.status NOT IN ('withdrawn','terminated') AND NOT(e.id=ANY($1::text[]))
+      GROUP BY e.owner_id,u.name,u.email
+      ORDER BY added DESC,published DESC,e.owner_id LIMIT $2 OFFSET $3`, [revokedIds, take + 1, offset]);
+    await event(db, req.user.id, 'ADMIN_CONTRIBUTORS_READ');
+    return { items: r.rows.slice(0, take), hasMore: r.rows.length > take };
   });
   adminRoute('get', '/access', async (req, db) => {
     const { limit: take, offset } = P.page(req.query), status = req.query.status || null;

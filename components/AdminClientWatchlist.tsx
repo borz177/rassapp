@@ -3,13 +3,13 @@ import { api } from '../services/api';
 import GlassSheet from './GlassSheet';
 import WatchlistBulkImportSheet, { type BulkImportResult } from './WatchlistBulkImportSheet';
 import WatchlistArchiveSheet from './WatchlistArchiveSheet';
-import { FileUp, ListPlus } from 'lucide-react';
+import { ChevronRight, FileUp, ListPlus, ShieldCheck, Users } from 'lucide-react';
 import { appConfirm } from '../src/dialogs';
 import { WATCHLIST_BASES, WATCHLIST_POLICY_VERSION, WATCHLIST_REASONS, WATCHLIST_STATUS, watchlistBirthDateLabel, watchlistDate, watchlistDateTime } from '../src/watchlist';
 import { WatchlistError, WatchlistField, wlButton, wlCard, wlInput, wlSecondary } from './WatchlistUI';
 
-type Tab = 'entries' | 'appeals' | 'access' | 'settings' | 'events';
-const labels: Record<Tab, string> = { entries: 'Записи', appeals: 'Обращения', access: 'Доступ', settings: 'Настройки', events: 'Журнал' };
+type Tab = 'entries' | 'contributors' | 'appeals' | 'access' | 'settings' | 'events';
+const labels: Record<Tab, string> = { entries: 'Записи', contributors: 'Авторы', appeals: 'Обращения', access: 'Доступ', settings: 'Настройки', events: 'Журнал' };
 const EVENT_NAMES: Record<string, string> = {
   ACCESS_REQUESTED: 'Запрошен доступ', ACCESS_GRANTED: 'Выдан доступ', ACCESS_REJECTED: 'Отказ в доступе', ACCESS_REVOKED: 'Доступ отозван',
   RULES_ACCEPTED: 'Приняты правила', SEARCH: 'Выполнен поиск', ENTRY_SUBMITTED: 'Подана заявка', ENTRY_RESUBMITTED: 'Дополнена заявка',
@@ -17,6 +17,7 @@ const EVENT_NAMES: Record<string, string> = {
   ENTRY_REJECT: 'Заявка отклонена', ENTRY_NEEDS_INFO: 'Запрошены сведения', APPEAL_SUBMITTED: 'Подано обращение',
   EXTERNAL_APPEAL_REGISTERED: 'Зарегистрировано внешнее обращение', APPEAL_REVIEWING: 'Обращение рассматривается', APPEAL_RESOLVED: 'Обращение рассмотрено',
   ADMIN_VERIFIED: 'Подтверждён вход', ADMIN_OVERVIEW_READ: 'Просмотрена сводка', ADMIN_ACCESS_READ: 'Просмотрены права',
+  ADMIN_CONTRIBUTORS_READ: 'Просмотрена статистика авторов',
   ADMIN_ENTRIES_READ: 'Просмотрены записи', ADMIN_ENTRY_READ: 'Прочитаны материалы записи', ADMIN_APPEALS_READ: 'Просмотрены обращения', SETTINGS_CHANGED: 'Изменены настройки',
   ENTRY_AUTO_PUBLISHED: 'Запись опубликована автоматически', ENTRY_DELETED: 'Запись удалена администратором',
   ENTRY_ADMIN_IMPORTED: 'Запись добавлена администратором',
@@ -79,7 +80,7 @@ const AdminClientWatchlist: React.FC<{ userId: string }> = ({ userId }) => {
     setLoading(true); setItems([]); setError(null);
     try {
       const search = entryId ? (/^[a-f0-9-]{36}$/.test(entryId) ? `&id=${encodeURIComponent(entryId)}` : `&name=${encodeURIComponent(entryId)}`) : '';
-      const [o, list] = await Promise.all([request('/overview', undefined, token), ['settings'].includes(nextTab) ? Promise.resolve(null) : request(`/${nextTab}?offset=${nextOffset}${nextTab === 'events' ? '' : `&status=${encodeURIComponent(nextFilter)}`}${nextTab === 'entries' ? search : ''}`, undefined, token)]);
+      const [o, list] = await Promise.all([request('/overview', undefined, token), ['settings'].includes(nextTab) ? Promise.resolve(null) : request(`/${nextTab}?offset=${nextOffset}${['events', 'contributors'].includes(nextTab) ? '' : `&status=${encodeURIComponent(nextFilter)}`}${nextTab === 'entries' ? search : ''}`, undefined, token)]);
       if (!alive.current || seq !== sequence.current) return;
       setOverview(o); setDraft(o.settings); setSettingsReason(''); setItems(list?.items || []); setHasMore(!!list?.hasMore);
     } finally { if (alive.current && seq === sequence.current) setLoading(false); }
@@ -91,7 +92,7 @@ const AdminClientWatchlist: React.FC<{ userId: string }> = ({ userId }) => {
     finally { actionLock.current = false; if (alive.current) setBusy(false); }
   };
   const change = (nextTab: Tab, nextFilter?: string) => {
-    const value = nextFilter || ({ entries: 'pending', appeals: 'new', access: 'requested', settings: '', events: '' }[nextTab]);
+    const value = nextFilter || ({ entries: 'pending', contributors: '', appeals: 'new', access: 'requested', settings: '', events: '' }[nextTab]);
     setTab(nextTab); setFilter(value); setOffset(0); setTarget(''); setSelected(null);
     void run(() => load(proof, nextTab, value, 0, ''));
   };
@@ -138,12 +139,19 @@ const AdminClientWatchlist: React.FC<{ userId: string }> = ({ userId }) => {
       </>}
       {lock && !lock.encryptionReady && <p className="text-sm text-slate-500">Ключи шифрования ещё не настроены. Общий поиск останется выключен.</p>}
     </form> : <>
-      {overview && <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{[
+      {overview && <section className={`${wlCard} flex flex-wrap items-center justify-between gap-4`} aria-label="Одобренные записи в чёрном списке">
+        <button type="button" disabled={busy} className="flex items-center gap-3 text-left" onClick={() => change('entries', 'published')}>
+          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-300"><ShieldCheck size={24} aria-hidden="true" /></span>
+          <span><span className="block text-xs font-medium text-slate-500 dark:text-slate-400">Одобрено в ЧС</span><span className="block text-3xl font-bold tracking-tight tabular-nums">{overview.counts.published?.toLocaleString('ru-RU') ?? '—'}</span><span className="block text-xs text-slate-500 dark:text-slate-400">Действующие публикации</span></span>
+        </button>
+        <button type="button" disabled={busy} className={`${wlSecondary} inline-flex items-center gap-2`} onClick={() => change('contributors')}><Users size={16} aria-hidden="true" />Кто добавил<ChevronRight size={16} aria-hidden="true" /></button>
+      </section>}
+      {overview && <div className="grid grid-cols-3 gap-2 sm:gap-3">{[
         { label: 'Заявки на доступ', count: overview.counts.access, tab: 'access' as Tab }, { label: 'На проверке', count: overview.counts.pending, tab: 'entries' as Tab },
-        { label: 'Обращения', count: overview.counts.appeals, tab: 'appeals' as Tab }, { label: 'Опубликовано', count: overview.counts.published, tab: 'entries' as Tab, filter: 'published' },
-      ].map(c => <button key={c.label} disabled={busy} className={`${wlCard} text-left`} onClick={() => change(c.tab, c.filter)}><span className="block text-xs text-slate-500">{c.label}</span><span className="mt-1 block text-2xl font-bold tabular-nums">{c.count}</span></button>)}</div>}
+        { label: 'Обращения', count: overview.counts.appeals, tab: 'appeals' as Tab },
+      ].map(c => <button key={c.label} disabled={busy} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3 text-left dark:border-slate-700 dark:bg-slate-900 sm:p-4" onClick={() => change(c.tab)}><span className="block text-[10px] text-slate-500 dark:text-slate-400 sm:text-xs">{c.label}</span><span className="mt-1 block text-xl font-bold tabular-nums sm:text-2xl">{c.count.toLocaleString('ru-RU')}</span></button>)}</div>}
       <div className="flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Управление общим списком">{(Object.keys(labels) as Tab[]).map(t => <button role="tab" aria-selected={tab === t} disabled={busy} className={`shrink-0 ${tab === t ? wlButton : wlSecondary}`} key={t} onClick={() => change(t)}>{labels[t]}</button>)}</div>
-      {tab !== 'settings' && tab !== 'events' && <div className="flex flex-wrap items-center gap-2"><select aria-label="Статус записей" className={`${wlInput} max-w-xs`} disabled={busy} value={filter} onChange={e => change(tab, e.target.value)}>
+      {tab !== 'settings' && tab !== 'events' && tab !== 'contributors' && <div className="flex flex-wrap items-center gap-2"><select aria-label="Статус записей" className={`${wlInput} max-w-xs`} disabled={busy} value={filter} onChange={e => change(tab, e.target.value)}>
         {(tab === 'entries' ? ['pending', 'needs_info', 'published', 'hidden', 'rejected', 'withdrawn', 'terminated', 'expired', 'deleted'] : tab === 'access' ? ['requested', 'granted', 'rejected', 'revoked'] : ['new', 'reviewing', 'resolved']).map(k => <option key={k} value={k}>{WATCHLIST_STATUS[k] || ({ new: 'Новые', reviewing: 'Рассматриваются', resolved: 'Рассмотрены' }[k])}</option>)}
       </select><button className={wlSecondary} disabled={busy} onClick={() => run(() => load())}>Обновить</button>{tab === 'appeals' && <button className={wlSecondary} onClick={() => { setExternal(true); setExternalId(''); setExternalMessage(''); setExternalReference(''); }}>Обращение из почты</button>}</div>}
       {tab === 'entries' && <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); setOffset(0); run(() => load(proof, tab, filter, 0, target.trim())); }}><input aria-label="ФИО или идентификатор записи" className={`${wlInput} min-w-0 flex-1`} value={target} maxLength={200} onChange={e => setTarget(e.target.value)} placeholder="Полное ФИО или идентификатор записи" /><button className={wlSecondary} disabled={busy}>Найти</button></form>}
@@ -158,9 +166,11 @@ const AdminClientWatchlist: React.FC<{ userId: string }> = ({ userId }) => {
           Опубликовано {bulkResult.published} · На проверку {bulkResult.pending} · Пропущено {bulkResult.skipped}
         </p>}
       </>}
+      {tab === 'contributors' && <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-bold">Кто добавил записи</h3><p className="mt-1 max-w-lg text-xs leading-relaxed text-slate-500 dark:text-slate-400">Добавлено — записи автора без удалённых и отозванных. Одобрено — действующие публикации. Загрузки администратора также учтены.</p></div><button className={wlSecondary} disabled={busy || loading} onClick={() => run(() => load())}>Обновить</button></div>}
       {loading && <p role="status" className="py-8 text-center text-slate-500">Загружаем…</p>}
       {!loading && tab !== 'settings' && !items.length && <p className={`${wlCard} text-sm text-slate-500`}>В этом разделе записей пока нет.</p>}
-      {!loading && tab !== 'settings' && <div className="space-y-3">{items.map(item => tab === 'events' ? <div key={item.id} className={`${wlCard} text-sm space-y-1`}><p className="font-semibold">{EVENT_NAMES[item.action] || item.action}</p><p className="text-xs text-slate-500">{watchlistDateTime(item.createdAt)}</p><p className="text-xs text-slate-400 break-all">Пользователь: {item.actorId || '—'}{item.targetId ? ` · Запись: ${item.targetId}` : ''}</p></div> :
+      {!loading && tab === 'contributors' && items.length > 0 && <div className={`${wlCard} overflow-hidden`}><table className="w-full table-fixed text-left text-sm"><thead><tr className="border-b border-slate-100 text-[10px] text-slate-500 dark:border-slate-700 dark:text-slate-400 sm:text-xs"><th className="pb-3 pr-2 font-medium" scope="col">Автор</th><th className="w-[68px] pb-3 text-right font-medium sm:w-24" scope="col">Добавлено</th><th className="w-[68px] pb-3 text-right font-medium sm:w-24" scope="col">Одобрено</th></tr></thead><tbody>{items.map(item => <tr key={item.userId} className="border-b border-slate-100 last:border-0 dark:border-slate-700/70"><td className="min-w-0 py-4 pr-2"><p className="break-words font-semibold">{item.name || 'Без имени'}</p><p className="mt-1 break-all text-[11px] text-slate-500 dark:text-slate-400">{item.email || 'Почта не указана'}</p></td><td className="py-4 text-right font-semibold tabular-nums">{item.added.toLocaleString('ru-RU')}</td><td className="py-4 text-right font-bold tabular-nums text-emerald-700 dark:text-emerald-300">{item.published.toLocaleString('ru-RU')}</td></tr>)}</tbody></table></div>}
+      {!loading && tab !== 'settings' && tab !== 'contributors' && <div className="space-y-3">{items.map(item => tab === 'events' ? <div key={item.id} className={`${wlCard} text-sm space-y-1`}><p className="font-semibold">{EVENT_NAMES[item.action] || item.action}</p><p className="text-xs text-slate-500">{watchlistDateTime(item.createdAt)}</p><p className="text-xs text-slate-400 break-all">Пользователь: {item.actorId || '—'}{item.targetId ? ` · Запись: ${item.targetId}` : ''}</p></div> :
         <button key={item.id || item.userId} className={`${wlCard} w-full text-left space-y-2`} onClick={() => open(item)}><p className="font-semibold break-words">{tab === 'access' ? item.name : tab === 'appeals' ? (item.entry?.name || 'Публикация') : item.name}</p>
           <p className="text-sm text-slate-500 break-words">{tab === 'access' ? item.email : tab === 'appeals' ? (item.channel === 'external' ? 'Обращение клиента из почты' : item.reporterEmail) : `${watchlistBirthDateLabel(item)} · ${item.ownerEmail}`}</p>
           <p className="text-xs text-slate-400">{WATCHLIST_STATUS[item.status] || ({ new: 'Новое обращение', reviewing: 'Рассматривается', resolved: 'Рассмотрено' }[item.status])} · {item.status === 'published' && item.publishedAt ? watchlistDateTime(item.publishedAt) : watchlistDate(item.createdAt || item.requestedAt)}</p>
