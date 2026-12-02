@@ -6,6 +6,7 @@ const { ensureTables } = require('./schema');
 const { createRevocations } = require('./revocations');
 const P = require('./policy');
 const { parseImport } = require('./bulkImport');
+const { submissionIdentity } = require('./submissionIdentity');
 const multer = require('multer');
 const { MAX_BYTES, MAX_MIB } = require('./telegramArchive');
 const { displayedPublication, backfillPublicationDates } = require('./publicationDates');
@@ -115,13 +116,16 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
   function revision(row, expected) {
     if (!Number.isInteger(expected) || row.version !== expected) throw P.problem(409, 'Запись изменилась. Обновите данные и проверьте решение.');
   }
-  async function source(db, user, customerId) {
+  async function source(db, user, customerId, details = false) {
     if (typeof customerId !== 'string' || customerId.length > 200) throw P.problem(400, 'Выберите клиента.');
-    const r = await db.query("SELECT data FROM data_items WHERE id=$1 AND user_id=$2 AND type='customers' FOR SHARE", [customerId, user]);
+    const r = await db.query(`SELECT data FROM data_items WHERE id=$1 AND user_id=$2 AND type='customers' FOR ${details ? 'UPDATE' : 'SHARE'}`, [customerId, user]);
     if (!r.rowCount) throw P.problem(404, 'Клиент не найден в вашей базе.');
     const identity = P.identity(r.rows[0].data);
     const fingerprint = requireVault().index('source', [user, customerId, identity]);
-    return { customerId, ...identity, fingerprint };
+    return { customerId, ...identity, fingerprint, ...(details ? {
+      birthDate: typeof r.rows[0].data.birthDate === 'string' ? r.rows[0].data.birthDate : '',
+      customerFingerprint: vault.index('customer_identity', [r.rows[0].data.name, r.rows[0].data.birthDate || '']),
+    } : {}) };
   }
   async function guarantorContracts(db, user, customerId, saleId = null) {
     const { rows } = await db.query(`SELECT id, data->>'guarantorName' AS name, data->>'startDate' AS "startDate",
@@ -285,7 +289,7 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
   });
   route('post', '/preview', async (req, db) => {
     await permitted(db, req, 'submit');
-    const preview = await source(db, req.user.id, req.body?.customerId);
+    const preview = await source(db, req.user.id, req.body?.customerId, req.body?.includeIdentityDetails === true);
     if (req.body?.includeGuarantors === true) preview.guarantors = await guarantorContracts(db, req.user.id, preview.customerId);
     if (req.body?.checkPublishedName !== true) return preview;
     try {
@@ -302,14 +306,27 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     await event(db, req.user.id, 'SEARCH');
     return { ...preview, hasPublishedNameMatch: result.rows[0].matched };
   });
-  async function saveEntry(db, owner, s, preview, fields, guarantor = null) {
+  async function saveEntry(db, owner, s, preview, fields, guarantor = null, options = {}) {
     // Блокировка на автора/клиента делает повторную отправку идемпотентной.
     await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`watchlist:${owner}:${preview.customerId}`]);
     const duplicate = await db.query('SELECT * FROM client_watchlist_entries WHERE owner_id=$1 AND customer_id=$2 AND status=ANY($3::text[])', [owner, preview.customerId, P.ACTIVE]);
-    if (duplicate.rowCount) return ownEntry(duplicate.rows[0]);
+    if (duplicate.rowCount) {
+      if (options.editedIdentity) throw P.problem(409, 'По этому клиенту уже есть активная запись. Проверьте раздел «Мои записи».');
+      return ownEntry(duplicate.rows[0]);
+    }
+    let updatedCustomer;
+    if (options.syncCustomer) {
+      const patch = { name: preview.name, birthDate: options.editedIdentity.customerBirthDate };
+      updatedCustomer = (await db.query(`UPDATE data_items SET data=data || $3::jsonb,updated_at=now()
+        WHERE id=$1 AND user_id=$2 AND type='customers' RETURNING data`, [preview.customerId, owner, JSON.stringify(patch)])).rows[0]?.data;
+      if (!updatedCustomer) throw P.problem(409, 'Клиент больше не доступен в вашей базе.');
+      preview.fingerprint = vault.index('source', [owner, preview.customerId, P.identity(updatedCustomer)]);
+    }
     const review = (await db.query(`SELECT 1 FROM client_watchlist_entries WHERE owner_id=$1 AND customer_id=$2 AND review_required LIMIT 1`, [owner, preview.customerId])).rowCount > 0;
     const publicationMode = s.auto_publish && s.legal_ready && s.mode !== 'off' && !review ? 'auto' : null;
-    return insertEntry(db, owner, s, preview, fields, { publicationMode, review, guarantor });
+    const saved = await insertEntry(db, owner, s, preview, fields, { publicationMode, review, guarantor });
+    if (updatedCustomer) await event(db, owner, 'ENTRY_CUSTOMER_UPDATED', saved.id);
+    return { ...saved, ...(updatedCustomer ? { updatedCustomer } : {}) };
   }
   async function insertEntry(db, owner, s, preview, fields, { publicationMode, review = false, guarantor = null, adminImport = false }) {
     const entryId = id(), identity = { name: preview.name, birthYear: preview.birthYear,
@@ -334,17 +351,22 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     const b = req.body || {}, owner = req.user.id;
     const withGuarantor = b.guarantor !== undefined;
     await limit(owner, 'submit', 10, 86400, withGuarantor ? 2 : 1);
-    const preview = await source(db, owner, b.customerId);
+    const original = await source(db, owner, b.customerId, b.identity !== undefined);
+    const editedIdentity = submissionIdentity(b, original);
+    if (editedIdentity && !same(original.customerFingerprint, b.customerFingerprint))
+      throw P.problem(409, 'Данные клиента изменились. Откройте форму заново и проверьте изменения.');
+    const preview = editedIdentity ? { ...original, name: editedIdentity.name, birthYear: editedIdentity.birthYear } : original;
     if (!same(preview.fingerprint, b.fingerprint)) throw P.problem(409, 'Данные клиента изменились. Выберите клиента повторно.');
     if (b.confirmed !== true) throw P.problem(400, 'Подтвердите отправку на проверку.');
-    const fields = { ...P.submissionReason(b), ...P.legacySubmissionFields(b) };
-    if (!withGuarantor) return saveEntry(db, owner, s, preview, fields);
+    const fields = { ...P.submissionReason(b), ...P.legacySubmissionFields(b), ...(editedIdentity ? { submittedIdentity: true } : {}) };
+    const options = { editedIdentity, syncCustomer: b.syncCustomer === true };
+    if (!withGuarantor) return saveEntry(db, owner, s, preview, fields, null, options);
 
     const link = { customerId: preview.customerId, saleId: b.guarantor?.saleId };
     const guarantor = await guarantorSource(db, owner, link);
     if (!same(guarantor.fingerprint, b.guarantor?.fingerprint)) throw P.problem(409, 'Данные поручителя изменились. Откройте форму заново.');
     const guarantorReason = P.submissionReason({ reason: 'other', reasonDetails: b.guarantor.reasonDetails });
-    const customerEntry = await saveEntry(db, owner, s, preview, fields);
+    const customerEntry = await saveEntry(db, owner, s, preview, fields, null, options);
     const guarantorEntry = await saveEntry(db, owner, s, guarantor, guarantorReason, link);
     return { ...customerEntry, guarantorEntry };
   });
@@ -366,8 +388,11 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     const r = await entry(db, req.params.id, req.user.id), b = req.body || {};
     revision(r, b.version);
     if (r.status !== 'needs_info') throw P.problem(409, 'Дополнение сейчас недоступно.');
-    const data = payload(r), src = await entrySource(db, r, data);
-    if (!same(src.fingerprint, r.source_fingerprint)) throw P.problem(409, 'Клиент изменился. Отзовите заявку и отправьте новую.');
+    const data = payload(r);
+    if (!data.submittedIdentity) {
+      const src = await entrySource(db, r, data);
+      if (!same(src.fingerprint, r.source_fingerprint)) throw P.problem(409, 'Клиент изменился. Отзовите заявку и отправьте новую.');
+    }
     if (b.confirmed !== true) throw P.problem(400, 'Подтвердите отправку на проверку.');
     const updatedReason = P.submissionReason({ reason: data.guarantor ? 'other' : b.reason ?? data.reason,
       reasonDetails: Object.prototype.hasOwnProperty.call(b, 'reasonDetails') ? b.reasonDetails : (b.reason === undefined ? data.reasonDetails : undefined), note: b.note ?? data.note });
@@ -807,8 +832,10 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
       if (data?.adminImport !== true) {
         const a = await access(db, r.owner_id);
         if (a?.status !== 'granted' || !a.can_submit || (s.mode === 'pilot' && !a.pilot)) throw P.problem(403, 'У автора нет действующего доступа.');
-        const src = await entrySource(db, r, data);
-        if (!same(src.fingerprint, r.source_fingerprint)) throw P.problem(409, 'Данные клиента изменились после подачи заявки. Запросите новую заявку.');
+        if (!data.submittedIdentity) {
+          const src = await entrySource(db, r, data);
+          if (!same(src.fingerprint, r.source_fingerprint)) throw P.problem(409, 'Данные клиента изменились после подачи заявки. Запросите новую заявку.');
+        }
       }
     }
     const status = { publish: 'published', needs_info: 'needs_info', reject: 'rejected', hide: 'hidden', terminate: 'terminated' }[b.action];

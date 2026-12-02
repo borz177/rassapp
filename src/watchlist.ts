@@ -1,4 +1,7 @@
+import type { Customer } from '../types';
+
 export const WATCHLIST_POLICY_VERSION = '2026-11-23-v5';
+export const WATCHLIST_CUSTOMER_SAVED = 'finuchet:watchlist-customer-saved';
 export const watchlistCanRequestAccess = (user?: { role?: string } | null): boolean =>
   user?.role === 'admin' || user?.role === 'manager';
 export const watchlistUiVisible = (user?: { role?: string } | null): boolean =>
@@ -24,7 +27,13 @@ export interface WatchlistEntry {
   evidence?: string; note?: string; decision?: string; publicationMode?: 'auto' | 'manual'; status: string; version: number; createdAt: string; publishedAt?: string; expiresAt?: string | null;
   subjectKind?: 'guarantor';
 }
-export type WatchlistSubmissionResult = WatchlistEntry & { guarantorEntry?: WatchlistEntry };
+export type WatchlistSubmissionResult = WatchlistEntry & { guarantorEntry?: WatchlistEntry; updatedCustomer?: Customer };
+export interface WatchlistSubmissionInput {
+  customerId: string; fingerprint: string; customerFingerprint?: string;
+  identity?: { name: string; birthDate: string }; syncCustomer?: boolean;
+  reason: string; reasonDetails?: string; confirmed: boolean;
+  guarantor?: { saleId: string; fingerprint: string; reasonDetails: string };
+}
 export interface WatchlistMatch {
   id: string; name: string; birthYear: number | null; birthDate?: string; reason?: string | null; reasonDetails?: string;
   publishedAt?: string;
@@ -59,6 +68,7 @@ export const watchlistCanSubmit = (status?: WatchlistStatus | null): boolean => 
 
 export interface WatchlistPreview {
   customerId: string; name: string; birthYear: number | null; fingerprint: string;
+  birthDate?: string; customerFingerprint?: string;
   hasPublishedNameMatch?: boolean;
   guarantors?: { saleId: string; name: string; fingerprint: string; startDate: string | null; product: string | null }[];
 }

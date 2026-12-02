@@ -21,6 +21,7 @@ const EVENT_NAMES: Record<string, string> = {
   ADMIN_ENTRIES_READ: 'Просмотрены записи', ADMIN_ENTRY_READ: 'Прочитаны материалы записи', ADMIN_APPEALS_READ: 'Просмотрены обращения', SETTINGS_CHANGED: 'Изменены настройки',
   ENTRY_AUTO_PUBLISHED: 'Запись опубликована автоматически', ENTRY_DELETED: 'Запись удалена администратором',
   ENTRY_ADMIN_IMPORTED: 'Запись добавлена администратором',
+  ENTRY_CUSTOMER_UPDATED: 'Автор обновил данные в своей базе клиентов',
   ARCHIVE_UPLOADED: 'Загружен архив Telegram', ARCHIVE_ENTRY_CORRECTED: 'Исправлена запись из архива',
   PUBLICATION_TERM_REMOVED: 'Публикация продлена до удаления',
   AUTO_PUBLICATION_ENABLED: 'Автопубликация включена', AUTO_PUBLICATION_DISABLED: 'Автопубликация выключена',

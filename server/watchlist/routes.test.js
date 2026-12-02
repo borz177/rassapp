@@ -29,7 +29,7 @@ test('общий список: реальная локальная PostgreSQL, �
     await root.query(`CREATE SCHEMA ${schema}`);
     pool = new Pool({ connectionString: url, options: `-c search_path=${schema}` });
     await pool.query(`CREATE TABLE users(id text PRIMARY KEY,name text,email text,role text,blocked boolean DEFAULT false,password text,subscription jsonb DEFAULT '{"plan":"BUSINESS","expiresAt":"2099-01-01T00:00:00Z"}');
-      CREATE TABLE data_items(id text PRIMARY KEY,user_id text,type text,data jsonb);`);
+      CREATE TABLE data_items(id text PRIMARY KEY,user_id text,type text,data jsonb,updated_at timestamptz DEFAULT now());`);
     const hash = await bcrypt.hash('Synthetic-password', 4);
     for (const [u, role] of [['admin', 'admin'], ['owner', 'manager'], ['other', 'manager'], ['employee', 'employee'], ['investor', 'investor'], ['former_admin', 'manager']])
       await pool.query('INSERT INTO users(id,name,email,role,password) VALUES($1,$1,$2,$3,$4)', [u, u + '@synthetic.test', role, hash]);
@@ -1121,6 +1121,84 @@ test('общий список: реальная локальная PostgreSQL, �
       } finally {
         if(entryId) await pool.query('DELETE FROM client_watchlist_entries WHERE id=$1',[entryId]);
         await adm('/settings',{...(await adm('/overview')).settings,autoPublish:existing.autoPublish,submissionsPaused:existing.submissionsPaused,reason:'Восстановление настроек теста'});
+      }
+    });
+    await t.test('правки при добавлении: снимок ЧС, явное обновление своего клиента, конфликты и атомарность', async () => {
+      const customerIds = Array.from({ length: 7 }, (_, n) => `identity-edit-${n}`);
+      const original = { name: 'Исходный Тестовый Клиент', birthDate: '1990-04-17', phone: '79990000001', notes: 'Личные заметки', passportNumber: 'private-test', address: 'Личный адрес' };
+      const beforeSettings = (await adm('/overview')).settings;
+      const beforeLimits = (await pool.query("SELECT * FROM client_watchlist_limits WHERE user_id='owner' AND action IN ('submit','search')")).rows;
+      const stored = async id => (await pool.query('SELECT * FROM data_items WHERE id=$1', [id])).rows[0];
+      const clearQuota = () => pool.query("DELETE FROM client_watchlist_limits WHERE user_id='owner' AND action IN ('submit','search')");
+      const detailedPreview = id => user('/preview', { customerId: id, includeIdentityDetails: true });
+      const body = (p, name, syncCustomer = false, birthDate = '18.05.1992') => ({ customerId: p.customerId, fingerprint: p.fingerprint, customerFingerprint: p.customerFingerprint,
+        identity: { name, birthDate }, syncCustomer, reason: 'overdue', confirmed: true });
+      try {
+        await adm('/settings', { ...beforeSettings, autoPublish: false, submissionsPaused: false, reason: 'Проверка отправляемого снимка данных' });
+        for (const id of customerIds) await pool.query("INSERT INTO data_items(id,user_id,type,data) VALUES($1,'owner','customers',$2)", [id, { ...original, id, userId: 'owner' }]);
+        await clearQuota();
+        const before = await stored(customerIds[0]), p = await detailedPreview(customerIds[0]);
+        assert.equal(p.birthDate, original.birthDate); assert.equal(typeof p.customerFingerprint, 'string');
+        const sent = await user('/entries', body(p, 'Исправленный Тестовый Клиент'));
+        assert.equal(sent.name, 'Исправленный Тестовый Клиент'); assert.equal(sent.birthYear, 1992); assert.equal(sent.updatedCustomer, undefined);
+        assert.deepEqual(await stored(customerIds[0]), before);
+        const encrypted = (await pool.query('SELECT * FROM client_watchlist_entries WHERE id=$1', [sent.id])).rows[0];
+        const data = vault.decrypt(sent.id, 'entry', encrypted.payload);
+        assert.deepEqual(data.identity, { name: sent.name, birthYear: 1992 });
+        assert.equal(data.submittedIdentity, true); assert.ok(!JSON.stringify(data).includes('1992-05-18'), 'Полная дата не сохраняется в обычную запись ЧС');
+        await pool.query("UPDATE data_items SET data=jsonb_set(data,'{name}','\"Позднее Изменение Клиента\"') WHERE id=$1", [customerIds[0]]);
+        await adm(`/entries/${sent.id}/decision`, { action: 'publish', version: sent.version, basisVerified: true, note: 'Проверен отправленный автором снимок' });
+        const found = (await user('/search', { name: sent.name, birthYear: 1992 })).items.find(r => r.id === sent.id);
+        assert.equal(found.name, sent.name); assert.equal(found.birthYear, 1992); assert.equal(found.birthDate, undefined);
+
+        const p2 = await detailedPreview(customerIds[1]);
+        const updated = await user('/entries', body(p2, 'Обновлённый Тестовый Клиент', true));
+        assert.deepEqual((await stored(customerIds[1])).data, { ...original, id: customerIds[1], userId: 'owner', name: updated.name, birthDate: '1992-05-18' });
+        assert.deepEqual(updated.updatedCustomer, (await stored(customerIds[1])).data);
+        const p2again = await detailedPreview(customerIds[1]), duplicateBefore = await stored(customerIds[1]);
+        await user('/entries', body(p2again, 'Повторный Тестовый Клиент', true), 409);
+        assert.deepEqual(await stored(customerIds[1]), duplicateBefore, 'Дубликат не меняет клиента');
+
+        const p3 = await detailedPreview(customerIds[2]);
+        await user('/entries', { ...body(p3, 'Проверка Тестового Клиента', true), customerFingerprint: 'forged' }, 409);
+        await user('/entries', { ...body(p3, 'Проверка Тестового Клиента'), syncCustomer: 'true' }, 400);
+        await user('/entries', body(p3, 'Проверка Тестового Клиента', true, '1993'), 400);
+        await user('/entries', body(p3, 'Проверка Тестового Клиента', true, '31.02.1993'), 400);
+        await user('/entries', { ...body(p3, 'Проверка Тестового Клиента', true), customerId: 'other_client' }, 404);
+        await pool.query("UPDATE data_items SET data=jsonb_set(data,'{birthDate}','\"1990-05-17\"') WHERE id=$1", [customerIds[2]]);
+        const changed = await stored(customerIds[2]);
+        await user('/entries', body(p3, 'Проверка Тестового Клиента', true), 409);
+        assert.deepEqual(await stored(customerIds[2]), changed, 'Даже изменение даты внутри одного года выявляется');
+
+        await clearQuota();
+        const p4 = await detailedPreview(customerIds[3]);
+        const year = await user('/entries', body(p4, 'Только Год Рождения', false, '1995')); assert.equal(year.birthYear, 1995);
+        assert.equal((await stored(customerIds[3])).data.birthDate, original.birthDate);
+        const p5 = await detailedPreview(customerIds[4]);
+        const sameYear = await user('/entries', body(p5, 'Сохранённая Полная Дата', true, '1990')); assert.equal(sameYear.birthYear, 1990);
+        assert.equal((await stored(customerIds[4])).data.birthDate, original.birthDate, 'Не выдумываем день и месяц по одному году');
+        const p6 = await detailedPreview(customerIds[5]);
+        const empty = await user('/entries', body(p6, 'Без Даты Рождения', true, '')); assert.equal(empty.birthYear, null);
+        assert.equal((await stored(customerIds[5])).data.birthDate, '');
+
+        const p7 = await detailedPreview(customerIds[6]), rollbackBefore = await stored(customerIds[6]);
+        await pool.query(`CREATE FUNCTION fail_watchlist_identity_insert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+          IF NEW.customer_id='identity-edit-6' THEN RAISE EXCEPTION 'synthetic insert failure'; END IF; RETURN NEW; END $$;
+          CREATE TRIGGER fail_watchlist_identity_insert BEFORE INSERT ON client_watchlist_entries FOR EACH ROW EXECUTE FUNCTION fail_watchlist_identity_insert();`);
+        await user('/entries', body(p7, 'Атомарное Сохранение Клиента', true), 503);
+        assert.deepEqual(await stored(customerIds[6]), rollbackBefore, 'Ошибка создания записи откатывает изменение клиента');
+        assert.equal((await pool.query('SELECT count(*)::int AS n FROM client_watchlist_entries WHERE customer_id=$1', [customerIds[6]])).rows[0].n, 0);
+        const audit = (await pool.query("SELECT * FROM client_watchlist_events WHERE action='ENTRY_CUSTOMER_UPDATED'")).rows;
+        assert.equal(audit.length, 3); assert.ok(!JSON.stringify(audit).includes('Тестовый'));
+      } finally {
+        await pool.query('DROP TRIGGER IF EXISTS fail_watchlist_identity_insert ON client_watchlist_entries; DROP FUNCTION IF EXISTS fail_watchlist_identity_insert();');
+        await pool.query('DELETE FROM client_watchlist_events WHERE target_id IN (SELECT id FROM client_watchlist_entries WHERE customer_id=ANY($1::text[]))', [customerIds]);
+        await pool.query('DELETE FROM client_watchlist_entries WHERE customer_id=ANY($1::text[])', [customerIds]);
+        await pool.query('DELETE FROM data_items WHERE id=ANY($1::text[])', [customerIds]);
+        await clearQuota();
+        for (const limit of beforeLimits) await pool.query('INSERT INTO client_watchlist_limits(user_id,action,bucket,count,expires_at) VALUES($1,$2,$3,$4,$5)',
+          [limit.user_id, limit.action, limit.bucket, limit.count, limit.expires_at]);
+        await adm('/settings', { ...(await adm('/overview')).settings, autoPublish: beforeSettings.autoPublish, submissionsPaused: beforeSettings.submissionsPaused, reason: 'Завершение проверки отправляемых данных' });
       }
     });
     await t.test('ограничения не обходятся API; отзыв доступен при паузе/без новых правил; финансы неизменны', async () => {

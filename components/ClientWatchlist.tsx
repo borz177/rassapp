@@ -151,7 +151,8 @@ const ClientWatchlist: React.FC<{ customers: Customer[]; userId: string }> = ({ 
       {draftCustomerId ? <WatchlistSubmissionForm userId={userId} customerId={draftCustomerId} onBusyChange={setBusy} onChooseAnother={() => setDraftCustomerId(null)} onSaved={async result => {
         resetAdd(); await read(); setMineOpen(true);
         const clientNotice = result.status === 'published' ? 'Клиент в общем списке.' : result.status === 'needs_info' ? 'Заявка уже существует. Откройте её в «Моих записях».' : 'Заявка отправлена на проверку. В общем поиске её пока нет.';
-        setNotice(result.guarantorEntry ? `${clientNotice} Поручитель · ${WATCHLIST_STATUS[result.guarantorEntry.status].toLocaleLowerCase('ru')}.` : clientNotice);
+        const notice = result.guarantorEntry ? `${clientNotice} Поручитель · ${WATCHLIST_STATUS[result.guarantorEntry.status].toLocaleLowerCase('ru')}.` : clientNotice;
+        setNotice(result.updatedCustomer ? `${notice} Данные клиента также сохранены в вашей базе.` : notice);
       }} /> : <div className="space-y-4 p-4"><WatchlistError message={error} />
         <input aria-label="Поиск своих клиентов" className={wlInput} placeholder="ФИО или телефон" value={clientQuery} onChange={e => setClientQuery(e.target.value)} />
         <p className="text-xs text-slate-500">Показано до 30 клиентов. Для остальных уточните поиск.</p>

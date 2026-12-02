@@ -13,7 +13,7 @@ import Dashboard from './components/Dashboard';
 import CashRegister from './components/CashRegister';
 import Investors from './components/Investors';
 import Contracts from './components/Contracts';
-import { watchlistCanRequestAccess, watchlistCanSearch, watchlistUiVisible } from './src/watchlist';
+import { WATCHLIST_CUSTOMER_SAVED, watchlistCanRequestAccess, watchlistCanSearch, watchlistUiVisible } from './src/watchlist';
 import { useWatchlistStatus } from './src/hooks/useWatchlistSubmitAccess';
 import NewSale from './components/NewSale';
 import NewIncome from './components/NewIncome';
@@ -341,6 +341,16 @@ const showNotificationModal = (
 // появлялся бы обратно после фоновой синхронизации. isSyncingRef защищает только от
 // параллельных ДРУГ ДРУГУ handleSync(), но не от этого — синхронизация тут всего одна.
 const recentLocalWritesRef = React.useRef<Map<string, number>>(new Map());
+useEffect(() => {
+  const saved = (event: Event) => {
+    const { ownerId, customer } = (event as CustomEvent<{ ownerId: string; customer: Customer }>).detail || {};
+    if (!user?.id || ownerId !== user.id || !customer?.id) return;
+    recentLocalWritesRef.current.set(customer.id, Date.now());
+    setCustomers(prev => prev.map(item => item.id === customer.id ? customer : item));
+  };
+  window.addEventListener(WATCHLIST_CUSTOMER_SAVED, saved);
+  return () => window.removeEventListener(WATCHLIST_CUSTOMER_SAVED, saved);
+}, [user?.id]);
 // 30 секунд, а не 10: таймаут запроса — 8 секунд, и при прежнем значении между
 // приходом медленного ответа и истечением гарда оставалось всего 2 секунды. Синхронизация
 // теперь запускается ещё и при возврате в приложение, то есть чаще, и попасть в это окно

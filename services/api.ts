@@ -7,6 +7,7 @@ import { postJson, mayBeLostRegistration } from '../src/authRequest';
 import { mergeInvestor } from '../src/syncMerge';
 import { contractsTowardLimit, contractLimitOf, COUNTS_ALL_CONTRACTS } from '../src/contractLimit';
 import { isBundledApp, SERVER_ORIGIN } from '../src/platform';
+import { WATCHLIST_CUSTOMER_SAVED, type WatchlistSubmissionInput, type WatchlistSubmissionResult } from '../src/watchlist';
 
 export interface AIConversationFocus {
   name: string;
@@ -461,6 +462,19 @@ export const api = {
         for(const collection of ['accounts','investors','sales','expenses'])for(const item of data.changed?.[collection]||[]){noteDelivered(collection,item.id,item,revision?{poolAccountId:data.account.id,poolRevision:revision}:undefined);rememberServer(collection,item);}
       }
       return data;
+    },
+    submitWatchlistEntry: (body: WatchlistSubmissionInput, signal?: AbortSignal): Promise<WatchlistSubmissionResult> => {
+      const ownerId = sessionOwnerId();
+      return serializeWrite(`customers:${body.customerId}`, async () => {
+        if (body.syncCustomer && await hasPendingFor('customers', body.customerId))
+          throw new Error('Есть несинхронизированные изменения клиента. Дождитесь синхронизации и откройте форму заново.');
+        const result = await api.watchlistRequest<WatchlistSubmissionResult>('/watchlist/entries', { method: 'POST', body, signal });
+        if (result.updatedCustomer && ownerId === sessionOwnerId()) {
+          noteDelivered('customers', result.updatedCustomer.id, result.updatedCustomer);
+          window.dispatchEvent(new CustomEvent(WATCHLIST_CUSTOMER_SAVED, { detail: { ownerId, customer: result.updatedCustomer } }));
+        }
+        return result;
+      });
     },
     // Только онлайн: реестр не попадает в очередь синхронизации и кеш клиентов.
     watchlistRequest: async <T = any>(path: string, options: { method?: 'GET' | 'POST'; body?: unknown; proof?: string; signal?: AbortSignal } = {}): Promise<T> => {

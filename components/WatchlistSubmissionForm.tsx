@@ -5,7 +5,7 @@ import { WATCHLIST_REASONS, WatchlistPreview, WatchlistReasonDraft, WatchlistSta
 import { WatchlistError, WatchlistField, wlButton, wlCard, wlInput, wlSecondary } from './WatchlistUI';
 import WatchlistPrivateContent from './WatchlistPrivateContent';
 
-/** Одна форма для списка, карточки клиента и договора. Источник личности — сервер. */
+/** Одна форма для списка, карточки клиента и договора. Запись хранит отправленный снимок. */
 const WatchlistSubmissionForm: React.FC<{
   userId: string; customerId: string; onSaved: (entry: WatchlistSubmissionResult) => void | Promise<void>;
   onBusyChange?: (busy: boolean) => void; onChooseAnother?: () => void; initialReason?: WatchlistReasonDraft;
@@ -16,20 +16,25 @@ const WatchlistSubmissionForm: React.FC<{
   const [loading, setLoading] = useState(true), [error, setError] = useState<string | null>(null), [saving, setSaving] = useState(false);
   const [reason, setReason] = useState<string>(initialCategory), [details, setDetails] = useState(initialDetails), [confirmed, setConfirmed] = useState(false);
   const [guarantorSaleId, setGuarantorSaleId] = useState(''), [guarantorReason, setGuarantorReason] = useState('');
+  const [identityName, setIdentityName] = useState(''), [birthDate, setBirthDate] = useState(''), [syncCustomer, setSyncCustomer] = useState(false);
   const alive = useRef(false), request = useRef<AbortController | null>(null);
   useEffect(() => {
     alive.current = true;
     const controller = new AbortController();
     setPreview(null); setLoading(true); setError(null); setReason(initialCategory); setDetails(initialDetails); setConfirmed(false);
     setGuarantorSaleId(''); setGuarantorReason('');
+    setIdentityName(''); setBirthDate(''); setSyncCustomer(false);
     (async () => {
       const s = await api.watchlistRequest<WatchlistStatus>('/watchlist/status', { signal: controller.signal });
       if (controller.signal.aborted) return;
       if (!watchlistCanSubmit(s)) throw new Error('Добавление недоступно. Проверьте доступ в разделе «Чёрный список».');
       const p = await api.watchlistRequest<WatchlistPreview>('/watchlist/preview', {
-        method: 'POST', body: { customerId, checkPublishedName: watchlistCanSearch(s), includeGuarantors: true }, signal: controller.signal,
+        method: 'POST', body: { customerId, checkPublishedName: watchlistCanSearch(s), includeGuarantors: true, includeIdentityDetails: true }, signal: controller.signal,
       });
-      if (!controller.signal.aborted) setPreview(p);
+      if (!controller.signal.aborted) {
+        setPreview(p); setIdentityName(p.name);
+        setBirthDate(p.birthDate ? p.birthDate.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$3.$2.$1') : p.birthYear ? String(p.birthYear) : '');
+      }
     })().catch(e => { if (!controller.signal.aborted) setError(e.message); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => { alive.current = false; controller.abort(); request.current?.abort(); request.current = null; };
   }, [userId, customerId, initialCategory, initialDetails]);
@@ -38,15 +43,17 @@ const WatchlistSubmissionForm: React.FC<{
   const selectGuarantor = (saleId: string) => {
     setGuarantorSaleId(saleId); setGuarantorReason(''); setConfirmed(false);
   };
-  const valid = (reason !== 'other' || details.trim().length >= 3) &&
+  const yearOnly = /^\d{4}$/.test(birthDate.trim());
+  const needsFullDate = syncCustomer && yearOnly && Number(birthDate.trim()) !== preview?.birthYear;
+  const valid = identityName.trim().length >= 5 && !needsFullDate && (reason !== 'other' || details.trim().length >= 3) &&
     (!guarantor || guarantorReason.trim().length >= 3);
   const submit = async () => {
     if (!preview || !confirmed || !valid || request.current) return;
     const controller = new AbortController(); request.current = controller; setSaving(true); onBusyChange?.(true); setError(null);
     try {
-      const entry = await api.watchlistRequest<WatchlistSubmissionResult>('/watchlist/entries', { method: 'POST', signal: controller.signal,
-        body: { customerId: preview.customerId, fingerprint: preview.fingerprint, reason, ...(reason === 'other' ? { reasonDetails: details.trim() } : {}), confirmed: true,
-          ...(guarantor ? { guarantor: { saleId: guarantor.saleId, fingerprint: guarantor.fingerprint, reasonDetails: guarantorReason.trim() } } : {}) } });
+      const entry = await api.submitWatchlistEntry({ customerId: preview.customerId, fingerprint: preview.fingerprint, customerFingerprint: preview.customerFingerprint,
+        identity: { name: identityName, birthDate }, syncCustomer, reason, ...(reason === 'other' ? { reasonDetails: details.trim() } : {}), confirmed: true,
+        ...(guarantor ? { guarantor: { saleId: guarantor.saleId, fingerprint: guarantor.fingerprint, reasonDetails: guarantorReason.trim() } } : {}) }, controller.signal);
       if (!controller.signal.aborted) await onSaved(entry);
     } catch (e: any) { if (!controller.signal.aborted) setError(e.message); }
     finally { if (alive.current && !controller.signal.aborted) setSaving(false); request.current = null; onBusyChange?.(false); }
@@ -54,8 +61,12 @@ const WatchlistSubmissionForm: React.FC<{
   return <div className="space-y-4 p-4"><WatchlistError message={error} />
     {loading && <p role="status" className="text-sm text-slate-500">Загружаем…</p>}
     {preview && <>
-      <div className={wlCard}><p className="font-bold break-words">{preview.name}</p><p className="text-sm text-slate-500">{preview.birthYear ? `${preview.birthYear} г.` : 'Год рождения не указан'}</p><p className="mt-2 text-xs text-slate-500">ФИО, год и причина будут видны участникам списка.</p></div>
-      {preview.hasPublishedNameMatch && <WatchlistPrivateContent userId={userId} showWatermark={false}
+      <section className={`${wlCard} space-y-3`} aria-label="Данные для чёрного списка"><h3 className="text-sm font-bold">Данные для ЧС</h3>
+        <WatchlistField label="Полное ФИО"><input className={wlInput} disabled={saving} value={identityName} maxLength={200} autoComplete="off" onChange={e => { setIdentityName(e.target.value); setConfirmed(false); }} /></WatchlistField>
+        <WatchlistField label="Дата или год рождения · необязательно"><input className={wlInput} disabled={saving} value={birthDate} maxLength={10} placeholder="ДД.ММ.ГГГГ или год" autoComplete="off" onChange={e => { setBirthDate(e.target.value); setConfirmed(false); }} /></WatchlistField>
+        <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">Можно исправить данные перед отправкой. В ЧС сохранятся указанные ФИО, год рождения и причина. Полная дата участникам не показывается.</p>
+      </section>
+      {preview.hasPublishedNameMatch && identityName.trim().toLocaleLowerCase('ru') === preview.name.trim().toLocaleLowerCase('ru') && <WatchlistPrivateContent userId={userId} showWatermark={false}
         className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-100">
         <div role="status" className="flex items-start gap-2">
           <ShieldAlert size={17} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -81,7 +92,9 @@ const WatchlistSubmissionForm: React.FC<{
         <p className="text-xs text-slate-500 dark:text-slate-400">После публикации ФИО поручителя будет видно в поиске по клиенту.</p>
       </section> : guarantors.length > 0 && <button type="button" disabled={saving} onClick={() => selectGuarantor(guarantors[0].saleId)}
         className={`${wlSecondary} flex min-h-10 items-center gap-2`}><UserPlus size={17} aria-hidden="true" />Добавить поручителя</button>}
-      <label className="flex gap-3 text-sm"><input type="checkbox" disabled={saving} className="mt-1 shrink-0" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /><span>{guarantor ? 'Подтверждаю отправку обеих записей' : 'Подтверждаю'}</span></label>
+      <label className={`${wlCard} flex cursor-pointer items-start gap-3`}><input type="checkbox" disabled={saving} className="mt-1 h-4 w-4 shrink-0 accent-indigo-600" checked={syncCustomer} onChange={e => { setSyncCustomer(e.target.checked); setConfirmed(false); }} /><span><span className="block text-sm font-semibold">Также сохранить в моей базе клиентов</span><span className="mt-1 block text-xs leading-relaxed text-slate-500 dark:text-slate-400">Обновятся ФИО и дата рождения в карточке этого клиента. Без галочки изменения останутся только в ЧС.</span></span></label>
+      {needsFullDate && <p role="status" className="text-xs text-amber-700 dark:text-amber-300">Для изменения даты в базе клиентов укажите полную дату или оставьте поле пустым. Только год можно сохранить в ЧС без галочки.</p>}
+      <label className="flex gap-3 text-sm"><input type="checkbox" disabled={saving} className="mt-1 shrink-0" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /><span>{guarantor ? 'Подтверждаю отправку обеих записей' : 'Подтверждаю отправку данных в ЧС'}</span></label>
       <button type="button" className={`${wlButton} w-full`} disabled={saving || !confirmed || !valid} onClick={submit}>{saving ? 'Отправляем…' : 'Отправить'}</button>
     </>}
     {onChooseAnother && <button type="button" disabled={saving} className={wlSecondary} onClick={onChooseAnother}>Выбрать другого клиента</button>}
