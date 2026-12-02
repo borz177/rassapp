@@ -1071,9 +1071,6 @@ useEffect(() => {
   };
 }, []);
 
-// 🔹 Установленный APK (нативная оболочка) не обновляется сам по себе, в отличие от веб-кода,
-// который WebView каждый раз подтягивает свежим с сервера — поэтому проверяем именно нативную
-// versionCode и, если на сервере опубликована более новая, предлагаем скачать новый APK.
 // 📱 Push на iPhone: после входа обновляем привязку токена к аккаунту
 // (src/nativePush.ts — без выданного раньше разрешения ничего не делает).
 useEffect(() => {
@@ -1087,48 +1084,6 @@ useEffect(() => {
     setCurrentView('NOTIFICATIONS');
   });
   return () => { handle.then(h => h.remove()).catch(() => {}); };
-}, []);
-
-useEffect(() => {
-  // Только Android: APK ставится в обход магазина. iOS обновляется через App Store.
-  if (Capacitor.getPlatform() !== 'android') return;
-  (async () => {
-    try {
-      const [info, latest] = await Promise.all([CapacitorApp.getInfo(), api.getAppVersion()]);
-      const installedCode = parseInt(info.build, 10); // на Android AppInfo.build === versionCode
-      if (!Number.isFinite(installedCode) || latest.androidVersionCode <= installedCode) return;
-
-      // Об одной и той же версии не напоминаем чаще раза в сутки. Предложение
-      // обновиться при каждом запуске — это не забота, а помеха: человек уже
-      // видел его и ответил. А если обновление почему-то не встаёт (так и было,
-      // когда сервер объявлял версию, которой нет на раздаче), окно вообще
-      // превращается в неустранимое.
-      const DISMISS_KEY = 'finuchet_apk_update_dismissed';
-      const DAY_MS = 24 * 60 * 60 * 1000;
-      try {
-        const seen = JSON.parse(localStorage.getItem(DISMISS_KEY) || '{}');
-        if (seen.code === latest.androidVersionCode && Date.now() - (seen.at || 0) < DAY_MS) return;
-      } catch { /* повреждённая запись — просто покажем окно */ }
-      const remember = () => {
-        try {
-          localStorage.setItem(DISMISS_KEY, JSON.stringify({ code: latest.androidVersionCode, at: Date.now() }));
-        } catch { /* хранилище недоступно — переживём */ }
-      };
-      remember();
-
-      const apkUrl = new URL(latest.apkUrl, window.location.origin).toString();
-      showNotificationModal(
-        '📲 Доступно обновление',
-        'Вышла новая версия приложения. Рекомендуем обновиться, чтобы получить последние исправления.',
-        'info',
-        'Скачать обновление',
-        () => { window.open(apkUrl, '_system'); },
-        'Позже'
-      );
-    } catch (e) {
-      console.warn('⚠️ Проверка версии приложения не удалась:', e);
-    }
-  })();
 }, []);
 
 useEffect(() => {
