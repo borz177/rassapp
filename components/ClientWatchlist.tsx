@@ -9,7 +9,7 @@ import WatchlistSearchPanel from './WatchlistSearchPanel';
 import WatchlistPrivateContent from './WatchlistPrivateContent';
 import WatchlistSubmissionForm from './WatchlistSubmissionForm';
 import { appConfirm } from '../src/dialogs';
-import { WATCHLIST_POLICY_VERSION, WATCHLIST_REASONS, WATCHLIST_STATUS, WatchlistEntry, WatchlistPage, WatchlistStatus, watchlistDate, watchlistDateTime, watchlistSearchText } from '../src/watchlist';
+import { WATCHLIST_POLICY_VERSION, WATCHLIST_REASONS, WATCHLIST_STATUS, WatchlistEntry, WatchlistPage, WatchlistStatus, watchlistBirthDateLabel, watchlistDate, watchlistDateTime, watchlistSearchText } from '../src/watchlist';
 import { WATCHLIST_ACCESS_CHANGED } from '../src/hooks/useWatchlistSubmitAccess';
 import { WatchlistError, WatchlistField, WatchlistRules, wlButton, wlCard, wlInput, wlSecondary } from './WatchlistUI';
 
@@ -139,7 +139,7 @@ const ClientWatchlist: React.FC<{ customers: Customer[]; userId: string }> = ({ 
         {mine.map(item => <WatchlistPrivateContent userId={userId} key={item.id} className={wlCard}>
           <button className="block w-full space-y-2 text-left" onClick={() => selectEntry(item)}>
             <span className="block font-semibold break-words">{item.name}</span>
-            <span className="block text-sm text-slate-500">{item.subjectKind === 'guarantor' ? 'Поручитель · ' : ''}{item.birthYear ? `${item.birthYear} г. · ` : ''}{WATCHLIST_STATUS[item.status]} · {watchlistDate(item.publishedAt || item.createdAt)}</span>
+            <span className="block text-sm text-slate-500">{item.subjectKind === 'guarantor' ? 'Поручитель · ' : ''}{watchlistBirthDateLabel(item)} · {WATCHLIST_STATUS[item.status]} · {watchlistDate(item.publishedAt || item.createdAt)}</span>
           </button>
         </WatchlistPrivateContent>)}
         {hasMore && <button className={wlSecondary} disabled={busy} onClick={() => run(async () => { const next = page + 1, m = await api.watchlistRequest<WatchlistPage<WatchlistEntry>>(`/watchlist/mine?offset=${next * 20}`); setMine(x => [...x, ...m.items]); setPage(next); setHasMore(m.hasMore); })}>Показать ещё</button>}
@@ -162,7 +162,7 @@ const ClientWatchlist: React.FC<{ customers: Customer[]; userId: string }> = ({ 
     {selected && <GlassSheet title="Моя запись" subtitle={WATCHLIST_STATUS[selected.status]} zIndex={220} onClose={() => setSelected(null)} confirmClose={() => !busy}><div className="p-4 space-y-4"><WatchlistError message={error} />
       <WatchlistPrivateContent userId={userId} className="space-y-2">
         {selected.subjectKind === 'guarantor' && <p className="text-sm text-slate-500">Поручитель</p>}
-        <h2 className="text-lg font-bold break-words">{selected.name}</h2><p className="text-sm text-slate-500">{selected.birthYear ? `${selected.birthYear} г. · ` : ''}{selected.publishedAt ? `Опубликовано ${watchlistDateTime(selected.publishedAt)}` : `Отправлено ${watchlistDate(selected.createdAt)}`}</p>
+        <h2 className="text-lg font-bold break-words">{selected.name}</h2><p className="text-sm text-slate-500">{watchlistBirthDateLabel(selected)} · {selected.publishedAt ? `Опубликовано ${watchlistDateTime(selected.publishedAt)}` : `Отправлено ${watchlistDate(selected.createdAt)}`}</p>
         {selected.reason && <p className="text-sm">Причина: {WATCHLIST_REASONS[selected.reason]}</p>}
         {selected.reasonDetails && <p className="whitespace-pre-wrap break-words text-sm">{selected.reasonDetails}</p>}
       </WatchlistPrivateContent>

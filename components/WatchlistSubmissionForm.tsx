@@ -67,7 +67,7 @@ const WatchlistSubmissionForm: React.FC<{
     const controller = new AbortController(); request.current = controller; setSaving(true); onBusyChange?.(true); setError(null);
     try {
       const entry = await api.submitWatchlistEntry({ customerId: preview.customerId, fingerprint: preview.fingerprint, customerFingerprint: preview.customerFingerprint,
-        identity: { name: identityName, birthDate }, syncCustomer: identityChanged && syncCustomer, reason, ...(reason === 'other' ? { reasonDetails: details.trim() } : {}), confirmed: true,
+        identity: { name: identityName, birthDate }, publishBirthDate: true, syncCustomer: identityChanged && syncCustomer, reason, ...(reason === 'other' ? { reasonDetails: details.trim() } : {}), confirmed: true,
         ...(guarantor ? { guarantor: { saleId: guarantor.saleId, fingerprint: guarantor.fingerprint, reasonDetails: guarantorReason.trim() } } : {}) }, controller.signal);
       if (!controller.signal.aborted) await onSaved(entry);
     } catch (e: any) { if (!controller.signal.aborted) setError(e.message); }
@@ -89,7 +89,7 @@ const WatchlistSubmissionForm: React.FC<{
           <p className="break-words font-semibold">{identityName || 'ФИО не указано'}</p>
           <div><p className="text-xs text-slate-500 dark:text-slate-400">Дата рождения</p><p className="mt-0.5 text-sm">{birthDate || 'Не указана'}</p></div>
         </>}</div>
-        <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">В ЧС сохранятся ФИО, год рождения и причина. Полная дата участникам не показывается.</p>
+        <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">В поиске по ЧС будут видны ФИО, указанная дата или год рождения и причина.</p>
       </section>
       {preview.hasPublishedNameMatch && identityName.trim().toLocaleLowerCase('ru') === preview.name.trim().toLocaleLowerCase('ru') && <WatchlistPrivateContent userId={userId} showWatermark={false}
         className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-100">

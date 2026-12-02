@@ -102,8 +102,8 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     return { id: r.id, customerId: r.customer_id, name: d?.identity.name || 'Публикация удалена', birthYear: d?.identity.birthYear ?? null,
       reason: d?.reason, reasonDetails: d?.reasonDetails, response: d?.response, publicationMode: d?.publication?.mode,
       ...(d?.guarantor ? { subjectKind: 'guarantor' } : {}),
-      ...(d?.adminImport === true ? { adminImport: true,
-        ...(includeBirthDate === true && d.identity.birthDate ? { birthDate: d.identity.birthDate } : {}) } : {}),
+      ...(d?.adminImport === true ? { adminImport: true } : {}),
+      ...(includeBirthDate === true && d?.identity.birthDate ? { birthDate: d.identity.birthDate } : {}),
       basis: d?.basis, evidence: d?.evidence, note: d?.note, decision: d?.decision,
       status: r.deleted_at ? 'deleted' : r.status === 'published' && r.expires_at != null && new Date(r.expires_at) <= new Date() ? 'expired' : r.status,
       version: r.version, createdAt: r.created_at, publishedAt: r.status === 'published' ? displayedPublication(r, d) : undefined, expiresAt: r.expires_at };
@@ -261,7 +261,7 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
       const d = payload(row);
       const item = { id: row.id, name: d.identity.name, birthYear: d.identity.birthYear,
         publishedAt: displayedPublication(row, d),
-        ...(row.policy_version === P.POLICY_VERSION && d.adminImport === true && d.identity.birthDate
+        ...(row.policy_version === P.POLICY_VERSION && d.identity.birthDate
           ? { birthDate: d.identity.birthDate } : {}),
         reason: P.REASONS.includes(d.reason) ? d.reason : null,
         ...(d.reason === 'other' && typeof d.reasonDetails === 'string' && d.reasonDetails.trim()
@@ -285,7 +285,7 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
   route('get', '/mine', async (req, db) => {
     const { offset, limit: take } = P.page(req.query);
     const r = await db.query('SELECT * FROM client_watchlist_entries WHERE owner_id=$1 ORDER BY created_at DESC,id LIMIT $2 OFFSET $3', [req.user.id, take + 1, offset]);
-    return { items: r.rows.slice(0, take).map(ownEntry), hasMore: r.rows.length > take };
+    return { items: r.rows.slice(0, take).map(row => ownEntry(row, true)), hasMore: r.rows.length > take };
   });
   route('post', '/preview', async (req, db) => {
     await permitted(db, req, 'submit');
@@ -324,13 +324,13 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     }
     const review = (await db.query(`SELECT 1 FROM client_watchlist_entries WHERE owner_id=$1 AND customer_id=$2 AND review_required LIMIT 1`, [owner, preview.customerId])).rowCount > 0;
     const publicationMode = s.auto_publish && s.legal_ready && s.mode !== 'off' && !review ? 'auto' : null;
-    const saved = await insertEntry(db, owner, s, preview, fields, { publicationMode, review, guarantor });
+    const saved = await insertEntry(db, owner, s, preview, fields, { publicationMode, review, guarantor, publishBirthDate: options.publishBirthDate });
     if (updatedCustomer) await event(db, owner, 'ENTRY_CUSTOMER_UPDATED', saved.id);
     return { ...saved, ...(updatedCustomer ? { updatedCustomer } : {}) };
   }
-  async function insertEntry(db, owner, s, preview, fields, { publicationMode, review = false, guarantor = null, adminImport = false }) {
+  async function insertEntry(db, owner, s, preview, fields, { publicationMode, review = false, guarantor = null, adminImport = false, publishBirthDate = false }) {
     const entryId = id(), identity = { name: preview.name, birthYear: preview.birthYear,
-      ...(adminImport && preview.birthDate ? { birthDate: preview.birthDate } : {}) };
+      ...((adminImport || publishBirthDate) && preview.birthDate ? { birthDate: preview.birthDate } : {}) };
     const data = { identity, ...fields, confirmationAt: new Date().toISOString(),
       ...(guarantor ? { guarantor } : {}),
       ...(adminImport ? { adminImport: true } : {}),
@@ -344,7 +344,7 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
       guarantor ? relatedClientIndex(owner, guarantor.customerId) : null, displayedPublication({}, data) || null]);
     await event(db, owner, adminImport ? 'ENTRY_ADMIN_IMPORTED' : 'ENTRY_SUBMITTED', entryId);
     if (publicationMode) await event(db, owner, publicationMode === 'auto' ? 'ENTRY_AUTO_PUBLISHED' : 'ENTRY_PUBLISH', entryId);
-    return ownEntry(r.rows[0]);
+    return ownEntry(r.rows[0], true);
   }
   route('post', '/entries', async (req, db) => {
     const s = await permitted(db, req, 'submit');
@@ -355,11 +355,14 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     const editedIdentity = submissionIdentity(b, original);
     if (editedIdentity && !same(original.customerFingerprint, b.customerFingerprint))
       throw P.problem(409, 'Данные клиента изменились. Откройте форму заново и проверьте изменения.');
-    const preview = editedIdentity ? { ...original, name: editedIdentity.name, birthYear: editedIdentity.birthYear } : original;
+    // Старые формы обещали показывать только год. Полную дату сохраняет форма,
+    // которая явно сообщает об её публикации, даже при выключенной записи в клиентскую базу.
+    const preview = editedIdentity ? { ...original, name: editedIdentity.name, birthYear: editedIdentity.birthYear,
+      birthDate: b.publishBirthDate === true ? editedIdentity.birthDate : undefined } : original;
     if (!same(preview.fingerprint, b.fingerprint)) throw P.problem(409, 'Данные клиента изменились. Выберите клиента повторно.');
     if (b.confirmed !== true) throw P.problem(400, 'Подтвердите отправку на проверку.');
     const fields = { ...P.submissionReason(b), ...P.legacySubmissionFields(b), ...(editedIdentity ? { submittedIdentity: true } : {}) };
-    const options = { editedIdentity, syncCustomer: b.syncCustomer === true };
+    const options = { editedIdentity, syncCustomer: b.syncCustomer === true, publishBirthDate: b.publishBirthDate === true };
     if (!withGuarantor) return saveEntry(db, owner, s, preview, fields, null, options);
 
     const link = { customerId: preview.customerId, saleId: b.guarantor?.saleId };
@@ -826,7 +829,7 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
       const supportedRules = r.policy_version === P.POLICY_VERSION || r.policy_version === P.PREVIOUS_POLICY_VERSION;
       if (!s.legal_ready || s.mode === 'off' || s.submissions_paused || b.basisVerified !== true || !supportedRules)
         throw P.problem(403, 'Сначала проверьте основание и настройки публикации.');
-      if (data?.adminImport === true && data.identity.birthDate && b.shownVersion !== P.POLICY_VERSION)
+      if (data?.identity.birthDate && b.shownVersion !== P.POLICY_VERSION)
         throw P.problem(400, 'Обновите приложение, чтобы подтвердить публикацию полной даты рождения.');
       if (data?.telegramSource) await checkArchiveRecord(db,{ ...data.identity,...data.telegramSource,...data },r.id);
       if (data?.adminImport !== true) {

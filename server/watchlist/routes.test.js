@@ -761,7 +761,7 @@ test('общий список: реальная локальная PostgreSQL, �
         assert.equal(found.adminImport, true);
         assert.equal(found.status, 'pending');
         assert.equal(found.birthDate, '1991-04-17');
-        assert.equal((await req('admin', 'watchlist/mine')).items.find(row => row.id === found.id).birthDate, undefined);
+        assert.equal((await req('admin', 'watchlist/mine')).items.find(row => row.id === found.id).birthDate, '1991-04-17', 'Автор видит сохранённую дату своей заявки');
         assert.equal((await user('/search', { name: found.name })).items.length, 0);
         const decision = { version: found.version, action: 'publish', basisVerified: true, note: 'Проверено основание синтетической записи' };
         await adm(`/entries/${found.id}/decision`, decision, 400);
@@ -1199,6 +1199,68 @@ test('общий список: реальная локальная PostgreSQL, �
         for (const limit of beforeLimits) await pool.query('INSERT INTO client_watchlist_limits(user_id,action,bucket,count,expires_at) VALUES($1,$2,$3,$4,$5)',
           [limit.user_id, limit.action, limit.bucket, limit.count, limit.expires_at]);
         await adm('/settings', { ...(await adm('/overview')).settings, autoPublish: beforeSettings.autoPublish, submissionsPaused: beforeSettings.submissionsPaused, reason: 'Завершение проверки отправляемых данных' });
+      }
+    });
+    await t.test('полная дата в поиске: отправленный снимок, год/пусто, прежняя форма и права публикации', async () => {
+      const customerIds = Array.from({ length: 5 }, (_, n) => `public-birth-${n}`);
+      const original = { name: 'Исходный Тестовый Клиент', birthDate: '1990-04-17', phone: '79990000001', notes: 'Личные заметки' };
+      const oldSettings = (await adm('/overview')).settings;
+      const oldLimits = (await pool.query("SELECT * FROM client_watchlist_limits WHERE user_id='owner' AND action IN ('submit','search')")).rows;
+      const reset = () => pool.query("DELETE FROM client_watchlist_limits WHERE user_id='owner' AND action IN ('submit','search')");
+      const preview = id => user('/preview', { customerId: id, includeIdentityDetails: true });
+      const requestBody = (p, name, birthDate, publishBirthDate = true) => ({ customerId: p.customerId, fingerprint: p.fingerprint, customerFingerprint: p.customerFingerprint,
+        identity: { name, birthDate }, publishBirthDate, reason: 'overdue', confirmed: true, syncCustomer: false });
+      const search = async name => (await user('/search', { name })).items;
+      try {
+        await adm('/settings', { ...oldSettings, autoPublish: false, submissionsPaused: false, reason: 'Проверка полной даты из формы отправки' });
+        await reset();
+        for (const id of customerIds) await pool.query("INSERT INTO data_items(id,user_id,type,data) VALUES($1,'owner','customers',$2)", [id, { ...original, id, userId: 'owner' }]);
+        const p = await preview(customerIds[0]);
+        const sent = await user('/entries', requestBody(p, 'Полная Дата От Пользователя', '18.05.1992'));
+        assert.equal(sent.birthDate, '1992-05-18'); assert.equal(sent.birthYear, 1992);
+        assert.deepEqual((await pool.query('SELECT data FROM data_items WHERE id=$1', [customerIds[0]])).rows[0].data, { ...original, id: customerIds[0], userId: 'owner' });
+        const row = (await pool.query('SELECT * FROM client_watchlist_entries WHERE id=$1', [sent.id])).rows[0];
+        assert.ok(!JSON.stringify(row).includes('1992-05-18'), 'В БД реестра дата зашифрована');
+        assert.equal(vault.decrypt(row.id, 'entry', row.payload).identity.birthDate, '1992-05-18');
+        assert.equal((await user('/mine')).items.find(item => item.id === sent.id).birthDate, sent.birthDate);
+        assert.equal((await adm('/entries?id=' + sent.id)).items[0].birthDate, sent.birthDate);
+        assert.deepEqual(await search(sent.name), [], 'Ожидающая заявка не выдаётся');
+        await pool.query("UPDATE data_items SET data=jsonb_set(data,'{birthDate}','\"2000-01-01\"') WHERE id=$1", [customerIds[0]]);
+        const decision = { action: 'publish', version: sent.version, basisVerified: true, note: 'Проверена полная дата в отправленной записи' };
+        await adm(`/entries/${sent.id}/decision`, decision, 400);
+        await adm(`/entries/${sent.id}/decision`, { ...decision, shownVersion: POLICY_VERSION });
+        const found = (await search(sent.name))[0];
+        assert.equal(found.birthDate, '1992-05-18', 'Дата берётся из снимка, а не изменённой клиентской базы');
+        assert.deepEqual(Object.keys(found).sort(), ['birthDate', 'birthYear', 'id', 'name', 'publishedAt', 'reason']);
+        assert.deepEqual((await user('/search', { name: sent.name, birthYear: 1991 })).items, []);
+        await adm('/settings', { ...(await adm('/overview')).settings, autoPublish: true, reason: 'Проверка автоматической публикации даты' });
+
+        const p2 = await preview(customerIds[1]);
+        const year = await user('/entries', requestBody(p2, 'Публикация Только С Годом', '1995'));
+        assert.equal((await search(year.name))[0].birthDate, undefined); assert.equal((await search(year.name))[0].birthYear, 1995);
+        const p3 = await preview(customerIds[2]);
+        const empty = await user('/entries', requestBody(p3, 'Публикация Без Даты Рождения', ''));
+        assert.equal((await search(empty.name))[0].birthDate, undefined); assert.equal((await search(empty.name))[0].birthYear, null);
+        await reset();
+        const p4 = await preview(customerIds[3]), oldBody = requestBody(p4, 'Отправлено Из Прежней Формы', '18.05.1992');
+        delete oldBody.publishBirthDate;
+        const legacy = await user('/entries', oldBody);
+        assert.equal((await search(legacy.name))[0].birthDate, undefined, 'Прежняя форма обещала показывать только год');
+        assert.equal((await search(legacy.name))[0].birthYear, 1992);
+        const p5 = await preview(customerIds[4]), full = requestBody(p5, 'Дата Одновременно В Обеих Базах', '29.02.2000');
+        await user('/entries', { ...full, publishBirthDate: 'true' }, 400);
+        await user('/entries', { ...full, identity: { ...full.identity, birthDate: '31.02.2000' } }, 400);
+        const synced = await user('/entries', { ...full, syncCustomer: true });
+        assert.equal(synced.updatedCustomer.birthDate, '2000-02-29'); assert.equal((await search(synced.name))[0].birthDate, '2000-02-29');
+        require('./revocations').createRevocations(revocationFile).add(synced.id);
+        assert.deepEqual(await search(synced.name), [], 'Отозванная дата вместе с записью недоступна');
+      } finally {
+        await pool.query('DELETE FROM client_watchlist_events WHERE target_id IN (SELECT id FROM client_watchlist_entries WHERE customer_id=ANY($1::text[]))', [customerIds]);
+        await pool.query('DELETE FROM client_watchlist_entries WHERE customer_id=ANY($1::text[])', [customerIds]);
+        await pool.query('DELETE FROM data_items WHERE id=ANY($1::text[])', [customerIds]);
+        await reset();
+        for (const limit of oldLimits) await pool.query('INSERT INTO client_watchlist_limits(user_id,action,bucket,count,expires_at) VALUES($1,$2,$3,$4,$5)', [limit.user_id, limit.action, limit.bucket, limit.count, limit.expires_at]);
+        await adm('/settings', { ...(await adm('/overview')).settings, autoPublish: oldSettings.autoPublish, submissionsPaused: oldSettings.submissionsPaused, reason: 'Завершение проверки публикации даты рождения' });
       }
     });
     await t.test('ограничения не обходятся API; отзыв доступен при паузе/без новых правил; финансы неизменны', async () => {

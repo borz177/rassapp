@@ -23,14 +23,14 @@ export interface WatchlistStatus {
   access: null | { status: string; canSearch: boolean; canSubmit: boolean };
 }
 export interface WatchlistEntry {
-  id: string; customerId: string; name: string; birthYear: number | null; reason?: string; reasonDetails?: string; response?: string; basis?: string;
+  id: string; customerId: string; name: string; birthYear: number | null; birthDate?: string; reason?: string; reasonDetails?: string; response?: string; basis?: string;
   evidence?: string; note?: string; decision?: string; publicationMode?: 'auto' | 'manual'; status: string; version: number; createdAt: string; publishedAt?: string; expiresAt?: string | null;
   subjectKind?: 'guarantor';
 }
 export type WatchlistSubmissionResult = WatchlistEntry & { guarantorEntry?: WatchlistEntry; updatedCustomer?: Customer };
 export interface WatchlistSubmissionInput {
   customerId: string; fingerprint: string; customerFingerprint?: string;
-  identity?: { name: string; birthDate: string }; syncCustomer?: boolean;
+  identity?: { name: string; birthDate: string }; syncCustomer?: boolean; publishBirthDate?: boolean;
   reason: string; reasonDetails?: string; confirmed: boolean;
   guarantor?: { saleId: string; fingerprint: string; reasonDetails: string };
 }
