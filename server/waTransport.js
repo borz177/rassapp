@@ -87,7 +87,7 @@ const errText = (e) => {
   return `${e.message}${status ? ` | HTTP ${status}` : ''}${body ? ` | ${body}` : ''}`;
 };
 
-function createWaTransport(pool, { enqueueOnly = false, onQueueResult } = {}) {
+function createWaTransport(pool, { enqueueOnly = false, onQueueResult, prepareSigning } = {}) {
   const ensureTable = async () => {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS wa_builtin (
@@ -271,6 +271,14 @@ function createWaTransport(pool, { enqueueOnly = false, onQueueResult } = {}) {
     },
     prepare: async (job, settings) => {
       let reminder;
+      let signingMessage;
+      if (job.payload?.signingRequestId) {
+        if (!prepareSigning) return { retry: 'Ожидаем готовности сервиса подписания' };
+        const signing = await prepareSigning(job.user_id, job.payload.signingRequestId);
+        if (signing.skip) return { skip: signing.skip };
+        if (signing.retry) return { retry: signing.retry };
+        signingMessage = signing.message;
+      }
       if (job.reminder) {
         const { rows } = await pool.query(`SELECT type,data FROM data_items
           WHERE user_id=$1 AND type IN ('sales','customers')`, [job.user_id]);
@@ -290,25 +298,25 @@ function createWaTransport(pool, { enqueueOnly = false, onQueueResult } = {}) {
       if (state === 'expired') return { skip: 'Green API: закончился оплаченный период. Продлите подключение в Green API.' };
       if (state === 'invalidToken') return { skip: 'Green API: ключ не подходит. Проверьте подключение в настройках.' };
       if (state !== 'authorized') return { retry: 'Ожидаем восстановления связи с WhatsApp' };
-      if (!isBuiltin(settings)) return { reminder };
+      if (!isBuiltin(settings)) return { reminder, signingMessage };
       const session = await getBuiltin(job.user_id);
       if (!session) return { retry: 'Ожидаем подключения WhatsApp' };
       if (!(await onWhatsApp(session.token, job.phone))) return { skip: 'У номера нет WhatsApp' };
-      if (job.kind === 'text') await showTyping(session.token, job.phone, job.payload.message);
-      return { createdAt: session.created_at, token: session.token, reminder };
+      if (job.kind === 'text') await showTyping(session.token, job.phone, signingMessage || job.payload.message);
+      return { createdAt: session.created_at, token: session.token, reminder, signingMessage };
     },
     deliver: async (job, settings, prepared) => {
       if (isBuiltin(settings)) {
         const body = job.kind === 'document'
           ? { Phone: job.phone, FileName: job.payload.fileName,
               Document: `data:${job.payload.mime};base64,${job.payload.base64}`, Id: job.message_id }
-          : { Phone: job.phone, Body: job.payload.message, Id: job.message_id };
+          : { Phone: job.phone, Body: prepared.signingMessage || job.payload.message, Id: job.message_id };
         const r = await wuz('post', job.kind === 'document' ? '/chat/send/document' : '/chat/send/text',
           prepared.token, body, job.kind === 'document' ? 60000 : 20000);
         return field(r, 'Id') || null;
       }
       const r = await axios.post(`${GREEN_API}/waInstance${settings.idInstance}/sendMessage/${settings.apiTokenInstance}`,
-        { chatId: `${job.phone}@c.us`, message: job.payload.message }, { timeout: 15000 });
+        { chatId: `${job.phone}@c.us`, message: prepared.signingMessage || job.payload.message }, { timeout: 15000 });
       return r.data?.idMessage || null;
     },
   });
@@ -328,7 +336,7 @@ function createWaTransport(pool, { enqueueOnly = false, onQueueResult } = {}) {
     return { ...completed, duplicate: job.duplicate };
   };
   const sendText = (userId, settings, phone, message, logTag = '', options = {}) =>
-    sendQueued(userId, settings, phone, 'text', { message }, options);
+    sendQueued(userId, settings, phone, 'text', { message, ...(options.signingRequestId ? { signingRequestId: options.signingRequestId } : {}) }, options);
   const sendDocument = (userId, phone, base64, fileName, mime = 'application/pdf', options = {}) =>
     sendQueued(userId, { provider: 'builtin' }, phone, 'document', { base64, fileName, mime }, options);
 

@@ -1,0 +1,29 @@
+import { API_URL } from './api';
+import { offlineStorage, sessionOwnerId } from './offlineStorage';
+import { saveContractPdf } from '../src/contractPdf';
+import type { SigningRequest } from '../src/contractSigning';
+const request=async(path:string,body?:BodyInit)=>{
+  const token=localStorage.getItem('token');if(!token)throw new Error('Войдите в аккаунт заново.');
+  let response:Response;
+  try{
+    response=await fetch(API_URL+'/contract-signing'+path,{method:body===undefined?'GET':'POST',cache:'no-store',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(45000):undefined,headers:{'x-auth-token':token,...(typeof body==='string'?{'Content-Type':'application/json'}:{})},body});
+  }catch{throw new Error('Ответ сервера не получен. Проверьте интернет. Сначала обновите сведения о подписи — запрос мог быть выполнен.');}
+  if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||'Не удалось получить сведения о подписи.');}
+  const renewed=response.headers.get('x-renewed-token');if(renewed)localStorage.setItem('token',renewed);
+  return response;
+};
+export const contractSigningApi={
+  summaries:async(saleIds:string[]):Promise<{items:Pick<SigningRequest,'saleId'|'status'|'current'|'version'|'signedAt'>[]}> =>
+    (await request('/statuses',JSON.stringify({saleIds}))).json(),
+  status:async(saleId:string):Promise<{items:SigningRequest[]}> => (await request('/sales/'+encodeURIComponent(saleId))).json(),
+  async create(saleId:string,input:{blob:Blob;source:unknown;number:string;operationKey:string;sendWhatsApp:boolean}):Promise<SigningRequest>{
+    const owner=sessionOwnerId();
+    if((await offlineStorage.getQueue()).some(item=>!item.ownerId||item.ownerId===owner))throw new Error('Дождитесь синхронизации изменений перед отправкой на подпись.');
+    const form=new FormData();form.append('document',input.blob,'contract.pdf');form.append('source',JSON.stringify(input.source));
+    form.append('number',input.number);form.append('operationKey',input.operationKey);form.append('sendWhatsApp',String(input.sendWhatsApp));
+    return (await request('/sales/'+encodeURIComponent(saleId),form)).json();
+  },
+  async download(id:string,signed:boolean){const blob=await(await request('/requests/'+encodeURIComponent(id)+'/'+(signed?'signed':'original'))).blob();await saveContractPdf(blob,signed?'Договор с подтверждением подписи.pdf':'Договор.pdf');},
+  revoke:async(id:string)=>(await request('/requests/'+encodeURIComponent(id)+'/revoke',new FormData())).json(),
+  send:async(id:string)=>(await request('/requests/'+encodeURIComponent(id)+'/send',new FormData())).json(),
+};

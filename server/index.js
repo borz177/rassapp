@@ -965,6 +965,8 @@ app.use(express.json({
     // маршрута. Тело этого адреса разбирает сам маршрут — см. api/oauthRoutes.js.
     if (req.url.startsWith('/api/oauth/token')) return false;
     if (req.url.startsWith('/api/contract-templates/recognize')) return false;
+    if (req.url.startsWith('/api/contract-signing/public')) return false;
+    if (req.url.startsWith('/api/contract-signing/') && req.is('multipart/form-data')) return false;
     if (req.url === '/api/admin/watchlist/archives' && req.is('multipart/form-data')) return false;
     return true;
   }
@@ -1882,7 +1884,11 @@ app.get('/api/integrations/whatsapp/subscription', auth, async (req, res) => {
 
 // Отправка двумя способами — встроенный WhatsApp (свой сервис) или Green API.
 // Общий модуль с автоматической рассылкой: server/waTransport.js
+let contractSigningService;
 const waTransport = createWaTransport(pool, {
+  prepareSigning: (ownerId, requestId) => contractSigningService
+    ? contractSigningService.prepareDelivery(ownerId, requestId)
+    : Promise.resolve({ retry: 'Сервис подписания ещё не готов' }),
   onQueueResult: async job => {
     const connectionProblem = job.state === 'skipped' && job.reason?.startsWith('Green API:');
     if (job.state !== 'unknown' && job.state !== 'failed' && !connectionProblem) return;
@@ -4356,6 +4362,11 @@ app.use('/uploads/products', express.static(productImageDir, {
 
 // Личные образцы договоров обрабатываются отдельно от паспорта и чата агента.
 require('./contractTemplates/routes').registerContractTemplateRoutes(app, { pool, auth, checkFeatureAccess });
+contractSigningService = require('./contractSigning/routes').registerContractSigningRoutes(app, {
+  pool, auth, checkEmployeeWriteAccess, getSubscriptionState, checkFeatureAccess, waTransport,
+  directory: path.join(uploadDir, '..', 'contract-signing'),
+  publicOrigin: process.env.PUBLIC_APP_ORIGIN || 'https://rassrochka.pro',
+});
 require('./pools/routes').registerPoolRoutes(app, { pool, auth, service: poolAccountingService });
 
 /**

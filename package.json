@@ -18,7 +18,8 @@
     "ios": "npm run build:web && npx cap sync ios && npx cap open ios",
     "build:all": "npm run build:web && npm run build:desktop && npm run apk",
     "build:mac": "npm run build:web && electron-builder --mac",
-    "test:whatsapp:offline": "node -r ./scripts/no-paid-ai.cjs --test server/waQueue.test.js server/waHealth.test.js server/whatsappReminderContent.test.js"
+    "test:whatsapp:offline": "node -r ./scripts/no-paid-ai.cjs --test server/waQueue.test.js server/waHealth.test.js server/whatsappReminderContent.test.js",
+    "test:signing:offline": "node -r ./scripts/no-paid-ai.cjs --test server/contractSigning/*.test.js"
   },
   "dependencies": {
     "@capacitor/android": "^8.2.0",

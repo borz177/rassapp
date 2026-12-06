@@ -922,6 +922,8 @@ export interface AppSettings {
   zakat?: ZakatSettings;
   sellerPhone?: string;
   whatsapp?: WhatsAppSettings;
+  /** Общая настройка: автоматически отправлять на подпись новые договоры рассрочки. */
+  contractSigning?: { autoSendWhatsApp?: boolean };
   calculator?: CalculatorSettings;
   theme?: 'PURPLE' | 'BLUE' | 'GREEN' | 'BLACK';
   showCents?: boolean;

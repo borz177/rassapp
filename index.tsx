@@ -27,5 +27,6 @@ const load = (p: Promise<unknown>) => p.catch((e) => {
 
 // /help — открытые инструкции, тоже без приложения
 const isHelp = /^\/help\/?$/.test(path);
+const isSigning = /^\/sign\/?$/.test(path);
 
-load(isPublicCalc ? import('./publicCalcEntry') : isHelp ? import('./helpEntry') : import('./appEntry'));
+load(isSigning ? import('./signingEntry') : isPublicCalc ? import('./publicCalcEntry') : isHelp ? import('./helpEntry') : import('./appEntry'));

@@ -12,7 +12,7 @@ const connectionString = process.env.WA_QUEUE_TEST_DATABASE_URL || 'postgres://p
 const target = new URL(connectionString);
 assert(['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname), 'WhatsApp tests require a local database');
 const schema = `wa_test_${process.pid}_${crypto.randomBytes(5).toString('hex')}`;
-let admin, pool, service, transportFactory, calls, state, sentBodies, loseAck;
+let admin, pool, service, transportFactory, calls, state, sentBodies, loseAck, inspectSend;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const baseSettings = { enabled: true, provider: 'builtin' };
 const queues = [];
@@ -42,6 +42,7 @@ before(async () => {
     if (req.url === '/user/check') return res.end(JSON.stringify({ data: { Users: [{ IsInWhatsapp: true }] } }));
     if (req.url.startsWith('/chat/send/')) {
       sentBodies.push(data);
+      if (inspectSend) await inspectSend(data);
       if (loseAck) { req.socket.destroy(); return; }
       return res.end(JSON.stringify({ data: { Id: data.Id || 'TEST-ACK' } }));
     }
@@ -61,6 +62,7 @@ beforeEach(async () => {
   await pool.query('TRUNCATE wa_outbox,wa_sender_state,wa_daily,wa_builtin,data_items,users');
   calls = []; sentBodies = [];
   loseAck = false;
+  inspectSend = null;
   state = { LoggedIn: true, Connected: true, Jid: '79000000000:1@s.whatsapp.net' };
 });
 after(async () => {
@@ -284,4 +286,22 @@ test('плохой номер в автоматической рассылке �
   try { for (let i=0;i<100;i++) { if ((await status(first.jobId)).state !== 'queued') break; await sleep(20); } }
   finally { await t.stopQueue(); }
   assert.equal((await counts('owner')).skipped, 1); assert.equal(sentBodies.length, 0);
+});
+test('ссылка подписи раскрывается только HTTP-сервису и не записывается в очередь',async()=>{
+  await pool.query("INSERT INTO users(id,whatsapp_settings)VALUES('owner',$1)",[baseSettings]);
+  await pool.query("INSERT INTO wa_builtin(user_id,token,wuz_id,created_at)VALUES('owner','TEST-EXISTING-KEY','existing','2020-01-01')");
+  const secret='https://synthetic.test/sign#SECRET-ONLY-FOR-HTTP';let checked=false;
+  inspectSend=async body=>{
+    const saved=(await pool.query("SELECT payload,state FROM wa_outbox WHERE user_id='owner'")).rows[0];
+    assert.equal(body.Body,secret);assert.equal(saved.state,'sending');assert(!JSON.stringify(saved.payload).includes('SECRET'));checked=true;
+  };
+  const t=transportFactory(pool,{prepareSigning:async(owner,id)=>{assert.equal(owner,'owner');assert.equal(id,'synthetic-request');return {message:secret};}});
+  const result=await t.sendText('owner',baseSettings,'79000000000','Договор готов к подписанию.','',{signingRequestId:'synthetic-request'});
+  await t.stopQueue();assert.equal(result.ok,true);assert(checked);
+});
+test('отозванная ссылка подписи не отправляется из сохранённой очереди',async()=>{
+  await pool.query("INSERT INTO users(id,whatsapp_settings)VALUES('owner',$1)",[baseSettings]);
+  const t=transportFactory(pool,{prepareSigning:async()=>({skip:'Ссылка отозвана'})});
+  const result=await t.sendText('owner',baseSettings,'79000000000','Договор готов к подписанию.','',{signingRequestId:'revoked'});
+  await t.stopQueue();assert.equal(result.skipped,true);assert.equal(sentBodies.length,0);
 });

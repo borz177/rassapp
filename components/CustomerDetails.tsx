@@ -16,6 +16,7 @@ import { offlineStorage } from '../services/offlineStorage';
 import { api, API_URL } from '../services/api';
 
 const WatchlistQuickAddSheet = lazy(() => import('./WatchlistQuickAddSheet'));
+const ContractSigningPanel = lazy(() => import('./ContractSigningPanel'));
 
 interface CustomerDetailsProps {
   customer: Customer;
@@ -443,6 +444,10 @@ ${customer.name}!
                         />
                     </div>
                 </div>
+
+                {user && user.role !== 'investor' && <Suspense fallback={null}><ContractSigningPanel
+                    context={{ sale: selectedSale, sales, customers: [customer], appSettings, user, contractTemplatesAllowed }}
+                /></Suspense>}
 
                 <div className="bg-white dark:bg-slate-800 rounded-2xl p-5 shadow-sm border border-slate-100 dark:border-slate-700 space-y-3">
                     {firstPaymentDate && (

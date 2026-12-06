@@ -25,8 +25,10 @@ import { watchlistCanRequestAccess, watchlistCanSubmit, type WatchlistStatus } f
 import { getSellerPhone } from '../src/utils';
 import { contractMetrics, AGING, daysWord, type AgingBucket, type ContractMetrics } from '../src/contractMetrics';
 import { expectedPaymentsInPeriod } from '../src/utils';
+import { useSigningStatuses } from '../src/hooks/useSigningStatuses';
 
 const WatchlistQuickAddSheet = lazy(() => import('./WatchlistQuickAddSheet'));
+const ContractSigningPanel = lazy(() => import('./ContractSigningPanel'));
 
 interface ContractsProps {
   sales: Sale[];
@@ -58,7 +60,8 @@ const ContractInfoModal = ({
   appSettings,
   contractTemplatesAllowed = true,
   activeTab,
-  readOnly
+  readOnly,
+  signingContext
 }: {
   sale: Sale,
   customer?: Customer,
@@ -66,7 +69,8 @@ const ContractInfoModal = ({
   appSettings?: AppSettings,
   contractTemplatesAllowed?: boolean,
   activeTab?: 'ALL' | 'ACTIVE' | 'OVERDUE' | 'ARCHIVE',
-  readOnly?: boolean
+  readOnly?: boolean,
+  signingContext?: import('./contractPrint').PrintContractContext
 }) => {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
@@ -253,6 +257,9 @@ const handleSendReminder = async () => {
         </div>
 
         <div className="p-4 space-y-3 overflow-y-auto flex-1">
+          {signingContext?.user && signingContext.user.role !== 'investor' && <Suspense fallback={null}>
+            <ContractSigningPanel context={{ ...signingContext, sale }} readOnly={readOnly}/>
+          </Suspense>}
           <div className="bg-slate-50 dark:bg-slate-700/50 p-3 rounded-xl">
             <label className="text-[11px] text-slate-500 dark:text-slate-400 block mb-1">Товар</label>
             <p className="font-semibold text-slate-800 dark:text-white text-sm">{sale.productName}</p>
@@ -649,6 +656,7 @@ const [riskAcknowledged, setRiskAcknowledged] = useState(false);
     'CONTRACTS',
     JSON.stringify([activeTab, searchTerm, filters, sortKey]),
   );
+  const signingStatuses = useSigningStatuses(visibleContracts.map(s => s.id), !!user && ['admin', 'manager'].includes(user.role));
 
   const totalOverdueSum = useMemo(() => {
     if (activeTab !== 'OVERDUE') return 0;
@@ -1285,6 +1293,8 @@ useEffect(() => {
                     <span className="truncate">{customer?.name || 'Неизвестно'}</span>
                     {/* Точка, если договор ещё только на этом устройстве. */}
                     <UnsyncedMark id={sale.id} />
+                    {signingStatuses[sale.id]?.status === 'signed' && signingStatuses[sale.id]?.current &&
+                      <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">Подписано</span>}
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5" title={sale.productName}>
                     {sale.productName}
@@ -1674,6 +1684,7 @@ useEffect(() => {
           appSettings={appSettings}
           activeTab={activeTab}
           readOnly={readOnly}
+          signingContext={{ sale: sales.find(s => s.id === selectedSaleForInfo.id) || selectedSaleForInfo, sales, customers, appSettings, user, contractTemplatesAllowed }}
         />
       )}
     </div>

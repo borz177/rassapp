@@ -1,0 +1,26 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {shouldAutoSendSigningLink,signingSource,stableSigningJson} from '../shared/contractSigning.js';
+const settings={companyName:'Синтетическая компания',whatsapp:{enabled:true,provider:'builtin',idInstance:'test',apiTokenInstance:'test',reminderDays:[0]},contractSigning:{autoSendWhatsApp:true}};
+test('общий переключатель включает отправку всех новых рассрочек и выключает её без изменения подключения',()=>{
+ const before=structuredClone(settings);
+ assert.equal(shouldAutoSendSigningLink(settings,{isNew:true,kind:'INSTALLMENT'}),true);
+ assert.equal(shouldAutoSendSigningLink({...settings,contractSigning:{autoSendWhatsApp:false}},{isNew:true,kind:'INSTALLMENT'}),false);
+ assert.deepEqual(settings,before);
+ for(const provider of ['builtin','greenapi'])assert.equal(shouldAutoSendSigningLink({...settings,whatsapp:{...settings.whatsapp,provider}},{isNew:true,kind:'INSTALLMENT'}),true);
+});
+test('старые договоры, правки и наличные продажи автоматически не рассылаются',()=>{
+ for(const kind of ['INSTALLMENT','CASH'])assert.equal(shouldAutoSendSigningLink(settings,{isNew:false,kind}),false);
+ assert.equal(shouldAutoSendSigningLink(settings,{isNew:true,kind:'CASH'}),false);
+});
+test('настройка по умолчанию выключена, без WhatsApp автоотправка приостановлена',()=>{
+ for(const value of [undefined,{}, {autoSendWhatsApp:false},{autoSendWhatsApp:'true'}])assert.equal(shouldAutoSendSigningLink({...settings,contractSigning:value},{isNew:true,kind:'INSTALLMENT'}),false);
+ assert.equal(shouldAutoSendSigningLink({...settings,whatsapp:{enabled:false}},{isNew:true,kind:'INSTALLMENT'}),false);
+ assert.equal(shouldAutoSendSigningLink(undefined,{isNew:true,kind:'INSTALLMENT'}),false);
+});
+test('переключатель не изменяет подписываемые условия, суммы или снимок договора',()=>{
+ const sale={id:'sale',customerId:'customer',totalAmount:120000,downPayment:20000,installments:10,paymentPlan:[{id:'p',date:'2027-01-06',amount:10000,isRealPayment:false}]},customer={id:'customer',name:'Тестовый Клиент'};
+ const before=structuredClone({sale,customer,settings});
+ const active=stableSigningJson(signingSource(sale,customer,settings)),disabled=stableSigningJson(signingSource(sale,customer,{...settings,contractSigning:{autoSendWhatsApp:false}}));
+ assert.equal(active,disabled);assert.deepEqual({sale,customer,settings},before);
+});
