@@ -19,8 +19,7 @@ const RETRY_LOST_EVERY_MS = 60 * 60 * 1000;
 const MASS_LOSS = 3;
 // Обновление запускается раз в неделю — две пропущенные недели уже тревога
 const UPDATE_STALE_DAYS = 16;
-// Номеров на одном IP сервиса стало много — пора прокси (резидентные/мобильные,
-// 1 на 3–5 номеров). Решение владельца 27.10.2026: «скажи, когда будет больше 20».
+// Внутренний порог планирования нагрузки, а не лимит WhatsApp и не гарантия прокси.
 // Дальше — каждые +10, каждый порог один раз (отметка в wa_milestones)
 const PROXY_FIRST = 20;
 const PROXY_STEP = 10;
@@ -50,8 +49,8 @@ function startWaHealth({ pool, waTransport, notifyUser, notifyAdmins }) {
     // Один раз на порог: вставка прошла — значит, этот порог ещё не объявляли
     const fresh = await pool.query('INSERT INTO wa_milestones(key) VALUES($1) ON CONFLICT DO NOTHING RETURNING key', [`numbers_${reached}`]);
     if (!fresh.rowCount) return;
-    await notifyAdmins(`Встроенный WhatsApp: на связи уже ${online} — пора прокси`,
-      `Все номера ходят в WhatsApp с одного адреса сервера wa.rassrochka.pro. Чтобы блокировка одного не задела остальных, поставьте резидентные или мобильные прокси (Казахстан), один на 3–5 номеров.`);
+    await notifyAdmins(`Встроенный WhatsApp: на связи ${online} номеров`,
+      'Проверьте очередь, задержки отправки и запас памяти сервиса. Прокси можно назначить для отдельных сетевых маршрутов; они не гарантируют защиту от блокировок WhatsApp.');
   };
 
   const check = async () => {
@@ -77,28 +76,31 @@ function startWaHealth({ pool, waTransport, notifyUser, notifyAdmins }) {
 
     const byId = new Map(sessions.map(s => [String(waField(s, 'id')), s]));
     const { rows } = await pool.query(`
-      SELECT b.user_id, b.wuz_id, b.health_state, b.health_since, b.health_notified_at
+      SELECT b.user_id, b.wuz_id, b.phone, b.health_state, b.health_since, b.health_notified_at
       FROM wa_builtin b JOIN users u ON u.id = b.user_id
       WHERE u.whatsapp_settings->>'provider' = 'builtin'
         AND u.whatsapp_settings->>'enabled' = 'true'`);
 
-    const online = rows.filter(row => { const s = byId.get(String(row.wuz_id)); return s && waField(s, 'loggedIn'); }).length;
+    const online = rows.filter(row => { const s = byId.get(String(row.wuz_id)); return s && waField(s, 'loggedIn') && waField(s, 'connected'); }).length;
     await checkProxyMilestone(online).catch(e => console.warn('⚠️ WA health: порог номеров не проверен:', e.message));
 
     const newlyLost = [];
     for (const row of rows) {
       try {
         const s = byId.get(String(row.wuz_id));
-        if (s && waField(s, 'loggedIn')) {
+        if (s && waField(s, 'loggedIn') && waField(s, 'connected')) {
           if (row.health_state !== 'ok') await setState(row.user_id, 'ok');
           continue;
         }
         // Номер ещё не привязывали (окно подключения не довели) — не наше дело
-        if (!s || !waField(s, 'jid')) continue;
+        if (!waField(s, 'jid') && !row.phone) continue;
 
         const since = row.health_since ? new Date(row.health_since).getTime() : 0;
         const tryReconnect = async () => {
+          // Отсутствующую сессию не создаём заново и чужую не трогаем.
+          if (!s) return;
           const session = await waTransport.getBuiltin(row.user_id);
+          if (!session) return;
           try { await waTransport.builtin.connect(session.token); } catch { /* 409 — уже подключается */ }
         };
 
@@ -113,7 +115,7 @@ function startWaHealth({ pool, waTransport, notifyUser, notifyAdmins }) {
           newlyLost.push(row.user_id);
           const notified = row.health_notified_at ? new Date(row.health_notified_at).getTime() : 0;
           if (Date.now() - notified > OWNER_NOTIFY_EVERY_MS) {
-            await notifyUser(row.user_id);
+            await notifyUser(row.user_id, { linked: !!waField(s, 'loggedIn') });
             await pool.query('UPDATE wa_builtin SET health_notified_at = NOW() WHERE user_id = $1', [row.user_id]);
           }
         } else if (row.health_state === 'lost' && Date.now() - since > RETRY_LOST_EVERY_MS) {
@@ -158,8 +160,10 @@ function startWaHealth({ pool, waTransport, notifyUser, notifyAdmins }) {
     finally { running = false; }
   };
 
-  setTimeout(tick, 60 * 1000);
-  setInterval(tick, CHECK_MS);
+  const first = setTimeout(tick, 60 * 1000);
+  const interval = setInterval(tick, CHECK_MS);
+  first.unref?.(); interval.unref?.();
+  return { check: tick, stop: () => { clearTimeout(first); clearInterval(interval); } };
 }
 
 module.exports = { startWaHealth };

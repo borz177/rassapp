@@ -23,6 +23,7 @@ const nodemailer = require('nodemailer');
 const axios = require('axios');
 const { normalizePhone } = require('./phone-utils');
 const { createWaTransport, waField } = require('./waTransport');
+const { WA_DAY_SQL } = require('./waDates');
 const { startWaHealth } = require('./waHealth');
 const { createMoyNalog } = require('./moyNalog');
 const { v4: uuidv4 } = require('uuid');
@@ -668,7 +669,8 @@ const createNotification = async (userId, type, title, body, data = null) => {
     const notifSettings = settingsResult.rows[0]?.data?.notifications || NOTIFICATION_DEFAULT_SETTINGS;
     if (notifSettings.enabled === false) return;
     const eventKey = NOTIFICATION_EVENT_TOGGLE_KEYS[type];
-    if (eventKey && notifSettings.events?.[eventKey] === false) return;
+    const waProblem = type === 'WHATSAPP_SENT' && ['wa_queue_result', 'wa_queue_connection'].includes(data?.reason);
+    if (eventKey && notifSettings.events?.[eventKey] === false && !waProblem) return;
 
     const id = `notif_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     await pool.query(
@@ -1880,8 +1882,28 @@ app.get('/api/integrations/whatsapp/subscription', auth, async (req, res) => {
 
 // Отправка двумя способами — встроенный WhatsApp (свой сервис) или Green API.
 // Общий модуль с автоматической рассылкой: server/waTransport.js
-const waTransport = createWaTransport(pool);
-waTransport.ensureTable().catch(e => console.error('❌ wa_builtin table:', e.message));
+const waTransport = createWaTransport(pool, {
+  onQueueResult: async job => {
+    const connectionProblem = job.state === 'skipped' && job.reason?.startsWith('Green API:');
+    if (job.state !== 'unknown' && job.state !== 'failed' && !connectionProblem) return;
+    if (connectionProblem) {
+      const recent = await pool.query(`SELECT 1 FROM notifications WHERE user_id=$1
+        AND data->>'reason'='wa_queue_connection' AND created_at>NOW()-INTERVAL '20 hours' LIMIT 1`, [job.user_id]);
+      if (recent.rowCount) return;
+    }
+    await createNotification(job.user_id, 'WHATSAPP_SENT',
+      job.state === 'unknown' ? 'Проверьте отправку WhatsApp' : 'WhatsApp не отправил сообщение',
+      job.reason, { reason: connectionProblem ? 'wa_queue_connection' : 'wa_queue_result', jobId: job.id, state: job.state });
+  },
+});
+const initializeWaQueue = async () => {
+  try { await waTransport.ensureTable(); waTransport.startQueue(); }
+  catch (e) {
+    console.error('WA queue initialization:', e.code || e.message);
+    const retry = setTimeout(initializeWaQueue, 10000); retry.unref();
+  }
+};
+initializeWaQueue();
 
 // Присмотр за встроенным WhatsApp: сам переподключает номера после сбоя сервиса,
 // предупреждает владельца, если номер отвязан, и администраторов — о сбое сервиса.
@@ -1890,7 +1912,7 @@ startWaHealth({
   waTransport,
   // Как в whatsapp-reminders.js: тревога не глушится тумблером «об отправленных»,
   // только общим выключателем уведомлений
-  notifyUser: async (userId) => {
+  notifyUser: async (userId, state = {}) => {
     try {
       const s = await pool.query(
         `SELECT data->'notifications' AS n FROM data_items WHERE id = $1 AND user_id = $2 AND type = 'settings'`,
@@ -1898,8 +1920,8 @@ startWaHealth({
       );
       const n = s.rows[0]?.n;
       if (n?.enabled === false) return;
-      const title = 'WhatsApp отключился';
-      const body = 'Номер больше не связан с приложением — напоминания клиентам не уходят. Подключите заново: Настройки → Интеграции.';
+      const title = state.linked ? 'Нет связи с WhatsApp' : 'WhatsApp отключился';
+      const body = state.linked ? 'Связь с WhatsApp временно недоступна. Привязка сохранена, сервис пытается восстановить соединение.' : 'WhatsApp недоступен. Проверьте номер в Настройки → Интеграции. Сохранённая сессия не удалена.';
       await pool.query(
         `INSERT INTO notifications (id, user_id, type, title, body, data) VALUES ($1, $2, 'WHATSAPP_SENT', $3, $4, $5)`,
         [`notif_${Date.now()}_${Math.floor(Math.random() * 1000)}`, userId, title, body, JSON.stringify({ reason: 'whatsapp_disconnected' })]
@@ -1956,16 +1978,17 @@ const waSleep = (ms) => new Promise(r => setTimeout(r, ms));
 // 409 «уже подключён» — не ошибка: окно могли открыть повторно.
 const ensureBuiltinConnected = async (token) => {
   const st = await waTransport.builtin.status(token);
-  if (waField(st, 'LoggedIn')) return { loggedIn: true };
+  if (waField(st, 'LoggedIn') && waField(st, 'Connected')) return { loggedIn: true };
   if (!waField(st, 'Connected')) {
     try { await waTransport.builtin.connect(token); }
     catch (e) { if (e.response?.status !== 409) throw e; }
     await waSleep(1500);
   }
-  return { loggedIn: false };
+  const next = await waTransport.builtin.status(token);
+  return { loggedIn: !!waField(next, 'LoggedIn') && !!waField(next, 'Connected') };
 };
 
-// QR появляется не мгновенно, а после подключения; не вышло — перезапускаем сессию
+// QR появляется не мгновенно. Ожидание QR не должно разрывать действующее соединение.
 const fetchBuiltinQr = async (token) => {
   const tryQr = async () => {
     for (let i = 0; i < 3; i++) {
@@ -1978,32 +2001,20 @@ const fetchBuiltinQr = async (token) => {
     }
     return null;
   };
-  let qr = await tryQr();
+  const qr = await tryQr();
   if (qr) return qr;
-  try { await waTransport.builtin.disconnect(token); } catch { /* не был подключён */ }
-  await waSleep(500);
-  try { await waTransport.builtin.connect(token); } catch (e) { if (e.response?.status !== 409) throw e; }
-  await waSleep(2000);
-  return tryQr();
+  // QR мог исчезнуть из-за успешной привязки. Не рвём канал и не сбрасываем устройство.
+  const st = await waTransport.builtin.status(token);
+  if (!waField(st, 'Connected') && !waField(st, 'LoggedIn')) {
+    await ensureBuiltinConnected(token);
+    return tryQr();
+  }
+  return null;
 };
 
-// Номер отвязали на телефоне («Связанные устройства»): в сервисе осталось старое
-// устройство, и WhatsApp выкидывает каждое его подключение — ни код, ни QR не
-// выдаются. Пересоздаём сессию с нуля, сохраняя дату подключения (от неё
-// считается прогрев номера и дневной лимит).
-const freshBuiltinSession = async (userId) => {
-  let session = await waTransport.ensureBuiltinSession(userId);
-  let st = null;
-  try { st = await waTransport.builtin.status(session.token); } catch { /* проверим при подключении */ }
-  if (st && !waField(st, 'LoggedIn') && waField(st, 'Jid')) {
-    const since = session.created_at;
-    await waTransport.removeBuiltinSession(userId);
-    session = await waTransport.ensureBuiltinSession(userId);
-    if (since) await pool.query('UPDATE wa_builtin SET created_at = $2 WHERE user_id = $1', [userId, since]);
-    console.log(`ℹ️ WA builtin: сессия ${userId} пересоздана — номер был отвязан на телефоне`);
-  }
-  return session;
-};
+// Повторное открытие подключения сохраняет существующее устройство и ключ.
+// Удаление доступно только отдельным явным действием «Отключить».
+const freshBuiltinSession = userId => waTransport.ensureBuiltinSession(userId);
 
 const waBuiltinError = (res, e, what) => {
   console.error(`🔴 WA builtin ${what}:`, e.response?.status || '', e.message);
@@ -2061,19 +2072,8 @@ app.get('/api/integrations/whatsapp/builtin/status', auth, async (req, res) => {
         phone = fromJid;
         await pool.query('UPDATE wa_builtin SET phone = $2, updated_at = NOW() WHERE user_id = $1', [req.user.id, phone]);
       }
-      // Номер привязан — включаем отправку этим способом. Остальные настройки
-      // (время, дни, шаблоны) не трогаем; новым — разумные значения по умолчанию.
-      const { settings } = await readWaSettings(req.user.id);
-      if (!settings || settings.provider !== 'builtin' || !settings.enabled) {
-        const next = {
-          reminderTime: '10:00',
-          reminderDays: [0],
-          ...(settings || {}),
-          enabled: true,
-          provider: 'builtin',
-        };
-        await pool.query('UPDATE users SET whatsapp_settings = $1, updated_at = NOW() WHERE id = $2', [JSON.stringify(next), req.user.id]);
-      }
+      // Проверка статуса не включает рассылку и не переключает провайдера.
+      // Подключение подтверждает пользователь, настройки сохраняет экран интеграций.
     }
     // Остаток дневного лимита — приложение предупреждает, когда он исчерпан
     const quota = loggedIn ? await waTransport.builtinQuota(req.user.id, session.created_at) : null;
@@ -2106,17 +2106,20 @@ app.get('/api/admin/whatsapp', adminAuth, async (req, res) => {
     const r = await pool.query(`
       SELECT u.id, u.email, u.name, u.subscription, u.whatsapp_settings,
              b.phone AS builtin_phone, b.created_at AS builtin_since,
-             COALESCE(t.sent, 0) AS sent_today, COALESCE(t.failed, 0) AS failed_today, COALESCE(t.skipped, 0) AS skipped_today,
-             COALESCE(w.sent, 0) AS sent_7d, COALESCE(w.failed, 0) AS failed_7d, COALESCE(w.skipped, 0) AS skipped_7d,
+             COALESCE(t.sent, 0) AS sent_today, COALESCE(t.failed, 0) AS failed_today, COALESCE(t.skipped, 0) AS skipped_today, COALESCE(t.uncertain, 0) AS uncertain_today,
+             COALESCE(q.pending, 0) AS queued,
+             COALESCE(w.sent, 0) AS sent_7d, COALESCE(w.failed, 0) AS failed_7d, COALESCE(w.skipped, 0) AS skipped_7d, COALESCE(w.uncertain, 0) AS uncertain_7d,
              w.last_at, w.last_error
       FROM users u
       LEFT JOIN wa_builtin b ON b.user_id = u.id
-      LEFT JOIN wa_daily t ON t.user_id = u.id AND t.day = CURRENT_DATE
+      LEFT JOIN wa_daily t ON t.user_id = u.id AND t.day = ${WA_DAY_SQL}
       LEFT JOIN (
-        SELECT user_id, SUM(sent) AS sent, SUM(failed) AS failed, SUM(skipped) AS skipped, MAX(last_at) AS last_at,
+        SELECT user_id, SUM(sent) AS sent, SUM(failed) AS failed, SUM(skipped) AS skipped, SUM(uncertain) AS uncertain, MAX(last_at) AS last_at,
                (ARRAY_AGG(last_error ORDER BY day DESC) FILTER (WHERE last_error IS NOT NULL))[1] AS last_error
-        FROM wa_daily WHERE day > CURRENT_DATE - 7 GROUP BY user_id
+        FROM wa_daily WHERE day > ${WA_DAY_SQL} - 7 GROUP BY user_id
       ) w ON w.user_id = u.id
+      LEFT JOIN (SELECT user_id,COUNT(*)::int AS pending FROM wa_outbox
+        WHERE state IN ('queued','sending') GROUP BY user_id) q ON q.user_id=u.id
       WHERE (u.whatsapp_settings->>'enabled') = 'true' OR b.user_id IS NOT NULL
       ORDER BY (b.user_id IS NOT NULL) DESC, u.email`);
 
@@ -2124,7 +2127,7 @@ app.get('/api/admin/whatsapp', adminAuth, async (req, res) => {
     const rows = await Promise.all(r.rows.map(async (row) => {
       const settings = parse(row.whatsapp_settings) || {};
       const sub = parse(row.subscription) || {};
-      const builtin = settings.provider === 'builtin' || !!row.builtin_since;
+      const builtin = settings.provider === 'builtin' || (!settings.provider && !!row.builtin_since);
       let live = null;
       let quota = null;
       if (builtin && waTransport.builtinAvailable()) {
@@ -2150,8 +2153,9 @@ app.get('/api/admin/whatsapp', adminAuth, async (req, res) => {
         reminderTime: settings.reminderTime || null,
         reminderDays: settings.reminderDays || null,
         live, quota,
-        today: { sent: row.sent_today, failed: row.failed_today, skipped: row.skipped_today },
-        week: { sent: Number(row.sent_7d), failed: Number(row.failed_7d), skipped: Number(row.skipped_7d) },
+        today: { sent: row.sent_today, failed: row.failed_today, skipped: row.skipped_today, uncertain: row.uncertain_today },
+        queue: { pending: row.queued },
+        week: { sent: Number(row.sent_7d), failed: Number(row.failed_7d), skipped: Number(row.skipped_7d), uncertain: Number(row.uncertain_7d) },
         lastAt: row.last_at,
         lastError: row.last_error,
       };
@@ -2212,7 +2216,9 @@ app.post('/api/integrations/whatsapp/send-document', auth, waDocumentLimiter, as
         AND regexp_replace(coalesce(data->>'phone', ''), '\\D', '', 'g') = $2 LIMIT 1`, [userId, digits.slice(1)]);
       if (hit.rowCount) target = digits.slice(1);
     }
-    const r = await waTransport.sendDocument(userId, target, String(base64), name);
+    const r = await waTransport.sendDocument(userId, target, String(base64), name, 'application/pdf', { operationKey: req.get('Idempotency-Key') ? `document:${String(req.get('Idempotency-Key')).slice(0,128)}` : undefined });
+    if (r.queued) return res.status(202).json({ success: true, queued: true, jobId: r.jobId, message: 'Документ в очереди WhatsApp' });
+    if (r.unknown) return res.status(409).json({ error: r.reason, code: 'WA_RESULT_UNKNOWN', jobId: r.jobId });
     // Не отправляли (номер с ошибкой, нет WhatsApp, лимит) — 422 с причиной; сбой доставки — 502
     if (!r.ok) return res.status(r.skipped ? 422 : 502).json({ error: r.skipped ? `Не отправлено: ${r.reason}` : 'Не удалось отправить файл', reason: r.reason });
     res.json({ success: true });
@@ -2365,12 +2371,12 @@ const message = typeof customMessage === 'string' && customMessage.trim()
   .trim();
 
 // 🔹 5. Отправка — встроенным WhatsApp или через Green API (waTransport)
-const waState = await waTransport.getState(userId, settings);
-if (waState && waState !== 'authorized') {
-  return res.status(400).json({ error: 'WhatsApp не подключён', msg: waStateProblemText(waState) });
-}
-const sent = (!waState || waState === 'authorized')
-  && (await waTransport.sendText(userId, settings, phone, message)).ok;
+const outcome = await waTransport.sendText(userId, settings, phone, message, '', {
+  operationKey: req.get('Idempotency-Key') ? `reminder:${String(req.get('Idempotency-Key')).slice(0,128)}` : undefined,
+});
+if (outcome.queued) return res.status(202).json({ success: true, queued: true, jobId: outcome.jobId, message: 'Напоминание в очереди WhatsApp' });
+if (outcome.unknown) return res.status(409).json({ error: outcome.reason, code: 'WA_RESULT_UNKNOWN', jobId: outcome.jobId });
+const sent = outcome.ok;
 
 if (sent) {
   console.log(`✅ Reminder sent to ${customerName} (${phone}) by user ${userId}`);
@@ -2383,7 +2389,7 @@ if (sent) {
   );
   return res.json({ success: true, message: 'Reminder sent successfully' });
 } else {
-  return res.status(502).json({ error: 'Failed to send via Green API' });
+  return res.status(outcome.skipped ? 422 : 502).json({ error: outcome.reason || 'Не удалось отправить сообщение в WhatsApp' });
 }
 
   } catch (err) {
@@ -2488,22 +2494,12 @@ app.post('/api/integrations/whatsapp/send-reminder-all', auth, massReminderLimit
     }
 
     // 🔹 5. Отправляем сообщения
-    const results = { total: overdueSales.length, sent: 0, failed: 0, errors: [] };
+    const results = { total: overdueSales.length, sent: 0, queued: 0, uncertain: 0, failed: 0, errors: [] };
     const defaultOverdueTemplate = `🔔 *Напоминание о просрочке*\n\n*{имя}!*\n\n⚠️ Оплата по договору просрочена!\n\n🔸 *{товар}*\n   • Ежемесячный платёж: *{сумма} ₽*\n   • Задолженность: *{долг} ₽* ({месяцы} мес.)\n\n💰 *ИТОГО К ОПЛАТЕ: {итого} ₽*\n\n\`И будьте верны своим обещаниям, ибо за обещания вас призовут к ответу. Quran(17:34)\``;
 
     const rawTemplate = settings.templates?.[template] || defaultOverdueTemplate;
 
-    // Состояние инстанса проверяем один раз на всю рассылку, а не перед каждым сообщением
-    const instanceState = await waTransport.getState(userId, settings);
-    if (instanceState && instanceState !== 'authorized') {
-      return res.status(400).json({
-        error: 'WhatsApp не подключён',
-        msg: waStateProblemText(instanceState)
-      });
-    }
-
-    // Встроенный WhatsApp шлёт с паузами (бережёт номер от блокировки), и рассылка
-    // не уложилась бы в один запрос — для него она идёт в фоне, итог — уведомлением
+    // Сначала сохраняем все задания; HTTP-ответ не выдаёт постановку в очередь за отправку.
     const runMass = async () => {
     for (const item of overdueSales) {
   try {
@@ -2541,7 +2537,10 @@ app.post('/api/integrations/whatsapp/send-reminder-all', auth, massReminderLimit
       .replace(/\n{3,}/g, '\n\n')
       .trim();
 
-    const sent = (await waTransport.sendText(userId, settings, item.customer.phone, message)).ok;
+    const outcome = await waTransport.sendText(userId, settings, item.customer.phone, message, '', { waitMs: 0 });
+    const sent = outcome.ok;
+    if (outcome.queued) { results.queued++; continue; }
+    if (outcome.unknown) { results.uncertain++; continue; }
 
     if (sent) {
       results.sent++;
@@ -2553,8 +2552,6 @@ app.post('/api/integrations/whatsapp/send-reminder-all', auth, massReminderLimit
       });
     }
 
-    // Green API ограничивает частоту: с паузой 300 мс рассылка ловила 429 и теряла клиентов
-    await new Promise(resolve => setTimeout(resolve, 1500));
 
   } catch (err) {
     results.failed++;
@@ -2567,25 +2564,21 @@ app.post('/api/integrations/whatsapp/send-reminder-all', auth, massReminderLimit
 }
 
 
-    if (results.sent > 0) {
+    if (results.sent > 0 || results.queued > 0) {
       await createNotification(
         userId,
         'WHATSAPP_SENT',
-        'Напоминания отправлены',
-        `Отправлено WhatsApp-напоминаний: ${results.sent} из ${results.total}`,
-        { sent: results.sent, total: results.total }
+        results.queued > 0 ? 'Напоминания в очереди' : 'Напоминания отправлены',
+        `В очереди WhatsApp: ${results.queued}. Отправлено: ${results.sent} из ${results.total}`,
+        { sent: results.sent, queued: results.queued, total: results.total }
       );
     }
 
     return results;
     };
 
-    if (settings.provider === 'builtin') {
-      runMass().catch(e => console.error('💥 send-reminder-all (фон):', e.message));
-      return res.json({ success: true, background: true, results: { total: overdueSales.length, sent: 0, failed: 0, errors: [] } });
-    }
     await runMass();
-    return res.json({ success: true, results });
+    return res.json({ success: true, background: results.queued > 0, results });
 
   } catch (err) {
     console.error('💥 /send-reminder-all error:', err);

@@ -8,6 +8,10 @@
 const crypto = require('crypto');
 const axios = require('axios');
 const { normalizePhone } = require('./phone-utils');
+const { createWaQueue, dailyLimitFor } = require('./waQueue');
+const { WA_DAY_SQL } = require('./waDates');
+const { buildReminderPlans } = require('./waReminderPlan');
+const { DEFAULT_TEMPLATES, buildCustomerReminderMessage } = require('./whatsappReminderContent');
 
 const GREEN_API = 'https://api.green-api.com';
 const WA_URL = (process.env.WA_BUILTIN_URL || '').replace(/\/+$/, '');
@@ -71,13 +75,9 @@ const wuzAdmin = async (method, path, body) =>
 //   • пауза между сообщениями со случайным разбросом;
 //   • «печатает…» перед отправкой — как у живого человека;
 //   • номера без WhatsApp пропускаем, а не шлём в пустоту.
-// Green API своих ограничений не получает — у него свои правила.
-const dailyLimitFor = (ageDays) => (ageDays < 3 ? 40 : ageDays < 7 ? 100 : 250);
-const PACE_MIN_MS = 4000;
-const PACE_MAX_MS = 9000;
+// Для Green API очередь сохраняет отдельный интервал 1,5 секунды.
 const rand = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-const lastSendAt = new Map();        // userId → время последней отправки (в этом процессе)
 const onWhatsAppCache = new Map();   // номер → { ok, at }
 const ON_WA_TTL_MS = 7 * 24 * 3600 * 1000;
 
@@ -87,7 +87,7 @@ const errText = (e) => {
   return `${e.message}${status ? ` | HTTP ${status}` : ''}${body ? ` | ${body}` : ''}`;
 };
 
-function createWaTransport(pool) {
+function createWaTransport(pool, { enqueueOnly = false, onQueueResult } = {}) {
   const ensureTable = async () => {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS wa_builtin (
@@ -133,7 +133,7 @@ function createWaTransport(pool) {
     try {
       await pool.query(
         `INSERT INTO wa_daily (user_id, day, provider, sent, failed, skipped, last_at, last_error)
-         VALUES ($1, CURRENT_DATE, $2, $3, $4, $5, NOW(), $6)
+         VALUES ($1, ${WA_DAY_SQL}, $2, $3, $4, $5, NOW(), $6)
          ON CONFLICT (user_id, day) DO UPDATE SET
            provider = EXCLUDED.provider,
            sent = wa_daily.sent + EXCLUDED.sent,
@@ -150,11 +150,13 @@ function createWaTransport(pool) {
 
   /** Лимит на сегодня для встроенного способа и сколько уже ушло */
   const builtinQuota = async (userId, createdAt) => {
+    await queue.ensure();
     const ageDays = createdAt ? (Date.now() - new Date(createdAt).getTime()) / 86400000 : 0;
     const limit = dailyLimitFor(ageDays);
-    const r = await pool.query('SELECT sent FROM wa_daily WHERE user_id = $1 AND day = CURRENT_DATE', [userId]);
+    const r = await pool.query(`SELECT sent,reserved,uncertain FROM wa_daily WHERE user_id = $1 AND day = ${WA_DAY_SQL}`, [userId]);
     const sent = r.rows[0]?.sent || 0;
-    return { limit, sent, left: Math.max(0, limit - sent) };
+    const reserved = r.rows[0]?.reserved || 0, uncertain = r.rows[0]?.uncertain || 0;
+    return { limit, sent, reserved, uncertain, left: Math.max(0, limit - sent - reserved - uncertain) };
   };
 
   /** Есть ли у номера WhatsApp. Не удалось проверить — считаем, что есть */
@@ -170,35 +172,37 @@ function createWaTransport(pool) {
     } catch { return true; }
   };
 
-  /** Пауза между сообщениями одного номера и «печатает…» перед отправкой */
-  const humanize = async (userId, token, phone, message) => {
-    const last = lastSendAt.get(userId) || 0;
-    const wait = last + rand(PACE_MIN_MS, PACE_MAX_MS) - Date.now();
-    if (wait > 0) await sleep(wait);
+  /** Индикатор печати. Общая пауза текста и файлов хранится в очереди PostgreSQL. */
+  const showTyping = async (token, phone, message) => {
     try {
       await wuz('post', '/chat/presence', token, { Phone: phone, State: 'composing', Media: '' }, 10000);
       await sleep(Math.min(4000, 1200 + (message || '').length * 8) + rand(0, 800));
     } catch { /* без «печатает…» тоже отправим */ }
   };
 
-  const getBuiltin = async (userId) => {
-    const row = (await pool.query('SELECT token, wuz_id, phone, created_at FROM wa_builtin WHERE user_id = $1', [userId])).rows[0];
+  const getBuiltin = async (userId, db = pool) => {
+    const row = (await db.query('SELECT token, wuz_id, phone, created_at FROM wa_builtin WHERE user_id = $1', [userId])).rows[0];
     return row ? { ...row, token: openToken(row.token) } : null;
   };
 
   /** Сессия пользователя во встроенном сервисе — создаём при первом подключении */
   const ensureBuiltinSession = async (userId) => {
-    const existing = await getBuiltin(userId);
-    if (existing) return existing;
-    const token = crypto.randomBytes(32).toString('hex');
-    const created = await wuzAdmin('post', '/admin/users', { name: `finuchet_${userId}`, token, events: '' });
-    const wuzId = created?.id ?? created?.data?.id ?? null;
-    await pool.query(
-      `INSERT INTO wa_builtin (user_id, token, wuz_id) VALUES ($1, $2, $3)
-       ON CONFLICT (user_id) DO NOTHING`,
-      [userId, sealToken(token), wuzId == null ? null : String(wuzId)]
-    );
-    return getBuiltin(userId);
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      await db.query('SELECT pg_advisory_xact_lock(1843202,hashtext($1))', [userId]);
+      const existing = await getBuiltin(userId, db);
+      if (existing) { await db.query('COMMIT'); return existing; }
+      const token = crypto.randomBytes(32).toString('hex');
+      const created = await wuzAdmin('post', '/admin/users', { name: `finuchet_${userId}`, token, events: '' });
+      const wuzId = created?.id ?? created?.data?.id ?? null;
+      await db.query(`INSERT INTO wa_builtin (user_id, token, wuz_id) VALUES ($1, $2, $3)
+        ON CONFLICT (user_id) DO NOTHING`, [userId, sealToken(token), wuzId == null ? null : String(wuzId)]);
+      const session = await getBuiltin(userId, db);
+      await db.query('COMMIT');
+      return session;
+    } catch (e) { await db.query('ROLLBACK').catch(() => {}); throw e; }
+    finally { db.release(); }
   };
 
   /** Отвязать номер и удалить сессию — чтобы не висела на сервере */
@@ -232,7 +236,8 @@ function createWaTransport(pool) {
         const row = await getBuiltin(userId);
         if (!row || !builtinAvailable()) return 'notAuthorized';
         const st = await wuz('get', '/session/status', row.token, undefined, 10000);
-        return field(st, 'LoggedIn') ? 'authorized' : 'notAuthorized';
+        return field(st, 'LoggedIn') && field(st, 'Connected') ? 'authorized'
+          : field(st, 'Jid') || field(st, 'LoggedIn') ? 'reconnecting' : 'notAuthorized';
       }
       const r = await axios.get(
         `${GREEN_API}/waInstance${settings.idInstance}/getStateInstance/${settings.apiTokenInstance}`,
@@ -256,86 +261,81 @@ function createWaTransport(pool) {
     return !!(settings.idInstance && settings.apiTokenInstance);
   };
 
-  /**
-   * Текстовое сообщение. { ok, skipped, reason }: skipped — не отправляли
-   * (пустой текст, плохой номер), а не ошибка доставки.
-   */
-  const sendText = async (userId, settings, rawPhone, message, logTag = '') => {
-    const result = await sendTextRaw(userId, settings, rawPhone, message, logTag);
-    await record(userId, settings, result.ok ? 'sent' : result.skipped ? 'skipped' : 'failed', result.ok ? null : result.reason);
-    return result;
-  };
-
-  const sendTextRaw = async (userId, settings, rawPhone, message, logTag = '') => {
-    if (!message) return { ok: false, skipped: true, reason: 'пустое сообщение' };
-    const { phone, reason } = normalizePhone(rawPhone);
-    if (!phone) return { ok: false, skipped: true, reason };
-
-    if (isBuiltin(settings)) {
-      const row = await getBuiltin(userId);
-      if (!row) return { ok: false, skipped: true, reason: 'встроенный WhatsApp не подключён' };
-      const quota = await builtinQuota(userId, row.created_at);
-      if (quota.left <= 0) return { ok: false, skipped: true, reason: `дневной лимит ${quota.limit}` };
-      if (!(await onWhatsApp(row.token, phone))) return { ok: false, skipped: true, reason: 'у номера нет WhatsApp' };
-      await humanize(userId, row.token, phone, message);
-    }
-
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        if (isBuiltin(settings)) {
-          const row = await getBuiltin(userId);
-          const r = await wuz('post', '/chat/send/text', row.token, { Phone: phone, Body: message });
-          lastSendAt.set(userId, Date.now());
-          return field(r, 'Id') || field(r, 'Details') ? { ok: true, skipped: false, reason: null } : { ok: false, skipped: false, reason: 'ответ без Id' };
-        }
-        const r = await axios.post(
-          `${GREEN_API}/waInstance${settings.idInstance}/sendMessage/${settings.apiTokenInstance}`,
-          { chatId: `${phone}@c.us`, message },
-          { timeout: 15000 }
-        );
-        return r.data?.idMessage ? { ok: true, skipped: false, reason: null } : { ok: false, skipped: false, reason: 'ответ без idMessage' };
-      } catch (e) {
-        const status = e.response?.status;
-        // 4xx не примут и со второй попытки — повтор только для сети и 5xx
-        if ((!status || status >= 500) && attempt === 1) {
-          await new Promise(r => setTimeout(r, 3000));
-          continue;
-        }
-        console.error(`🔴 WhatsApp${logTag} → ${phone}: ${errText(e)}`);
-        return { ok: false, skipped: false, reason: `HTTP ${status || 'network'}` };
+  const queue = createWaQueue({
+    pool,
+    onTerminal: onQueueResult,
+    resolveSettings: async userId => {
+      const row = (await pool.query('SELECT whatsapp_settings FROM users WHERE id=$1', [userId])).rows[0];
+      const settings = row?.whatsapp_settings;
+      return typeof settings === 'string' ? JSON.parse(settings) : settings;
+    },
+    prepare: async (job, settings) => {
+      let reminder;
+      if (job.reminder) {
+        const { rows } = await pool.query(`SELECT type,data FROM data_items
+          WHERE user_id=$1 AND type IN ('sales','customers')`, [job.user_id]);
+        const plans = buildReminderPlans(rows.filter(r => r.type === 'sales').map(r => r.data),
+          rows.filter(r => r.type === 'customers').map(r => r.data), settings);
+        const plan = plans[job.reminder.customerId];
+        if (!plan?.hasTrigger) return { skip: 'Напоминание больше не актуально: оплата или настройки изменились' };
+        job.payload = { message: buildCustomerReminderMessage(plan, settings.templates || DEFAULT_TEMPLATES) };
+        job.phone = normalizePhone(plan.customer.phone).phone;
+        if (!job.phone) return { skip: 'Номер клиента некорректен' };
+        reminder = { ...job.reminder, refs: plan.paymentsToUpdate };
       }
-    }
-    return { ok: false, skipped: false, reason: 'исчерпаны попытки' };
-  };
+      const recipient = normalizePhone(job.phone);
+      if (!recipient.phone) return { skip: recipient.reason || 'Номер клиента некорректен' };
+      job.phone = recipient.phone;
+      const state = await getState(job.user_id, settings);
+      if (state === 'expired') return { skip: 'Green API: закончился оплаченный период. Продлите подключение в Green API.' };
+      if (state === 'invalidToken') return { skip: 'Green API: ключ не подходит. Проверьте подключение в настройках.' };
+      if (state !== 'authorized') return { retry: 'Ожидаем восстановления связи с WhatsApp' };
+      if (!isBuiltin(settings)) return { reminder };
+      const session = await getBuiltin(job.user_id);
+      if (!session) return { retry: 'Ожидаем подключения WhatsApp' };
+      if (!(await onWhatsApp(session.token, job.phone))) return { skip: 'У номера нет WhatsApp' };
+      if (job.kind === 'text') await showTyping(session.token, job.phone, job.payload.message);
+      return { createdAt: session.created_at, token: session.token, reminder };
+    },
+    deliver: async (job, settings, prepared) => {
+      if (isBuiltin(settings)) {
+        const body = job.kind === 'document'
+          ? { Phone: job.phone, FileName: job.payload.fileName,
+              Document: `data:${job.payload.mime};base64,${job.payload.base64}`, Id: job.message_id }
+          : { Phone: job.phone, Body: job.payload.message, Id: job.message_id };
+        const r = await wuz('post', job.kind === 'document' ? '/chat/send/document' : '/chat/send/text',
+          prepared.token, body, job.kind === 'document' ? 60000 : 20000);
+        return field(r, 'Id') || null;
+      }
+      const r = await axios.post(`${GREEN_API}/waInstance${settings.idInstance}/sendMessage/${settings.apiTokenInstance}`,
+        { chatId: `${job.phone}@c.us`, message: job.payload.message }, { timeout: 15000 });
+      return r.data?.idMessage || null;
+    },
+  });
 
-  /** Документ (PDF договора, истории платежей) — только встроенный способ */
-  const sendDocument = async (userId, rawPhone, base64, fileName, mime = 'application/pdf') => {
-    const settings = { provider: 'builtin' };
+  const sendQueued = async (userId, settings, rawPhone, kind, payload, options = {}) => {
     const { phone, reason } = normalizePhone(rawPhone);
-    // skipped — не отправляли (номер, лимит, нет WhatsApp), а не сбой доставки
-    if (!phone) { await record(userId, settings, 'skipped', reason); return { ok: false, skipped: true, reason }; }
-    const row = await getBuiltin(userId);
-    if (!row) return { ok: false, skipped: true, reason: 'встроенный WhatsApp не подключён' };
-    const quota = await builtinQuota(userId, row.created_at);
-    if (quota.left <= 0) { await record(userId, settings, 'skipped', 'дневной лимит'); return { ok: false, skipped: true, reason: `дневной лимит ${quota.limit}` }; }
-    if (!(await onWhatsApp(row.token, phone))) { await record(userId, settings, 'skipped', 'нет WhatsApp'); return { ok: false, skipped: true, reason: 'у номера нет WhatsApp' }; }
-    try {
-      const r = await wuz('post', '/chat/send/document', row.token,
-        { Phone: phone, FileName: fileName, Document: `data:${mime};base64,${base64}` }, 60000);
-      const ok = !!(field(r, 'Id') || field(r, 'Details'));
-      lastSendAt.set(userId, Date.now());
-      await record(userId, settings, ok ? 'sent' : 'failed', ok ? null : 'ответ без Id');
-      return ok ? { ok: true } : { ok: false, reason: 'ответ без Id' };
-    } catch (e) {
-      console.error(`🔴 WhatsApp документ → ${phone}: ${errText(e)}`);
-      await record(userId, settings, 'failed', `HTTP ${e.response?.status || 'network'}`);
-      return { ok: false, reason: `HTTP ${e.response?.status || 'network'}` };
+    if ((!phone || kind === 'text' && !payload.message?.trim()) && !options.reminder) {
+      const why = reason || 'Пустое сообщение';
+      await record(userId, settings, 'skipped', why);
+      return { ok: false, skipped: true, reason: why };
     }
+    const job = await queue.enqueue({ userId, provider: isBuiltin(settings) ? 'builtin' : 'greenapi', kind,
+      phone: phone || String(rawPhone || '').replace(/\D/g,'').slice(0,32), payload,
+      operationKey: options.operationKey, reminder: options.reminder, expiresAt: options.expiresAt });
+    if (!job.queued || enqueueOnly || options.waitMs === 0) return job;
+    const completed = await queue.wait(job.jobId, userId, options.waitMs ?? 20000);
+    return { ...completed, duplicate: job.duplicate };
   };
+  const sendText = (userId, settings, phone, message, logTag = '', options = {}) =>
+    sendQueued(userId, settings, phone, 'text', { message }, options);
+  const sendDocument = (userId, phone, base64, fileName, mime = 'application/pdf', options = {}) =>
+    sendQueued(userId, { provider: 'builtin' }, phone, 'document', { base64, fileName, mime }, options);
 
   return {
-    ensureTable, builtinAvailable, getBuiltin, ensureBuiltinSession, removeBuiltinSession,
-    getState, isConfigured, sendText, sendDocument, builtinQuota,
+    ensureTable: async () => { await ensureTable(); await queue.ensure(); }, builtinAvailable, getBuiltin, ensureBuiltinSession, removeBuiltinSession,
+    getState, isConfigured, sendText, sendDocument, builtinQuota, enqueueOnly,
+    startQueue: queue.start, stopQueue: queue.stop,
     // Сессия встроенного сервиса — для экрана подключения
     builtin: {
       /** Все сессии сервиса с состоянием — для проверки здоровья (waHealth.js) */

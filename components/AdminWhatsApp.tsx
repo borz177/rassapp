@@ -30,7 +30,8 @@ const statusOf = (r: AdminWhatsAppRow): { label: string; tone: string } => {
   if (!r.enabled) return { label: 'Выключен', tone: 'bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300' };
   if (r.provider === 'greenapi') return { label: 'Green API', tone: 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300' };
   if (!r.live) return { label: 'Нет ответа', tone: 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300' };
-  if (r.live.loggedIn) return { label: 'На связи', tone: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300' };
+  if (r.live.loggedIn && r.live.connected) return { label: 'На связи', tone: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300' };
+  if (r.live.loggedIn) return { label: 'Восстанавливается', tone: 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300' };
   return { label: 'Отключился', tone: 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300' };
 };
 
@@ -63,16 +64,18 @@ const AdminWhatsApp: React.FC = () => {
     return {
       connected: rows.filter(r => r.enabled).length,
       builtin: builtin.length,
-      online: builtin.filter(r => r.live?.loggedIn).length,
+      online: builtin.filter(r => r.live?.loggedIn && r.live.connected).length,
       green: rows.filter(r => r.provider === 'greenapi' && r.enabled).length,
       sentToday: rows.reduce((s, r) => s + r.today.sent, 0),
       failedToday: rows.reduce((s, r) => s + r.today.failed, 0),
+      uncertainToday: rows.reduce((s, r) => s + (r.today.uncertain || 0), 0),
     };
   }, [rows]);
 
   const isProblem = (r: AdminWhatsAppRow) =>
-    (r.provider === 'builtin' && r.enabled && !r.live?.loggedIn)
+    (r.provider === 'builtin' && r.enabled && !(r.live?.loggedIn && r.live.connected))
     || r.today.failed > 0
+    || (r.today.uncertain || 0) > 0
     || (!!r.quota && r.quota.left === 0);
 
   const shown = rows.filter(r =>
@@ -107,12 +110,13 @@ const AdminWhatsApp: React.FC = () => {
         </div>
       )}
 
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
         <Stat label="Подключено" value={totals.connected} />
         <Stat label="Встроенный" value={`${totals.online}/${totals.builtin}`} tone={totals.online < totals.builtin ? 'text-amber-600 dark:text-amber-400' : undefined} />
         <Stat label="Green API" value={totals.green} />
         <Stat label="Отправлено сегодня" value={totals.sentToday} tone="text-emerald-600 dark:text-emerald-400" />
         <Stat label="Ошибок сегодня" value={totals.failedToday} tone={totals.failedToday ? 'text-rose-600 dark:text-rose-400' : undefined} />
+        <Stat label="Требует проверки" value={totals.uncertainToday} tone={totals.uncertainToday ? 'text-amber-600 dark:text-amber-400' : undefined} />
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -180,10 +184,13 @@ const AdminWhatsApp: React.FC = () => {
                       </div>
                     )}
                     {r.quota && r.quota.left === 0 && <div className="text-xs text-amber-600 dark:text-amber-400">лимит исчерпан</div>}
+                    {!!r.queue?.pending && <div className="text-xs text-slate-500 dark:text-slate-400">в очереди {r.queue.pending}</div>}
+                    {!!r.today.uncertain && <div className="text-xs text-amber-600 dark:text-amber-400" title="Сообщение могло уйти. Проверьте чат перед повторной отправкой.">не подтверждено {r.today.uncertain}</div>}
                   </td>
                   <td className="px-4 py-3 tabular-nums">
                     <div className="text-slate-700 dark:text-slate-200">{r.week.sent}</div>
                     {r.week.failed > 0 && <div className="text-xs text-rose-600 dark:text-rose-400">ошибок {r.week.failed}</div>}
+                    {!!r.week.uncertain && <div className="text-xs text-amber-600 dark:text-amber-400">не подтверждено {r.week.uncertain}</div>}
                   </td>
                   <td className="px-4 py-3">
                     <div className="text-slate-700 dark:text-slate-200 tabular-nums">{dateTime(r.lastAt)}</div>

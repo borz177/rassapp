@@ -10,6 +10,8 @@ interface ShopReportBodyProps {
   /** Движения по складу — для раздела потерь */
   movements?: StockMovement[];
   showCents?: boolean;
+  /** Складские остатки и списания не привязаны к денежному счёту. */
+  showInventory?: boolean;
 }
 
 type Period = 'TODAY' | 'WEEK' | 'MONTH' | 'ALL';
@@ -22,8 +24,8 @@ const PERIODS: { key: Period; label: string }[] = [
 ];
 
 const ABC_TONE: Record<AbcClass, { bar: string; soft: string; text: string }> = {
-  A: { bar: 'bg-emerald-500', soft: 'bg-emerald-50 dark:bg-emerald-500/15', text: 'text-emerald-700 dark:text-emerald-300' },
-  B: { bar: 'bg-amber-500', soft: 'bg-amber-50 dark:bg-amber-500/15', text: 'text-amber-700 dark:text-amber-300' },
+  A: { bar: 'bg-blue-500', soft: 'bg-blue-50 dark:bg-blue-500/15', text: 'text-blue-700 dark:text-blue-300' },
+  B: { bar: 'bg-slate-500', soft: 'bg-slate-100 dark:bg-slate-700', text: 'text-slate-700 dark:text-slate-300' },
   C: { bar: 'bg-slate-400', soft: 'bg-slate-100 dark:bg-slate-700', text: 'text-slate-600 dark:text-slate-300' },
 };
 
@@ -49,7 +51,7 @@ const periodStart = (p: Period) => {
  * Свой период, независимый от фильтров рассрочки: у розницы другой горизонт —
  * там смотрят на день и неделю, а не на квартал.
  */
-const ShopReportBody: React.FC<ShopReportBodyProps> = ({ sales, products, movements = [], showCents = false }) => {
+const ShopReportBody: React.FC<ShopReportBodyProps> = ({ sales, products, movements = [], showCents = false, showInventory = true }) => {
   const [period, setPeriod] = useState<Period>('MONTH');
   // Самый ходовой товар и самый прибыльный — редко один и тот же, а решения
   // по закупу принимают по второму. Один список с переключателем показывает
@@ -156,7 +158,7 @@ const ShopReportBody: React.FC<ShopReportBodyProps> = ({ sales, products, moveme
         {PERIODS.map(p => (
           <button key={p.key} onClick={() => setPeriod(p.key)}
                   className={`relative z-10 flex-1 min-w-0 py-2 text-xs font-bold rounded-xl transition-colors ${
-                    period === p.key ? 'text-indigo-600 dark:text-indigo-300' : 'text-slate-500 dark:text-slate-400'
+                    period === p.key ? 'text-blue-600 dark:text-blue-300' : 'text-slate-500 dark:text-slate-400'
                   }`}>
             <span className="truncate">{p.label}</span>
           </button>
@@ -168,11 +170,11 @@ const ShopReportBody: React.FC<ShopReportBodyProps> = ({ sales, products, moveme
         <p className="text-4xl font-extrabold text-slate-900 dark:text-white leading-none mt-1">
           {money(totals.revenue, showCents)} <span className="text-2xl text-slate-400">₽</span>
         </p>
-        <p className="text-sm text-emerald-600 dark:text-emerald-400 font-bold mt-1">
+        <p className="text-sm text-slate-800 dark:text-white font-bold mt-1">
           прибыль {money(totals.profit, showCents)} ₽ · маржа {margin.toFixed(1)}%
         </p>
         {totals.debt > 0 && (
-          <p className="text-sm text-amber-600 dark:text-amber-400 font-bold mt-1">
+          <p className="text-sm text-slate-800 dark:text-white font-bold mt-1">
             из них не получено {money(totals.debt, showCents)} ₽
           </p>
         )}
@@ -206,7 +208,7 @@ const ShopReportBody: React.FC<ShopReportBodyProps> = ({ sales, products, moveme
               <div key={b.key} className="flex-1 min-w-[18px] flex flex-col items-center gap-1 group"
                    title={`${b.label}: ${money(b.revenue, showCents)} ₽ · ${b.checks} чеков`}>
                 <div className="w-full flex-1 flex items-end">
-                  <div className="w-full rounded-t-md bg-gradient-to-t from-emerald-500 to-emerald-400 min-h-[2px]"
+                  <div className="w-full rounded-t-md bg-gradient-to-t from-blue-500 to-blue-400 min-h-[2px]"
                        style={{ height: `${(b.revenue / peakBucket) * 100}%` }} />
                 </div>
                 <span className="text-[9px] text-slate-400 whitespace-nowrap">{b.label}</span>
@@ -287,7 +289,7 @@ const ShopReportBody: React.FC<ShopReportBodyProps> = ({ sales, products, moveme
                         </div>
                         <div className="text-right shrink-0">
                           <p className="font-bold text-[13px] text-slate-800 dark:text-white tabular-nums">{money(r.revenue, showCents)} ₽</p>
-                          <p className={`text-[11px] font-bold tabular-nums ${r.profit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+                          <p className={`text-[11px] font-bold tabular-nums text-slate-800 dark:text-white`}>
                             {money(r.profit, showCents)} ₽
                           </p>
                         </div>
@@ -295,7 +297,7 @@ const ShopReportBody: React.FC<ShopReportBodyProps> = ({ sales, products, moveme
                     ))}
                     {list.length > shown.length && (
                       <button type="button" onClick={() => setShowAllAbc(true)}
-                              className="w-full py-2.5 text-xs font-bold text-indigo-600 dark:text-indigo-300">
+                              className="w-full py-2.5 text-xs font-bold text-blue-600 dark:text-blue-300">
                         Показать все {list.length}
                       </button>
                     )}
@@ -319,12 +321,12 @@ const ShopReportBody: React.FC<ShopReportBodyProps> = ({ sales, products, moveme
                   <p className="min-w-0 truncate text-[13px] font-semibold text-slate-800 dark:text-white">
                     {c.category} <span className="text-[11px] font-medium text-slate-400">· {c.products} тов.</span>
                   </p>
-                  <p className={`shrink-0 text-[13px] font-extrabold tabular-nums ${c.margin >= 25 ? 'text-emerald-600 dark:text-emerald-400' : c.margin >= 10 ? 'text-amber-600 dark:text-amber-400' : 'text-rose-500'}`}>
+                  <p className={`shrink-0 text-[13px] font-extrabold tabular-nums text-slate-800 dark:text-white`}>
                     {c.margin.toFixed(1)}%
                   </p>
                 </div>
                 <div className="mt-1 h-1.5 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
-                  <div className="h-full rounded-full bg-indigo-500" style={{ width: `${Math.max(2, c.profitShare)}%` }} />
+                  <div className="h-full rounded-full bg-blue-500" style={{ width: `${Math.max(2, c.profitShare)}%` }} />
                 </div>
                 <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                   выручка {money(c.revenue, showCents)} ₽ · прибыль {money(c.profit, showCents)} ₽ · {c.profitShare.toFixed(0)}% всей прибыли
@@ -335,7 +337,7 @@ const ShopReportBody: React.FC<ShopReportBodyProps> = ({ sales, products, moveme
         </div>
       )}
 
-      {losses.list.length > 0 && (
+      {showInventory && losses.list.length > 0 && (
         <div>
           <h3 className="font-bold text-slate-800 dark:text-white mb-1">Списано со склада</h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">
@@ -350,14 +352,14 @@ const ShopReportBody: React.FC<ShopReportBodyProps> = ({ sales, products, moveme
                     {money(l.qty)} ед.{l.reasons.size ? ` · ${Array.from(l.reasons).join(', ')}` : ''}
                   </p>
                 </div>
-                <p className="text-sm font-bold text-rose-500 shrink-0">−{money(l.cost, showCents)} ₽</p>
+                <p className="text-sm font-bold text-slate-800 dark:text-white shrink-0">−{money(l.cost, showCents)} ₽</p>
               </div>
             ))}
           </div>
         </div>
       )}
 
-      {stale.length > 0 && (
+      {showInventory && stale.length > 0 && (
         <div>
           <h3 className="font-bold text-slate-800 dark:text-white mb-1">Не продавалось за период</h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">
@@ -373,7 +375,7 @@ const ShopReportBody: React.FC<ShopReportBodyProps> = ({ sales, products, moveme
                   </p>
                 </div>
                 {p.frozen > 0 && (
-                  <p className="text-sm font-bold text-amber-600 dark:text-amber-400 shrink-0">
+                  <p className="text-sm font-bold text-slate-800 dark:text-white shrink-0">
                     {money(p.frozen, showCents)} ₽
                   </p>
                 )}

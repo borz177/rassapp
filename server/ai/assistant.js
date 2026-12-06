@@ -1374,7 +1374,7 @@ function createAssistant({ pool, jwt, jwtSecret, port, saveDocumentImage = null,
         ...overdueInfo(f.sale), customMessage: String(args.text || '').trim(),
         ...(args.sendDespiteMuted === true ? { sendDespiteMuted: true } : {}),
       });
-      return r.ok ? { ok: true } : { ok: false, text: r.data?.msg || r.data?.error || 'WhatsApp не отправил письмо.' };
+      return r.ok ? (r.data?.queued ? { ok: true, queued: true, text: 'Письмо сохранено в очереди WhatsApp. Отправка ещё не подтверждена.' } : { ok: true }) : { ok: false, text: r.data?.msg || r.data?.error || 'WhatsApp не отправил письмо.' };
     }
     if (name === 'early_payoff') {
       const f = await contractWithCustomer(userId, args.contractId);
@@ -1516,7 +1516,7 @@ function createAssistant({ pool, jwt, jwtSecret, port, saveDocumentImage = null,
         ...overdueInfo(sale), template: 'overdue',
         ...(args.sendDespiteMuted === true ? { sendDespiteMuted: true } : {}),
       });
-      return r.ok ? { ok: true } : { ok: false, text: r.data?.msg || r.data?.error || 'WhatsApp не отправил напоминание.' };
+      return r.ok ? (r.data?.queued ? { ok: true, queued: true, text: 'Напоминание сохранено в очереди WhatsApp. Отправка ещё не подтверждена.' } : { ok: true }) : { ok: false, text: r.data?.msg || r.data?.error || 'WhatsApp не отправил напоминание.' };
     }
     if (name === 'remind_all_overdue') {
       const r = await appRequest(userId, '/integrations/whatsapp/send-reminder-all', { template: 'overdue' }, 4000);

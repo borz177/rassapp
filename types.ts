@@ -652,6 +652,7 @@ export interface Payment {
   date: string; // ISO String
   isPaid: boolean;
   lastNotificationDate?: string; // ISO String (YYYY-MM-DD) of last sent reminder
+  lastNotificationDay?: string; // День отправки в Europe/Moscow; дата выше сохранена для старых клиентов
   actualDate?: string | null;
   note?: string;
   isRealPayment?: boolean;

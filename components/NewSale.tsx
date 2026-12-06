@@ -898,7 +898,7 @@ if (mode === 'CASH') {
       if (success) {
         // Показываем галочку прямо в окне отправки, даём ей доиграть и только потом закрываем —
         // подтверждение должно быть увидено, а не мелькнуть.
-        setSendStage('done');
+        setSendStage(success === 'queued' ? 'queued' : 'done');
         hapticSuccess();
         await new Promise(resolve => setTimeout(resolve, 1100));
         setShowWhatsAppConfirmModal(false);
@@ -906,7 +906,7 @@ if (mode === 'CASH') {
 
      
       } else {
-        throw new Error('Green API вернул ошибку отправки. Проверьте статус инстанса.');
+        throw new Error('WhatsApp не подтвердил отправку. Проверьте подключение и чат клиента перед повтором.');
       }
 
     } catch (error: any) {

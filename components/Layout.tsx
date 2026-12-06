@@ -9,7 +9,7 @@ import PullToRefresh from './PullToRefresh';
 import SyncStatus, { type SyncStatusData } from './SyncStatus';
 import { ViewState, Sale, AppSettings, Customer, User, Investor, SubscriptionPlan } from '../types';
 import { ICONS, APP_NAME, THEMES } from '../constants';
-import { calculateSaleOverdue, timeAgoRu } from '../src/utils';
+import { calculateSaleOverdue } from '../src/utils';
 import { scrollFrontToTop } from '../src/scrollToTop';
 
 interface LayoutProps {
@@ -32,7 +32,7 @@ interface LayoutProps {
   /** Что ещё не уехало на сервер. Пусто — значка нет. */
   syncStatus?: SyncStatusData;
   onRetrySync?: () => Promise<void> | void;
-  /** Когда данные последний раз доехали с сервера — для подписи под кнопкой */
+  /** Когда данные последний раз доехали с сервера — для подсказки кнопки */
   lastSyncedAt?: number | null;
   onDiscardSyncItem?: (id: string) => Promise<void> | void;
   supportButton?: React.ReactNode;
@@ -114,13 +114,12 @@ const Layout: React.FC<LayoutProps> = ({
     window.addEventListener('statusTap', scrollFrontToTop);
     return () => window.removeEventListener('statusTap', scrollFrontToTop);
   }, []);
-  // Подпись «обновлено N назад» должна стареть сама, пока на неё смотрят.
-  const [, setAgoTick] = useState(0);
-  useEffect(() => {
-    if (!lastSyncedAt) return;
-    const id = setInterval(() => setAgoTick(t => t + 1), 30000);
-    return () => clearInterval(id);
-  }, [lastSyncedAt]);
+  const refreshing = manualRefreshing || isSyncing;
+  const refreshTitle = refreshing ? 'Обновление данных…' : lastSyncedAt
+    ? `Обновить данные. Последнее обновление: ${new Date(lastSyncedAt).toLocaleString('ru-RU', {
+        day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
+      })}`
+    : 'Обновить данные';
 
   const runManualRefresh = async () => {
     if (!onPullRefresh || manualRefreshing) return;
@@ -825,6 +824,22 @@ const counts = useMemo(() => {
             <h1 className="min-w-0 line-clamp-2 break-words text-[22px] leading-[1.15] font-bold tracking-tight bg-gradient-to-r from-indigo-400 to-purple-400 bg-clip-text text-transparent">
               {appSettings.companyName}
             </h1>
+            <div className="flex items-center gap-1 shrink-0">
+            {onPullRefresh && (
+              <button
+                type="button"
+                onClick={runManualRefresh}
+                disabled={refreshing}
+                title={refreshTitle}
+                aria-label="Обновить данные"
+                aria-busy={refreshing}
+                className="flex h-9 w-9 items-center justify-center rounded-full text-slate-400 hover:bg-slate-800 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400 disabled:cursor-default disabled:opacity-50 transition-colors"
+              >
+                <span aria-hidden="true" className={`inline-flex ${refreshing ? 'animate-spin motion-reduce:animate-none' : ''}`}>
+                  {ICONS.Refresh}
+                </span>
+              </button>
+            )}
             {showNotificationsBell && (
               <button
                 onClick={onOpenNotifications}
@@ -839,39 +854,17 @@ const counts = useMemo(() => {
                 )}
               </button>
             )}
+            </div>
           </div>
           {/* Поиск сразу под названием: за ним приходят чаще, чем за любым
               пунктом меню, и на компьютере он всегда на виду. */}
           {searchSidebar && <div className="mt-4">{searchSidebar}</div>}
 
-          {/* Состояние и действие в одной строке: «↻ обновлено только что» само
-              кнопка обновления. Отдельная кнопка рядом с колокольчиком и отдельная
-              плашка «Синхронизация…» загромождали шапку тремя элементами про одно. */}
-          <div className="mt-2 flex gap-2 items-center flex-wrap min-h-[20px]">
-              {onPullRefresh ? (
-                <button
-                  type="button"
-                  onClick={runManualRefresh}
-                  disabled={manualRefreshing || isSyncing}
-                  title="Обновить данные"
-                  className="group flex items-center gap-1.5 -ml-1 px-1 py-0.5 rounded-md text-[11px] text-slate-400 hover:text-white disabled:hover:text-slate-400 transition-colors"
-                >
-                  <span className={`inline-flex w-3.5 h-3.5 [&>svg]:w-3.5 [&>svg]:h-3.5 ${manualRefreshing || isSyncing ? 'animate-spin' : ''}`}>
-                    {ICONS.Refresh}
-                  </span>
-                  <span>
-                    {manualRefreshing || isSyncing
-                      ? 'Обновляем…'
-                      : lastSyncedAt ? `Обновлено ${timeAgoRu(lastSyncedAt)}` : 'Обновить'}
-                  </span>
-                </button>
-              ) : (!isSyncing && lastSyncedAt && (
-                <span className="text-[11px] text-slate-500">Обновлено {timeAgoRu(lastSyncedAt)}</span>
-              ))}
-              {syncStatus && onRetrySync && (
-                <SyncStatus status={syncStatus} isOnline={isOnline} isSyncing={isSyncing} onRetry={onRetrySync} onDiscard={onDiscardSyncItem} />
-              )}
-          </div>
+          {syncStatus && onRetrySync && syncStatus.pending + syncStatus.failed > 0 && (
+            <div className="mt-2 flex items-center gap-2">
+              <SyncStatus status={syncStatus} isOnline={isOnline} isSyncing={isSyncing} onRetry={onRetrySync} onDiscard={onDiscardSyncItem} />
+            </div>
+          )}
 
         </div>
         <nav className="flex-1 p-4 space-y-2">

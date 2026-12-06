@@ -32,7 +32,9 @@ const pool = new Pool({
 // Отправка встроенным WhatsApp (свой сервис) или через Green API — общий модуль
 // с ручными напоминаниями сервера
 const { createWaTransport } = require('./waTransport');
-const waTransport = createWaTransport(pool);
+const { buildReminderPlans } = require('./waReminderPlan');
+const { waClock, reminderDue, endOfWaDay } = require('./waDates');
+const waTransport = createWaTransport(pool, { enqueueOnly: true });
 
 // 🔹 Push всем подпискам пользователя (та же логика, что в server/index.js)
 async function sendPushToUser(userId, title, body) {
@@ -164,7 +166,7 @@ async function createWhatsAppSentNotification(userId, title, body, data) {
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-async function processRemindersForUser(user) {
+async function processRemindersForUser(user, at = Date.now()) {
   const { id, whatsapp_settings } = user;
 
   if (!(await waTransport.isConfigured(id, whatsapp_settings))) {
@@ -172,22 +174,10 @@ async function processRemindersForUser(user) {
   }
 
   const settings = whatsapp_settings;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const todayStr = today.toISOString().split('T')[0];
+  const todayStr = waClock(at).day;
+  if (!reminderDue(settings.reminderTime || '10:00', at)) return;
 
-  // Настройки старых аккаунтов могут не содержать этих полей. Без дефолтов обращение
-  // к undefined роняло обработку всего менеджера — и ни один его клиент не получал ничего.
-  const reminderTime = settings.reminderTime || '10:00';
-  const reminderDays = Array.isArray(settings.reminderDays) ? settings.reminderDays : [0];
-
-  // Проверка времени ±5 мин
-  const now = new Date();
-  const [targetHour, targetMin] = reminderTime.split(':').map(Number);
-  const diffMinutes = Math.abs((now.getHours() * 60 + now.getMinutes()) - (targetHour * 60 + targetMin));
-  if (diffMinutes > 5) return;
-
-  const state = await waTransport.getState(id, settings);
+  const state = waTransport.enqueueOnly ? null : await waTransport.getState(id, settings);
   if (state && state !== 'authorized') {
     console.warn(`${LOG_PREFIX} [${id}] ⛔ Инстанс не авторизован (${state}) — рассылка пропущена`);
     // Номер отвалился, у Green API кончилась оплата или ключ не подходит — без
@@ -206,97 +196,13 @@ async function processRemindersForUser(user) {
   const sales = salesRes.rows.map(r => r.data);
   const customers = customersRes.rows.map(r => r.data);
 
-  const customerReminders = {};
-
-  for (const sale of sales) {
-    if (sale.status !== 'ACTIVE' && sale.status !== 'DRAFT') continue;
-    if (!sale.paymentPlan || sale.paymentPlan.length === 0) continue;
-
-    const customer = customers.find(c => c.id === sale.customerId);
-    if (!customer || !customer.phone) continue;
-    // ✅ Уважаем тумблер "Разрешить WhatsApp-уведомления" на карточке клиента —
-    // раньше эта автоматическая рассылка его вообще не проверяла.
-    if (customer.allowWhatsappNotification === false) continue;
-
-    const paymentStates = calculateSalePaymentStates(sale);
-
-    for (const p of paymentStates) {
-      const pDate = new Date(p.date);
-      pDate.setHours(0, 0, 0, 0);
-      const diffDays = Math.ceil((pDate - today) / (1000 * 60 * 60 * 24));
-
-      const isTrigger = reminderTrigger(diffDays, reminderDays);
-
-      const isOverdue = diffDays < 0;
-      const isUpcomingOrToday = [0, 1, 3].includes(diffDays);
-
-      if (!isOverdue && !isUpcomingOrToday) continue;
-      if (!isTrigger && !isOverdue) continue;
-
-      // По одному платежу — не больше одного напоминания в сутки. Без этой проверки
-      // смена времени рассылки в течение дня отправляла клиенту второе сообщение:
-      // для «сегодня» и «завтра» дедупликации не было вовсе, а для просрочки она
-      // работала только при overdueReminderInterval > 1.
-      if (p.lastNotificationDate === todayStr) continue;
-
-      if (isOverdue && settings.overdueReminderInterval > 1) {
-        const lastNotif = p.lastNotificationDate ? new Date(p.lastNotificationDate) : null;
-        if (lastNotif) {
-          const daysSinceLast = Math.floor((today - lastNotif) / (1000 * 60 * 60 * 24));
-          if (daysSinceLast < settings.overdueReminderInterval) continue;
-        }
-      }
-
-      if (!customerReminders[customer.id]) {
-        customerReminders[customer.id] = {
-          customer,
-          items: [],
-          totalDueToday: 0,
-          totalDueTomorrow: 0,
-          totalDueThreeDays: 0,
-          totalOverdue: 0,
-          paymentsToUpdate: [],
-          hasTrigger: false
-        };
-      }
-
-      const clientData = customerReminders[customer.id];
-
-      if (isTrigger) {
-        clientData.hasTrigger = true;
-      }
-
-      clientData.items.push({
-        saleId: sale.id,
-        productName: sale.productName,
-        date: p.date,
-        remaining: p.remaining,
-        originalAmount: p.originalAmount,
-        dateObj: p.dateObj,
-        diffDays,
-        triggerType: isTrigger ? (diffDays === 3 ? 'threeDays' : diffDays === 1 ? 'upcoming' : diffDays === 0 ? 'today' : 'overdue') : 'debt_only'
-      });
-
-      if (diffDays < 0) {
-        clientData.totalOverdue += p.remaining;
-      } else if (diffDays === 0) {
-        clientData.totalDueToday += p.remaining;
-      } else if (diffDays === 1) {
-        clientData.totalDueTomorrow += p.remaining; 
-      } else if (diffDays === 3) {
-        clientData.totalDueThreeDays += p.remaining;
-      }
-
-      if (isTrigger) {
-        clientData.paymentsToUpdate.push({ saleId: sale.id, paymentId: p.id, saleRef: sale });
-      }
-    }
-  }
+  const customerReminders = buildReminderPlans(sales, customers, settings, at);
 
   let sentCount = 0;
+  let queuedCount = 0;
+  let uncertainCount = 0;
   let badPhoneCount = 0;
   let failedCount = 0;
-  let isFirstSend = true;
 
   for (const custId of Object.keys(customerReminders)) {
     const data = customerReminders[custId];
@@ -308,11 +214,14 @@ async function processRemindersForUser(user) {
     const templates = settings.templates || DEFAULT_TEMPLATES;
     const message = buildCustomerReminderMessage(data, templates);
 
-    // Green API ограничивает частоту отправки: без паузы хвост очереди отбивался ошибками
-    if (!isFirstSend) await sleep(1500);
-    isFirstSend = false;
-
-    const result = await waTransport.sendText(id, settings, data.customer.phone, message, ` [${id}]`);
+    const result = await waTransport.sendText(id, settings, data.customer.phone, message, ` [${id}]`, {
+      operationKey: `auto:${todayStr}:${custId}`,
+      reminder: { day: todayStr, customerId: custId, refs: data.paymentsToUpdate },
+      expiresAt: endOfWaDay(todayStr), waitMs: 0,
+    });
+    if (result.duplicate) continue;
+    if (result.queued) { queuedCount++; continue; }
+    if (result.unknown) { uncertainCount++; continue; }
 
     if (!result.ok) {
       if (result.skipped) badPhoneCount++;
@@ -320,44 +229,27 @@ async function processRemindersForUser(user) {
       continue;
     }
 
-    // Сообщение уже ушло. Сбой записи отметки не должен обрывать очередь —
-    // остальные клиенты этого менеджера иначе остались бы без напоминания.
-    for (const ref of data.paymentsToUpdate) {
-      const saleInDb = ref.saleRef;
-      const payment = saleInDb.paymentPlan.find(p => p.id === ref.paymentId);
-      if (!payment) continue;
-
-      payment.lastNotificationDate = todayStr;
-      try {
-        await pool.query(
-          `UPDATE data_items SET data = $1 WHERE id = $2 AND user_id = $3`,
-          [JSON.stringify(saleInDb), ref.saleId, id]
-        );
-      } catch (e) {
-        console.error(`${LOG_PREFIX} [${id}] ❌ Не удалось отметить платёж ${ref.paymentId}:`, e.message);
-      }
-    }
     sentCount++;
   }
 
-  if (sentCount > 0 || badPhoneCount > 0 || failedCount > 0) {
+  if (sentCount > 0 || queuedCount > 0 || uncertainCount > 0 || badPhoneCount > 0 || failedCount > 0) {
     console.log(
-      `${LOG_PREFIX} [${id}] 📊 Отправлено: ${sentCount}` +
+      `${LOG_PREFIX} [${id}] Отправлено: ${sentCount}, в очереди: ${queuedCount}, не подтверждено: ${uncertainCount}` +
       `${badPhoneCount ? `, пропущено по номеру: ${badPhoneCount}` : ''}` +
       `${failedCount ? `, ошибок отправки: ${failedCount}` : ''}`
     );
   }
 
-  if (sentCount > 0 || badPhoneCount > 0) {
-    const parts = [`Автоматически отправлено WhatsApp-напоминаний: ${sentCount}`];
+  if (sentCount > 0 || queuedCount > 0 || badPhoneCount > 0) {
+    const parts = [queuedCount > 0 ? `Подготовлено WhatsApp-напоминаний: ${queuedCount}. Они отправятся по очереди с вашего номера.` : `Автоматически отправлено WhatsApp-напоминаний: ${sentCount}`];
     if (badPhoneCount > 0) {
       parts.push(`Не отправлено из-за некорректного номера: ${badPhoneCount} — проверьте карточки клиентов.`);
     }
     await createWhatsAppSentNotification(
       id,
-      'Напоминания отправлены',
+      queuedCount > 0 ? 'Напоминания в очереди' : 'Напоминания отправлены',
       parts.join('\n'),
-      { sent: sentCount, badPhone: badPhoneCount, failed: failedCount }
+      { sent: sentCount, queued: queuedCount, uncertain: uncertainCount, badPhone: badPhoneCount, failed: failedCount }
     );
   }
 }
@@ -442,9 +334,10 @@ async function runReminders() {
           AND whatsapp_settings->>'enabled' = 'true'
       `);
 
+      const at = Date.now();
       for (const user of result.rows) {
         try {
-          await processRemindersForUser(user);
+          await processRemindersForUser(user, at);
         } catch (e) {
           console.error(`${LOG_PREFIX} ❌ Ошибка обработки пользователя ${user.id}:`, e.message);
         }
@@ -462,6 +355,7 @@ async function runReminders() {
   } catch (err) {
     console.error(`${LOG_PREFIX} 💥 Критическая ошибка:`, err);
   } finally {
+    await waTransport.stopQueue();
     await pool.end();
     process.exit(0);
   }

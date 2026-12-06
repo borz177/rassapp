@@ -1,0 +1,310 @@
+diff --git a/Dockerfile b/Dockerfile
+index ea0672c..2259cee 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -50,4 +50,14 @@ RUN chmod +x /app/wuzapi && \
+     chmod -R 755 /app && \
+     chown -R root:root /app
+ 
++# Правка FinUchet: сервис работает не от root. Код принадлежит root и не
++# изменяем, писать можно только в files/ и dbdata/.
++RUN groupadd --system --gid 10001 wuzapi && \
++    useradd --system --uid 10001 --gid wuzapi --home-dir /app --shell /usr/sbin/nologin wuzapi && \
++    mkdir -p /app/files /app/dbdata && \
++    chown wuzapi:wuzapi /app/files /app/dbdata && \
++    chmod 750 /app/files /app/dbdata
++
++USER wuzapi
++
+ ENTRYPOINT ["/app/wuzapi", "--logtype=console", "--color=true"]
+diff --git a/finuchet_devices.go b/finuchet_devices.go
+new file mode 100644
+index 0000000..8580092
+--- /dev/null
++++ b/finuchet_devices.go
+@@ -0,0 +1,51 @@
++package main
++
++import (
++	"context"
++	"database/sql"
++	"errors"
++	"fmt"
++
++	"go.mau.fi/whatsmeow/types"
++)
++
++// Read the exact ownership recorded by previous FinUchet builds. Never select
++// the newest device of a shared phone number: it can belong to another session.
++// Modern users.device_jid takes precedence. The legacy table stays unchanged.
++func (s *server) finuchetDeviceIdentity(ctx context.Context, userID, exact, account string, err error) (string, string, error) {
++	if err != nil || exact != "" {
++		return exact, account, err
++	}
++	var exists bool
++	var query string
++	switch s.db.DriverName() {
++	case "postgres":
++		query = `SELECT to_regclass('finuchet_device_pin') IS NOT NULL`
++	case "sqlite":
++		query = `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='finuchet_device_pin')`
++	default:
++		return exact, account, fmt.Errorf("unsupported device store driver %q", s.db.DriverName())
++	}
++	if err := s.db.QueryRowContext(ctx, query).Scan(&exists); err != nil {
++		return "", account, err
++	}
++	if !exists {
++		return exact, account, nil
++	}
++	var legacy string
++	err = s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT device_jid FROM finuchet_device_pin WHERE user_id=?`), userID).Scan(&legacy)
++	if errors.Is(err, sql.ErrNoRows) {
++		return exact, account, nil
++	}
++	if err != nil {
++		return "", account, err
++	}
++	jid, err := types.ParseJID(legacy)
++	if err != nil || jid.IsEmpty() || jid.Device == 0 {
++		return "", account, errors.New("invalid legacy device identity; refusing to choose another device")
++	}
++	if account != "" && jidUserKey(jid.String()) != jidUserKey(account) {
++		return "", account, errors.New("legacy device identity does not match the session account")
++	}
++	return jid.String(), account, nil
++}
+diff --git a/finuchet_devices_test.go b/finuchet_devices_test.go
+new file mode 100644
+index 0000000..b1836ab
+--- /dev/null
++++ b/finuchet_devices_test.go
+@@ -0,0 +1,96 @@
++package main
++
++import (
++	"context"
++	"testing"
++
++	"github.com/jmoiron/sqlx"
++)
++
++func TestFinuchetLegacyDeviceOwnership(t *testing.T) {
++	historyDrivers(t, func(t *testing.T, db *sqlx.DB) {
++		s := deviceTestServer(t, db)
++		ctx := context.Background()
++		if _, err := db.Exec(`CREATE TABLE finuchet_device_pin(user_id TEXT PRIMARY KEY,device_jid TEXT NOT NULL)`); err != nil {
++			t.Fatal(err)
++		}
++		savedTestDevice(t, "15551234567:92@s.whatsapp.net")
++		savedTestDevice(t, "15551234567:95@s.whatsapp.net")
++		insertDeviceTestUser(t, s, "first", "15551234567@s.whatsapp.net", "")
++		insertDeviceTestUser(t, s, "second", "15551234567@s.whatsapp.net", "")
++		for _, row := range [][2]string{{"first", "15551234567:92@s.whatsapp.net"}, {"second", "15551234567:95@s.whatsapp.net"}} {
++			if _, err := db.Exec(db.Rebind(`INSERT INTO finuchet_device_pin VALUES(?,?)`), row[0], row[1]); err != nil {
++				t.Fatal(err)
++			}
++			device, err := s.resolveDeviceStore(ctx, row[0])
++			if err != nil {
++				t.Fatal(err)
++			}
++			if device.ID == nil || device.ID.String() != row[1] {
++				t.Fatalf("selected another session device for %s", row[0])
++			}
++			exact, _, err := s.sessionDeviceIdentity(ctx, row[0])
++			if err != nil || exact != row[1] {
++				t.Fatalf("ownership not persisted: %q %v", exact, err)
++			}
++		}
++		var n int
++		if err := db.Get(&n, `SELECT COUNT(*) FROM finuchet_device_pin`); err != nil || n != 2 {
++			t.Fatalf("legacy ownership was changed: %d %v", n, err)
++		}
++	})
++}
++func TestFinuchetMissingLegacyDeviceDoesNotUseAnother(t *testing.T) {
++	historyDrivers(t, func(t *testing.T, db *sqlx.DB) {
++		s := deviceTestServer(t, db)
++		if _, err := db.Exec(`CREATE TABLE finuchet_device_pin(user_id TEXT PRIMARY KEY,device_jid TEXT NOT NULL)`); err != nil {
++			t.Fatal(err)
++		}
++		savedTestDevice(t, "15551234567:92@s.whatsapp.net")
++		insertDeviceTestUser(t, s, "current", "15551234567@s.whatsapp.net", "")
++		if _, err := db.Exec(`INSERT INTO finuchet_device_pin VALUES('current','15551234567:95@s.whatsapp.net')`); err != nil {
++			t.Fatal(err)
++		}
++		device, err := s.resolveDeviceStore(context.Background(), "current")
++		if err != nil || device.ID != nil {
++			t.Fatalf("reused a different device: %v %v", device, err)
++		}
++		devices, err := container.GetAllDevices(context.Background())
++		if err != nil || len(devices) != 1 || devices[0].ID.Device != 92 {
++			t.Fatal("unrelated credentials changed")
++		}
++	})
++}
++func TestFinuchetModernOwnershipOverridesLegacy(t *testing.T) {
++	historyDrivers(t, func(t *testing.T, db *sqlx.DB) {
++		s := deviceTestServer(t, db)
++		if _, err := db.Exec(`CREATE TABLE finuchet_device_pin(user_id TEXT PRIMARY KEY,device_jid TEXT NOT NULL)`); err != nil {
++			t.Fatal(err)
++		}
++		savedTestDevice(t, "15551234567:92@s.whatsapp.net")
++		savedTestDevice(t, "15551234567:95@s.whatsapp.net")
++		insertDeviceTestUser(t, s, "current", "15551234567@s.whatsapp.net", "15551234567:92@s.whatsapp.net")
++		if _, err := db.Exec(`INSERT INTO finuchet_device_pin VALUES('current','15551234567:95@s.whatsapp.net')`); err != nil {
++			t.Fatal(err)
++		}
++		device, err := s.resolveDeviceStore(context.Background(), "current")
++		if err != nil || device.ID.Device != 92 {
++			t.Fatalf("modern ownership replaced: %v %v", device, err)
++		}
++	})
++}
++func TestFinuchetMismatchedLegacyPinIsRejected(t *testing.T) {
++	historyDrivers(t, func(t *testing.T, db *sqlx.DB) {
++		s := deviceTestServer(t, db)
++		if _, err := db.Exec(`CREATE TABLE finuchet_device_pin(user_id TEXT PRIMARY KEY,device_jid TEXT NOT NULL)`); err != nil {
++			t.Fatal(err)
++		}
++		insertDeviceTestUser(t, s, "current", "15551234567@s.whatsapp.net", "")
++		if _, err := db.Exec(`INSERT INTO finuchet_device_pin VALUES('current','15559999999:95@s.whatsapp.net')`); err != nil {
++			t.Fatal(err)
++		}
++		if _, err := s.resolveDeviceStore(context.Background(), "current"); err == nil {
++			t.Fatal("accepted foreign device")
++		}
++	})
++}
+diff --git a/logmask.go b/logmask.go
+new file mode 100644
+index 0000000..2d7aac5
+--- /dev/null
++++ b/logmask.go
+@@ -0,0 +1,23 @@
++package main
++
++// Правка FinUchet (пароли прокси скрывает maskProxyURL из proxy_pool.go): ключи сессий не попадают в журнал —
++// по ключу можно управлять номером, а журнал копируется и читается чаще базы.
++// Оставляем первые 4 символа, чтобы различать сессии при разборе.
++func maskSecret(s string) string {
++	if s == "" {
++		return ""
++	}
++	if len(s) <= 4 {
++		return "***"
++	}
++	return s[:4] + "***"
++}
++
++// Правка FinUchet: тип события синхронизации («favoriteSticker», «mute» и т. п.)
++// без остальных полей индекса — там идентификаторы чатов и медиа.
++func appStateKind(index []string) string {
++	if len(index) == 0 {
++		return ""
++	}
++	return index[0]
++}
+diff --git a/session_devices.go b/session_devices.go
+index d20c5ca..aa7457c 100644
+--- a/session_devices.go
++++ b/session_devices.go
+@@ -58,7 +58,7 @@ func findSessionDevice(ctx context.Context, stores sessionDeviceStore, exact, ac
+ func (s *server) sessionDeviceIdentity(ctx context.Context, userID string) (string, string, error) {
+ 	var exact, account string
+ 	err := s.db.QueryRowContext(ctx, s.db.Rebind(`SELECT COALESCE(device_jid,''), COALESCE(jid,'') FROM users WHERE id=?`), userID).Scan(&exact, &account)
+-	return exact, account, err
++	return s.finuchetDeviceIdentity(ctx, userID, exact, account, err)
+ }
+ 
+ func (s *server) checkDeviceOwner(ctx context.Context, userID, deviceJID string, legacy bool) error {
+diff --git a/wmiau.go b/wmiau.go
+index 4cfb5e2..8464e18 100644
+--- a/wmiau.go
++++ b/wmiau.go
+@@ -1308,21 +1308,22 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
+ 		if evt.Unavailable {
+ 			postmap["state"] = "offline"
+ 			if evt.LastSeen.IsZero() {
+-				log.Info().Str("from", evt.From.String()).Msg("User is now offline")
++				log.Debug().Msg("User is now offline") // Правка FinUchet: без номера клиента
+ 			} else {
+ 				postmap["last_seen"] = evt.LastSeen.Unix()
+-				log.Info().Str("from", evt.From.String()).Str("lastSeen", fmt.Sprintf("%v", evt.LastSeen)).Msg("User is now offline")
++				log.Debug().Msg("User is now offline")
+ 			}
+ 		} else {
+ 			postmap["state"] = "online"
+-			log.Info().Str("from", evt.From.String()).Msg("User is now online")
++			log.Debug().Msg("User is now online")
+ 		}
+ 	case *events.HistorySync:
+ 		postmap["type"] = "HistorySync"
+ 		dowebhook = 1
+ 
+ 		// Save HistorySync messages to message_history table
+-		if evt.Data != nil && evt.Data.Conversations != nil {
++		// FinUchet: историю переписки при привязке номера не храним (WUZAPI_SKIP_HISTORY_SYNC_SAVE=true)
++		if os.Getenv("WUZAPI_SKIP_HISTORY_SYNC_SAVE") != "true" && evt.Data != nil && evt.Data.Conversations != nil {
+ 			go func() {
+ 
+ 				// Local retention does not control HistorySync webhook delivery.
+@@ -1631,7 +1632,8 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
+ 		}
+ 
+ 	case *events.AppState:
+-		log.Info().Str("index", fmt.Sprintf("%+v", evt.Index)).Str("actionValue", fmt.Sprintf("%+v", evt.SyncActionValue)).Msg("App state event received")
++		// Правка FinUchet: в событии синхронизации — содержимое аккаунта (стикеры с ключами медиа, контакты, чаты); пишем только тип
++		log.Debug().Str("kind", appStateKind(evt.Index)).Msg("App state event received")
+ 	case *events.LoggedOut:
+ 		postmap["type"] = "LoggedOut"
+ 		dowebhook = 1
+@@ -1658,23 +1660,23 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
+ 	case *events.CallOffer:
+ 		postmap["type"] = "CallOffer"
+ 		dowebhook = 1
+-		log.Info().Str("event", fmt.Sprintf("%+v", evt)).Msg("Got call offer")
++		log.Info().Msg("Got call offer") // Правка FinUchet: без номера звонящего
+ 	case *events.CallAccept:
+ 		postmap["type"] = "CallAccept"
+ 		dowebhook = 1
+-		log.Info().Str("event", fmt.Sprintf("%+v", evt)).Msg("Got call accept")
++		log.Info().Msg("Got call accept") // Правка FinUchet: без номера звонящего
+ 	case *events.CallTerminate:
+ 		postmap["type"] = "CallTerminate"
+ 		dowebhook = 1
+-		log.Info().Str("event", fmt.Sprintf("%+v", evt)).Msg("Got call terminate")
++		log.Info().Msg("Got call terminate") // Правка FinUchet: без номера звонящего
+ 	case *events.CallOfferNotice:
+ 		postmap["type"] = "CallOfferNotice"
+ 		dowebhook = 1
+-		log.Info().Str("event", fmt.Sprintf("%+v", evt)).Msg("Got call offer notice")
++		log.Info().Msg("Got call offer notice") // Правка FinUchet: без номера звонящего
+ 	case *events.CallRelayLatency:
+ 		postmap["type"] = "CallRelayLatency"
+ 		dowebhook = 1
+-		log.Info().Str("event", fmt.Sprintf("%+v", evt)).Msg("Got call relay latency")
++		log.Debug().Msg("Got call relay latency")
+ 	case *events.Disconnected:
+ 		postmap["type"] = "Disconnected"
+ 		dowebhook = 1
+@@ -1686,7 +1688,7 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
+ 	case *events.UndecryptableMessage:
+ 		postmap["type"] = "UndecryptableMessage"
+ 		dowebhook = 1
+-		log.Warn().Str("info", evt.Info.SourceString()).Msg("Undecryptable message received")
++		log.Debug().Str("info", evt.Info.SourceString()).Msg("Undecryptable message received") // FinUchet: чужие идентификаторы — только в подробном журнале
+ 	case *events.MediaRetry:
+ 		postmap["type"] = "MediaRetry"
+ 		dowebhook = 1
+@@ -1797,7 +1799,9 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
+ 		dowebhook = 1
+ 		log.Warn().Err(evt.Error).Bool("continuation", evt.Continuation).Msg("Passkey pairing error")
+ 	default:
+-		log.Warn().Str("event", fmt.Sprintf("%+v", evt)).Msg("Unhandled event")
++		// FinUchet: только тип события и только в подробном журнале — содержимое
++		// (имена и номера контактов, коды QR для привязки) в журнал не пишем
++		log.Debug().Str("type", fmt.Sprintf("%T", evt)).Msg("Unhandled event")
+ 	}
+ 
+ 	if dowebhook == 1 {

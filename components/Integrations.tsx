@@ -120,7 +120,7 @@ const Integrations: React.FC<IntegrationsProps> = ({
   const [currentTemplates, setCurrentTemplates] = useState(DEFAULT_TEMPLATES);
 
   const [isTesting, setIsTesting] = useState(false);
-  const [connectionStatus, setConnectionStatus] = useState<'IDLE' | 'AUTHORIZED' | 'NOT_AUTHORIZED' | 'ERROR'>('IDLE');
+  const [connectionStatus, setConnectionStatus] = useState<'IDLE' | 'AUTHORIZED' | 'RECONNECTING' | 'NOT_AUTHORIZED' | 'ERROR'>('IDLE');
 
   const [botEnabled, setBotEnabled] = useState(false);
   const [historyEnabled, setHistoryEnabled] = useState(true);
@@ -156,7 +156,7 @@ const Integrations: React.FC<IntegrationsProps> = ({
         api.waBuiltin.status()
           .then(st => {
             setBuiltinPhone(st.phone || null);
-            setConnectionStatus(st.loggedIn ? 'AUTHORIZED' : 'NOT_AUTHORIZED');
+            setConnectionStatus(st.loggedIn ? st.connected === false ? 'RECONNECTING' : 'AUTHORIZED' : 'NOT_AUTHORIZED');
           })
           .catch(() => setConnectionStatus('ERROR'));
       } else if (appSettings.whatsapp.enabled && appSettings.whatsapp.idInstance && appSettings.whatsapp.apiTokenInstance) {
@@ -168,6 +168,23 @@ const Integrations: React.FC<IntegrationsProps> = ({
       }
     }
   }, [appSettings]);
+
+  useEffect(() => {
+    if (!isBuiltin || !isConnected || !['RECONNECTING','ERROR'].includes(connectionStatus)) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = async () => {
+      try {
+        const st = await api.waBuiltin.status();
+        if (cancelled) return;
+        setBuiltinPhone(st.phone || null);
+        setConnectionStatus(st.loggedIn ? st.connected === false ? 'RECONNECTING' : 'AUTHORIZED' : 'NOT_AUTHORIZED');
+      } catch { /* привязка сохраняется, проверяем позже */ }
+      if (!cancelled) timer = setTimeout(check, 10000);
+    };
+    timer = setTimeout(check, 10000);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [isBuiltin, isConnected, connectionStatus]);
 
   useEffect(() => {
     if (appSettings.whatsapp?.templates) {
@@ -450,6 +467,8 @@ const Integrations: React.FC<IntegrationsProps> = ({
   // Статус подключения одной строкой — под названием в карточке WhatsApp
   const waStatus = !isConnected
     ? { dot: 'bg-slate-300 dark:bg-slate-600', text: 'Не подключён' }
+    : isBuiltin && ['RECONNECTING','ERROR'].includes(connectionStatus)
+      ? { dot: 'bg-amber-500', text: connectionStatus === 'RECONNECTING' ? 'Восстанавливаем связь · номер привязан' : 'Не удалось проверить связь' }
     : isBuiltin && connectionStatus === 'NOT_AUTHORIZED'
       ? { dot: 'bg-rose-500', text: 'Отключился — напоминания не уходят' }
       : isBuiltin
@@ -729,7 +748,7 @@ const Integrations: React.FC<IntegrationsProps> = ({
         <WhatsAppConnectSheet
           onClose={() => setConnectOpen(false)}
           onConnected={phone => {
-            // Сервер уже включил этот способ у себя; приводим к тому же и настройки приложения
+            // Пользователь подтвердил подключение: только теперь включаем этот способ.
             setBuiltinPhone(phone);
             setIsConnected(true);
             setShowCredentials(false);

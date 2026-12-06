@@ -4,8 +4,8 @@ const vm=require('node:vm'),fs=require('node:fs');
 const content=require('./whatsappReminderContent');
 
 const fixedDate = iso => class extends Date {
-  constructor(...args){super(...(args.length?args:[iso]));}
-  static now(){return new Date(iso).getTime();}
+  constructor(...args){super(...(args.length?args:[/[Zz]|[+-]\d{2}:\d{2}$/.test(iso)?iso:iso+'+03:00']));}
+  static now(){return new Date(/[Zz]|[+-]\d{2}:\d{2}$/.test(iso)?iso:iso+'+03:00').getTime();}
 };
 
 function scheduler({now='2026-11-13T10:00:00',days=[-3],payments=[{id:'plan',date:'2026-11-16',amount:12000,isRealPayment:false}],allowed=true,provider='builtin',sendOk=true,templates}={}){
@@ -18,8 +18,9 @@ function scheduler({now='2026-11-13T10:00:00',days=[-3],payments=[{id:'plan',dat
     if(sql.includes('UPDATE data_items SET data')){assert.equal(args[2],'owner');writes.push(args[1]);const i=sales.findIndex(s=>s.id===args[1]);assert(i>=0);sales[i]=JSON.parse(args[0]);return {rowCount:1,rows:[]};}
     throw Error('Unexpected database operation: '+sql);
   }};
-  const transport={isConfigured:async()=>true,getState:async()=> 'authorized',sendText:async(id,settings,phone,text)=>{
-    assert.equal(id,'owner');assert.equal(settings.provider,provider);calls.push({text,phone});return {ok:sendOk};
+  const seen=new Set();
+  const transport={enqueueOnly:true,isConfigured:async()=>true,getState:async()=> 'authorized',sendText:async(id,settings,phone,text,tag,options)=>{
+    assert.equal(id,'owner');assert.equal(settings.provider,provider);if(seen.has(options.operationKey))return {queued:true,duplicate:true};seen.add(options.operationKey);calls.push({text,phone,options});return sendOk?{queued:true}:{ok:false};
   }};
   const mod={exports:{}};
   const sandbox={module:mod,exports:mod.exports,Date:fixedDate(now),console:{log(){},warn(){},error(){}},process:{env:{},argv:[]},setTimeout:fn=>{fn();return {unref(){}}},
@@ -30,6 +31,8 @@ function scheduler({now='2026-11-13T10:00:00',days=[-3],payments=[{id:'plan',dat
       if(name==='web-push')throw Error('Push disabled in test');
       if(name==='./waTransport')return {createWaTransport:()=>transport};
       if(name==='./whatsappReminderContent')return content;
+      if(name==='./waReminderPlan')return require('./waReminderPlan');
+      if(name==='./waDates')return require('./waDates');
       throw Error('External dependency blocked: '+name);
     },
   };
@@ -47,13 +50,14 @@ test('за 3 дня — самостоятельный выключенный п
 test('cron: встроенный и Green API, правильная дата и сумма, повтор в тот же день пропускается',async()=>{
   for(const provider of ['builtin','greenapi']){
     const s=scheduler({provider});await s.run();assert.equal(s.calls.length,1);assert.match(s.calls[0].text,/Через \*3 дня\*/);assert.match(s.calls[0].text,/16 ноября 2026/);assert.match(s.calls[0].text,/12\s000 ₽/);assert(!s.calls[0].text.includes('Завтра'));
-    await s.run();assert.equal(s.calls.length,1);assert.deepEqual(s.writes,['sale']);
-    const payment=s.sales[0].paymentPlan[0];assert(payment.lastNotificationDate);delete payment.lastNotificationDate;assert.deepEqual(s.sales,s.original,'Отправка меняет только отметку уведомления');
+    await s.run();assert.equal(s.calls.length,1);assert.deepEqual(s.writes,[]);
+    assert.equal(s.calls[0].options.reminder.refs[0].paymentId,'plan');
+    assert.deepEqual(s.sales,s.original,'Постановка в очередь не переписывает договор');
   }
 });
 
 test('cron: оплата и частичная оплата, выключенные уведомления, время и ошибка транспорта',async()=>{
-  for(const opts of [{days:[0]},{allowed:false},{now:'2026-11-13T12:00:00'},{payments:[{id:'p',date:'2026-11-15',amount:12000}]}]){
+  for(const opts of [{days:[0]},{allowed:false},{now:'2026-11-13T09:59:00'},{payments:[{id:'p',date:'2026-11-15',amount:12000}]}]){
     const s=scheduler(opts);await s.run();assert.equal(s.calls.length,0);assert.deepEqual(s.sales,s.original);
   }
   const plan={id:'plan',date:'2026-11-16',amount:12000,isRealPayment:false};
@@ -74,7 +78,7 @@ test('разные сроки одного клиента — одно сооб�
   assert.match(text,/СЕГОДНЯ 13 ноября 2026 г\.: 3\s000\. Долг 1\s000/);
   assert.match(text,/ЗАВТРА 14 ноября 2026 г\.: 3\s000\. Долг 0/);
   assert.match(text,/ЧЕРЕЗ ТРИ 16 ноября 2026 г\.: 4\s000\. Долг 0/);
-  assert(s.sales[0].paymentPlan.every(p=>p.lastNotificationDate));await s.run();assert.equal(s.calls.length,1);
+  assert.equal(s.calls[0].options.reminder.refs.length,4);assert.deepEqual(s.sales,s.original);await s.run();assert.equal(s.calls.length,1);
 });
 
 test('старые пользовательские шаблоны не подставляются вместо нового с фразой «Завтра»',()=>{
@@ -83,3 +87,5 @@ test('старые пользовательские шаблоны не подс
   const message=content.buildCustomerReminderMessage(data,{upcoming:'Завтра {сумма}',today:'Сегодня {сумма}'});
   assert.match(message,/Через \*3 дня\*/);assert(!message.includes('Завтра'));assert.match(message,/16 ноября/);
 });
+
+test('cron: задержка обработки после назначенного часа не теряет рассылку',async()=>{const s=scheduler({now:'2026-11-13T12:00:00'});await s.run();assert.equal(s.calls.length,1);assert.equal(s.calls[0].options.reminder.day,'2026-11-13');});

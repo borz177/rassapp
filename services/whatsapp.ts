@@ -89,14 +89,14 @@ export const sendWhatsAppDocument = async (
     phone: string,
     fileBlob: Blob,
     fileName: string
-): Promise<boolean> => {
+): Promise<boolean | 'queued'> => {
     if (!settings?.enabled) return false;
     if (settings.provider === 'builtin') {
         try {
             return await api.waBuiltin.sendDocument(phone, fileName, fileBlob);
         } catch (error) {
             console.error("WhatsApp builtin document error:", error);
-            return false;
+            throw error;
         }
     }
     return sendWhatsAppFile(settings.idInstance, settings.apiTokenInstance, phone, fileBlob, fileName);

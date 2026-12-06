@@ -391,8 +391,9 @@ export interface AdminWhatsAppRow {
     reminderDays: number[] | null;
     live: { loggedIn: boolean; connected: boolean } | null;
     quota: { limit: number; sent: number; left: number } | null;
-    today: { sent: number; failed: number; skipped: number };
-    week: { sent: number; failed: number; skipped: number };
+    today: { sent: number; failed: number; skipped: number; uncertain?: number };
+    week: { sent: number; failed: number; skipped: number; uncertain?: number };
+    queue?: { pending: number };
     lastAt: string | null;
     lastError: string | null;
 }
@@ -1506,12 +1507,13 @@ export const api = {
             waJson(await fetchWithAuth(`${API_URL}/integrations/whatsapp/builtin/status`, { timeout: 15000 })),
         disconnect: async (): Promise<void> => { await waJson(await fetchWithAuth(`${API_URL}/integrations/whatsapp/builtin/disconnect`, { method: 'POST', timeout: 20000 })); },
         /** PDF клиенту через встроенный WhatsApp — файл уходит через наш сервер */
-        sendDocument: async (phone: string, fileName: string, blob: Blob): Promise<boolean> => {
+        sendDocument: async (phone: string, fileName: string, blob: Blob): Promise<boolean | 'queued'> => {
             const base64 = await blobToBase64(blob);
             const res = await fetchWithAuth(`${API_URL}/integrations/whatsapp/send-document`, {
                 method: 'POST', body: JSON.stringify({ phone, fileName, base64 }), timeout: 90000,
             });
-            return res.ok;
+            const outcome = await waJson(res);
+            return outcome.queued ? 'queued' : outcome.success === true;
         },
     },
 

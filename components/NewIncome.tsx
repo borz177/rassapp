@@ -462,7 +462,7 @@ const commonData = {
             const success = await sendWhatsAppDocument(appSettings.whatsapp, selectedCustomer.phone, pdfBlob, fileName);
             if (success) {
               // Галочка отправки должна быть увидена, а не мелькнуть
-              setSendStage('done');
+              setSendStage(success === 'queued' ? 'queued' : 'done');
               await new Promise(r => setTimeout(r, 900));
             } else {
               setSendStage('idle');

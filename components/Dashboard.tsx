@@ -22,7 +22,7 @@ import Sheet from './Sheet';
 import ZakatSheet from './ZakatSheet';
 import { moneyInProfit, saleProfitMargin, expectedPaymentsInPeriod, formatCurrency, formatDate, getManagerSharePercent, calculateSaleOverdue, normalizePhoneForWhatsApp, getInvestorAccount } from '../src/utils';
 import { expandFundedSales, saleTouchesAccount } from '../src/funding';
-import { Calendar as CalendarIcon, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, X } from 'lucide-react';
 
 // Календарный день платежа в виде «YYYY-MM-DD» по московскому времени.
 //
@@ -132,7 +132,7 @@ interface DashboardProps {
   onRecordZakat?: (draft: { accountId: string | null; amount: number; investorId?: string }) => void;
 }
 
-const SaleDetailsModal = ({ sale, customerName, onClose, appSettings }: { sale: Sale, customerName: string, onClose: () => void, appSettings: AppSettings }) => {
+const SaleDetailsModal = ({ sale, customerName, onClose, onSelectCustomer, appSettings }: { sale: Sale, customerName: string, onClose: () => void, onSelectCustomer?: () => void, appSettings: AppSettings }) => {
     const statusMap: Record<string, { label: string, color: string }> = {
         'ACTIVE': { label: 'Активен', color: 'bg-blue-100 text-blue-700 border-blue-200' },
         'COMPLETED': { label: 'Завершен', color: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
@@ -148,13 +148,15 @@ const SaleDetailsModal = ({ sale, customerName, onClose, appSettings }: { sale: 
 
    return (
         <Sheet onClose={onClose} closeRef={closeRef} className="sm:max-w-md overflow-y-auto overscroll-contain">
+            <section role="dialog" aria-label={`Детали договора: ${sale.productName}`}>
                 <div className="relative px-6 pt-7 pb-5 border-b border-slate-100 dark:border-slate-700">
-                    <h3 className="text-xl font-bold mb-1 pr-10 text-slate-900 dark:text-white">{sale.productName}</h3>
-                    <p className="text-slate-500 dark:text-slate-400 text-sm flex items-center gap-1">
-                        <span className="opacity-70">👤</span> {customerName}
-                    </p>
-                    <button onClick={handleClose} className="absolute top-6 right-5 w-8 h-8 bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-full flex items-center justify-center transition-colors">
-                        <span className="text-lg">✕</span>
+                    <h3 className="text-xl font-bold mb-1 pr-10 break-words text-slate-900 dark:text-white">{sale.productName}</h3>
+                    <button type="button" disabled={!onSelectCustomer} onClick={onSelectCustomer} aria-label={`Открыть информацию о клиенте: ${customerName}`}
+                        className="group flex max-w-full min-h-9 items-center gap-1.5 rounded-lg pr-1 text-left text-sm font-medium text-indigo-600 underline-offset-4 transition-colors hover:text-indigo-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:cursor-default disabled:text-slate-400 disabled:no-underline dark:text-indigo-400 dark:hover:text-indigo-300">
+                        <span className="min-w-0 break-words">{customerName}</span>{onSelectCustomer && <ChevronRight size={15} className="shrink-0" aria-hidden="true" />}
+                    </button>
+                    <button type="button" aria-label="Закрыть детали договора" onClick={handleClose} className="absolute top-6 right-5 w-8 h-8 bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-full flex items-center justify-center transition-colors">
+                        <X size={17} aria-hidden="true" />
                     </button>
                 </div>
 
@@ -180,7 +182,7 @@ const SaleDetailsModal = ({ sale, customerName, onClose, appSettings }: { sale: 
                     <div className="bg-white dark:bg-slate-800 rounded-xl p-4 border border-slate-100 dark:border-slate-700 shadow-sm space-y-3">
                         <div className="flex justify-between items-center">
                             <span className="text-sm text-slate-500 dark:text-slate-400">Общая сумма</span>
-                            <span className="text-lg font-bold text-indigo-600 whitespace-nowrap">{formatCurrency(sale.totalAmount, appSettings.showCents)} ₽</span>
+                            <span className="text-lg font-bold text-slate-800 dark:text-white whitespace-nowrap">{formatCurrency(sale.totalAmount, appSettings.showCents)} ₽</span>
                         </div>
                         <div className="flex justify-between items-center">
                             <span className="text-sm text-slate-500 dark:text-slate-400">Первый взнос</span>
@@ -188,7 +190,7 @@ const SaleDetailsModal = ({ sale, customerName, onClose, appSettings }: { sale: 
                         </div>
                         <div className="flex justify-between items-center pt-2 border-t border-dashed border-slate-200 dark:border-slate-700">
                             <span className="text-sm font-medium text-slate-600 dark:text-slate-300">Остаток долга</span>
-                            <span className="text-lg font-bold text-amber-600 whitespace-nowrap">{formatCurrency(sale.remainingAmount, appSettings.showCents)} ₽</span>
+                            <span className="text-lg font-bold text-slate-800 dark:text-white whitespace-nowrap">{formatCurrency(sale.remainingAmount, appSettings.showCents)} ₽</span>
                         </div>
                     </div>
 
@@ -212,7 +214,7 @@ const SaleDetailsModal = ({ sale, customerName, onClose, appSettings }: { sale: 
                         </div>
                     )}
                 </div>
-
+            </section>
             </Sheet>
     );
 };
@@ -2045,7 +2047,7 @@ useEffect(() => {
                 )}
 
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    <div
+                    <div aria-label="Последние договоры"
                         className="bg-white/80 dark:bg-slate-800/80 backdrop-blur-sm p-6 rounded-3xl shadow-sm border border-slate-100 dark:border-slate-700 hover:shadow-md transition-all">
                         <h3 className="text-lg font-semibold text-slate-700 dark:text-slate-300 mb-4 flex items-center gap-2">
                             <span className="w-1 h-5 bg-indigo-500 rounded-full"></span>
@@ -2058,21 +2060,23 @@ useEffect(() => {
                                     Нет договоров
                                 </div>
                             ) : lastFiveSales.map((sale, idx) => (
-                                <div key={sale.id}
-                                     className="group flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-900 hover:bg-white dark:hover:bg-slate-700 rounded-xl transition-all hover:shadow-md border border-transparent hover:border-indigo-100 dark:hover:border-indigo-900 animate-in fade-in slide-in-from-bottom-2"
+                                <button key={sale.id} type="button" onClick={() => setSelectedSaleForModal(sale)}
+                                     aria-label={`Открыть детали договора: ${customers.find(c => c.id === sale.customerId)?.name || 'Клиент не найден'}, ${sale.productName}`}
+                                     className="group flex w-full items-center justify-between gap-3 p-3 text-left bg-slate-50 dark:bg-slate-900 hover:bg-white dark:hover:bg-slate-700 rounded-xl transition-all hover:shadow-md border border-transparent hover:border-indigo-100 dark:hover:border-indigo-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 animate-in fade-in slide-in-from-bottom-2"
                                      style={{animationDelay: `${idx * 50}ms`}}>
                                     <div className="min-w-0">
-                                        <p className="font-bold text-sm text-slate-800 dark:text-white truncate">{customers.find(c => c.id === sale.customerId)?.name}</p>
-                                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{sale.productName} • {formatDate(sale.startDate)}</p>
+                                        <p className="font-bold text-sm text-slate-800 dark:text-white truncate">{customers.find(c => c.id === sale.customerId)?.name || 'Клиент не найден'}</p>
+                                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words">{sale.productName} • {formatDate(sale.startDate)}</p>
                                   </div>
-                                  <button
-                                    onClick={() => setSelectedSaleForModal(sale)}
-                                    className="text-xs bg-gradient-to-r from-indigo-50 to-indigo-100 text-indigo-700 px-4 py-2 rounded-lg font-semibold hover:from-indigo-100 hover:to-indigo-200 transition-all group-hover:scale-105 whitespace-nowrap"
-                                  >
-                                    Детали
-                                  </button>
-                              </div>
+                                  <ChevronRight size={18} className="shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5 dark:text-slate-500" aria-hidden="true" />
+                              </button>
                           ))}
+                      </div>
+                      <div className="mt-4 border-t border-slate-100 pt-4 dark:border-slate-700">
+                        <button type="button" onClick={() => onAction('VIEW_CONTRACTS')}
+                          className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-slate-500 dark:hover:bg-slate-700">
+                          Все договоры<ChevronRight size={16} aria-hidden="true" />
+                        </button>
                       </div>
                   </div>
 
@@ -2421,7 +2425,11 @@ useEffect(() => {
           {selectedSaleForModal && (
               <SaleDetailsModal
                   sale={selectedSaleForModal}
-                  customerName={customers.find(c => c.id === selectedSaleForModal.customerId)?.name || ''}
+                  customerName={customers.find(c => c.id === selectedSaleForModal.customerId)?.name || 'Клиент не найден'}
+                  // Не закрываем Sheet: Главная сохраняется под карточкой клиента,
+                  // и возврат назад снова показывает это же окно с его прокруткой.
+                  onSelectCustomer={customers.some(c => c.id === selectedSaleForModal.customerId)
+                    ? () => onSelectCustomer(selectedSaleForModal.customerId) : undefined}
                   onClose={() => setSelectedSaleForModal(null)}
                   appSettings={appSettings}
               />

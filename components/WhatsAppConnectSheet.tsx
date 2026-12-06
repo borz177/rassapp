@@ -79,7 +79,7 @@ const WhatsAppConnectSheet: React.FC<Props> = ({ onClose, onConnected }) => {
     try {
       const st = await api.waBuiltin.status();
       if (!alive.current) return;
-      if (st.loggedIn) {
+      if (st.loggedIn && st.connected !== false) {
         setLinkedPhone(st.phone || null);
         setStage('done');
       }
@@ -97,13 +97,17 @@ const WhatsAppConnectSheet: React.FC<Props> = ({ onClose, onConnected }) => {
   useEffect(() => {
     if (stage !== 'linking' || method !== 'qr') return;
     let cancelled = false;
+    let loading = false;
     const load = async () => {
+      if (loading) return;
+      loading = true;
       try {
         const r = await api.waBuiltin.qr();
         if (cancelled || !alive.current) return;
         if (r.loggedIn) { checkStatus(); return; }
         setQr(r.qr || null);
       } catch { /* покажем прежний, обновим в следующий раз */ }
+      finally { loading = false; }
     };
     load();
     const timer = window.setInterval(load, QR_REFRESH_MS);

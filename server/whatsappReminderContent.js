@@ -126,7 +126,7 @@ function buildConsolidatedMessage(customerData, totalToPay, templates, templateT
     const targetItem = items.find(i => [0, 1, 3].includes(i.diffDays));
     if (targetItem) {
       const targetDate = new Date(targetItem.dateObj);
-      targetDateStr = targetDate.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+      targetDateStr = targetDate.toLocaleDateString('ru-RU', { timeZone: 'Europe/Moscow', day: 'numeric', month: 'long', year: 'numeric' });
     }
   }
 

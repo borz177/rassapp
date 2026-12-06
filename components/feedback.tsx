@@ -52,7 +52,7 @@ export const SuccessCheck: React.FC<{ size?: number; tone?: FeedbackTone }> = ({
 
 // Стадии отправки документа: пока идёт генерация PDF и заливка в WhatsApp,
 // пользователь видит, на каком шаге процесс, а не пустое окно.
-export type SendStage = 'idle' | 'pdf' | 'upload' | 'done';
+export type SendStage = 'idle' | 'pdf' | 'upload' | 'queued' | 'done';
 
 export const SendStageView: React.FC<{
   stage: Exclude<SendStage, 'idle'>;
@@ -60,7 +60,7 @@ export const SendStageView: React.FC<{
   icons: { file: React.ReactNode; send: React.ReactNode };
 }> = ({ stage, target, icons }) => (
   <div className="py-4 text-center space-y-5">
-    {stage === 'done' ? (
+    {stage === 'done' || stage === 'queued' ? (
       <SuccessCheck />
     ) : (
       <div className="relative w-[72px] h-[72px] mx-auto flex items-center justify-center">
@@ -82,16 +82,16 @@ export const SendStageView: React.FC<{
       <h3 className="text-lg font-bold text-slate-800 dark:text-white">
         {stage === 'pdf' ? 'Готовим документ'
           : stage === 'upload' ? 'Отправляем клиенту'
-          : 'Договор отправлен'}
+          : stage === 'queued' ? 'Документ в очереди WhatsApp' : 'Документ отправлен'}
       </h3>
       <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
         {stage === 'pdf' ? 'Формируем PDF договора'
           : stage === 'upload' ? (target || 'Загружаем файл в WhatsApp')
-          : 'Клиент получит его в WhatsApp'}
+          : stage === 'queued' ? 'Документ сохранён и отправится по очереди с вашего номера' : 'Сервис WhatsApp подтвердил отправку'}
       </p>
     </div>
 
-    {stage !== 'done' && (
+    {stage !== 'done' && stage !== 'queued' && (
       <div className="flex items-center justify-center gap-2">
         {(['pdf', 'upload'] as const).map(step => (
           <span
