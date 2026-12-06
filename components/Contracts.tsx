@@ -257,7 +257,7 @@ const handleSendReminder = async () => {
         </div>
 
         <div className="p-4 space-y-3 overflow-y-auto flex-1">
-          {signingContext?.user && signingContext.user.role !== 'investor' && <Suspense fallback={null}>
+          {appSettings?.contractSigning?.autoSendWhatsApp === true && signingContext?.user && signingContext.user.role !== 'investor' && <Suspense fallback={null}>
             <ContractSigningPanel context={{ ...signingContext, sale }} readOnly={readOnly}/>
           </Suspense>}
           <div className="bg-slate-50 dark:bg-slate-700/50 p-3 rounded-xl">
@@ -1265,8 +1265,8 @@ useEffect(() => {
               className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm p-3.5 border border-slate-100 dark:border-slate-700 hover:border-blue-200 dark:hover:border-blue-800 hover:shadow transition-all cursor-pointer"
               onClick={() => setSelectedSaleForInfo(sale)}
             >
-              <div className="flex items-start justify-between mb-2.5">
-                <div className="flex items-center gap-2">
+              <div className="flex items-start justify-between gap-2 mb-2.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span className="min-w-[34px] h-5.5 px-1 bg-gradient-to-br from-blue-500 to-indigo-500 rounded-lg flex items-center justify-center text-white font-bold text-[10px] shadow-sm shrink-0">
                     {displayNumber}
                   </span>
@@ -1275,6 +1275,8 @@ useEffect(() => {
                   }`}>
                     {isOverdue ? 'Просрочено' : isCompleted ? 'Закрыто' : 'Активно'}
                   </span>
+                  {signingStatuses[sale.id]?.status === 'signed' && signingStatuses[sale.id]?.current &&
+                    <span className="px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" title="Клиент подписал текущую версию договора">Подписано</span>}
                 </div>
                 {!readOnly && (
                   <button
@@ -1293,8 +1295,6 @@ useEffect(() => {
                     <span className="truncate">{customer?.name || 'Неизвестно'}</span>
                     {/* Точка, если договор ещё только на этом устройстве. */}
                     <UnsyncedMark id={sale.id} />
-                    {signingStatuses[sale.id]?.status === 'signed' && signingStatuses[sale.id]?.current &&
-                      <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">Подписано</span>}
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5" title={sale.productName}>
                     {sale.productName}

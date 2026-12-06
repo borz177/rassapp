@@ -445,7 +445,7 @@ ${customer.name}!
                     </div>
                 </div>
 
-                {user && user.role !== 'investor' && <Suspense fallback={null}><ContractSigningPanel
+                {appSettings.contractSigning?.autoSendWhatsApp === true && user && user.role !== 'investor' && <Suspense fallback={null}><ContractSigningPanel
                     context={{ sale: selectedSale, sales, customers: [customer], appSettings, user, contractTemplatesAllowed }}
                 /></Suspense>}
 
