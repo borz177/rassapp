@@ -5306,7 +5306,7 @@ if (!user && !showSplash) {
               {currentView === 'CUSTOMER_DETAILS' && selectedCustomerId &&
                   <PagePush onClose={() => setCurrentView(previousView)} scrollKey={`CUSTOMER_DETAILS:${selectedCustomerId}`}>
                     {(requestClose: () => void) => (
-                      <CustomerDetails customer={customers.find((c: Customer) => c.id === selectedCustomerId)!} sales={sales}
+                      <CustomerDetails customer={customers.find((c: Customer) => c.id === selectedCustomerId)!} customers={customers} sales={sales}
                                        accounts={accounts} investors={investors} onBack={requestClose}
                                        onInitiatePayment={handleInitiateCustomerPayment} onUndoPayment={handleUndoPayment}
                                        onEditPayment={handleEditPayment} onUpdateCustomer={handleUpdateCustomer}

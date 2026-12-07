@@ -27,3 +27,19 @@ test('сохранённый личный снимок не заменяется
   const result=contractDocument({...ctx,sale,templateSource:'settings',contractTemplatesAllowed:false});
   assert.equal(result.template,`CUSTOM:${t.id}`);assert.deepEqual(result.data.customTemplate,t);
 });
+test('номер для подписи и печати считается по всем клиентам, исключая приходы и удалённых клиентов',()=>{
+  const ctx=fixture(),other={id:'other',name:'Другой Клиент'};
+  const sales=[
+    {...ctx.sale,id:'other-1',customerId:other.id,startDate:'2026-01-01'},
+    {...ctx.sale,id:'own-1',startDate:'2026-02-01'},
+    {...ctx.sale,id:'other-2',customerId:other.id,startDate:'2026-03-01'},
+    ctx.sale,
+    {...ctx.sale,id:'income',customerId:'system_income',startDate:'2025-01-01'},
+    {...ctx.sale,id:'orphan',customerId:'deleted-customer',startDate:'2025-01-02'},
+  ];
+  const full={...ctx,sales,customers:[...ctx.customers,other]},before=structuredClone(full);
+  const signature=contractDocument(full),print=contractDocument({...full,templateSource:'settings'});
+  assert.equal(signature.number,'0004');assert.equal(signature.data.contractNumber,'0004');
+  assert.equal(print.number,signature.number);assert.deepEqual(signature.data,print.data);
+  assert.equal(signature.data.totalAmount,ctx.sale.totalAmount);assert.deepEqual(full,before);
+});

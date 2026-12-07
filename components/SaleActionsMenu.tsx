@@ -23,6 +23,8 @@ interface SaleActionsMenuProps {
   /** Все договоры — печати нужен номер, он зависит от порядка оформления */
   sales: Sale[];
   customer?: Customer;
+  /** Для номера договора учитываем всех клиентов, а не только открытую карточку. */
+  customers: Customer[];
   appSettings?: AppSettings;
   user?: User | null;
   contractTemplatesAllowed?: boolean;
@@ -31,7 +33,7 @@ interface SaleActionsMenuProps {
 }
 
 const SaleActionsMenu: React.FC<SaleActionsMenuProps> = ({
-  sale, sales, customer, appSettings, user, contractTemplatesAllowed, onDeleteSale, onAddToWatchlist,
+  sale, sales, customer, customers, appSettings, user, contractTemplatesAllowed, onDeleteSale, onAddToWatchlist,
 }) => {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -45,7 +47,7 @@ const SaleActionsMenu: React.FC<SaleActionsMenuProps> = ({
     setOpen(false);
     printContract({
       sale, sales,
-      customers: customer ? [customer] : [],
+      customers,
       appSettings, user, contractTemplatesAllowed,
     });
   };

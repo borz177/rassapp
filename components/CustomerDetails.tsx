@@ -21,6 +21,8 @@ const ContractSigningPanel = lazy(() => import('./ContractSigningPanel'));
 
 interface CustomerDetailsProps {
   customer: Customer;
+  /** Полный список клиентов нужен для общей нумерации договоров. */
+  customers: Customer[];
   sales: Sale[];
   accounts: Account[];
   investors: Investor[];
@@ -53,7 +55,7 @@ interface CustomerDetailsProps {
 // 🔹 НОВОЕ: Модальное окно для управления документами
 
 const CustomerDetails: React.FC<CustomerDetailsProps> = ({
-    customer, sales, accounts, investors, appSettings, onBack,
+    customer, customers, sales, accounts, investors, appSettings, onBack,
     onInitiatePayment, onUndoPayment, onEditPayment, onUpdateCustomer,
     initialSaleId, initialSaleDirect = true, onDeleteCustomer, user, watchlistStatus, suppliers, onPaySupplier, onCreateTask,
     onDeleteSale, contractTemplatesAllowed,
@@ -433,6 +435,7 @@ ${customer.name}!
                             sale={selectedSale}
                             sales={sales}
                             customer={customer}
+                            customers={customers}
                             appSettings={appSettings}
                             user={user}
                             contractTemplatesAllowed={contractTemplatesAllowed}
@@ -447,7 +450,7 @@ ${customer.name}!
                 </div>
 
                 {isContractSigningEnabled(appSettings) && user && user.role !== 'investor' && <Suspense fallback={null}><ContractSigningPanel
-                    context={{ sale: selectedSale, sales, customers: [customer], appSettings, user, contractTemplatesAllowed }}
+                    context={{ sale: selectedSale, sales, customers, appSettings, user, contractTemplatesAllowed }}
                 /></Suspense>}
 
                 <div className="bg-white dark:bg-slate-800 rounded-2xl p-5 shadow-sm border border-slate-100 dark:border-slate-700 space-y-3">
@@ -995,6 +998,7 @@ ${customer.name}!
                                             sale={sale}
                                             sales={sales}
                                             customer={customer}
+                                            customers={customers}
                                             appSettings={appSettings}
                                             user={user}
                                             contractTemplatesAllowed={contractTemplatesAllowed}
