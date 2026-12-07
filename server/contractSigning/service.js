@@ -193,7 +193,20 @@ function createSigningService({pool,directory=path.resolve(__dirname,'../.privat
     const meta=await metadata(row);
     // Персональная ссылка раскрывается только непосредственно перед HTTP-отправкой.
     // В wa_outbox остаётся идентификатор, а не ключ доступа к договору.
-    return {message:`${meta.companyName}\nДоговор ${meta.number} готов к подписанию.\nОткройте ссылку, проверьте документ и поставьте подпись:\n${publicOrigin.replace(/\/$/,'')}/sign#${meta.token}\nСсылка персональная, не пересылайте её другим.`};
+    const line=value=>String(value??'').replace(/[\r\n\t]+/g,' ').replace(/\*/g,'').trim();
+    const rawDate=meta.source?.sale?.startDate,date=rawDate?new Date(rawDate):null;
+    const dateLabel=date&&Number.isFinite(date.getTime())
+      ?new Intl.DateTimeFormat('ru-RU',{day:'2-digit',month:'2-digit',year:'numeric',timeZone:'Europe/Moscow'}).format(date):'';
+    const customer=line(meta.customerName),product=line(meta.source?.sale?.productName);
+    return {message:[
+      '📝 *Подписание договора*',line(meta.companyName),'',
+      `Договор № *${line(meta.number)}*${dateLabel?' от *'+dateLabel+'*':''}`,
+      ...(customer?['Клиент: '+customer]:[]),...(product?['Товар: '+product]:[]),'',
+      'Откройте документ, проверьте условия и график платежей. Если всё верно, поставьте подпись:',
+      `${publicOrigin.replace(/\/$/,'')}/sign#${meta.token}`,'',
+      'После подписания вы сможете скачать PDF с подтверждением подписи.','',
+      'Ссылка персональная. Не пересылайте её другим.',
+    ].join('\n')};
   }
   async function summaries(owner,ids) {
     await ensure();
