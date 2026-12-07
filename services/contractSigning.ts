@@ -8,7 +8,7 @@ const request=async(path:string,body?:BodyInit)=>{
   try{
     response=await fetch(API_URL+'/contract-signing'+path,{method:body===undefined?'GET':'POST',cache:'no-store',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(45000):undefined,headers:{'x-auth-token':token,...(typeof body==='string'?{'Content-Type':'application/json'}:{})},body});
   }catch{throw new Error('Ответ сервера не получен. Проверьте интернет. Сначала обновите сведения о подписи — запрос мог быть выполнен.');}
-  if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||'Не удалось получить сведения о подписи.');}
+  if(!response.ok){const data=await response.json().catch(()=>({}));throw Object.assign(new Error(data.error||'Не удалось получить сведения о подписи.'),{status:response.status});}
   const renewed=response.headers.get('x-renewed-token');if(renewed)localStorage.setItem('token',renewed);
   return response;
 };

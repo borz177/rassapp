@@ -14,8 +14,8 @@ import { fundingShares } from '../src/funding';
 import { contractScheduleRows } from '../src/contractSchedule';
 import { buildContractFragment, resolveContractTemplate, CONTRACT_SHEET_WIDTH_PX } from '../src/contractTemplates';
 import { withHtml2canvasTextFix, paymentDocumentTitle, pdfFileName, setContractPdfProperties } from '../src/contractPdf';
-import { isStaleBundleError, reloadForNewBuild } from '../src/staleBundle';
-import { SuccessCheck, SendStageView, hapticSuccess, type SendStage } from './feedback';
+import { SuccessCheck, hapticSuccess } from './feedback';
+import { LoaderCircle, FileText, Send, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { isIOSApp } from '../src/platform';
 import { appConfirm } from '../src/dialogs';
 import { dateFromInput, toInputDate } from '../src/saleMath';
@@ -30,7 +30,7 @@ interface NewIncomeProps {
   /** Розничные продажи в долг — их гасят тем же приходом, что и рассрочку */
   retailSales?: RetailSale[];
   onClose: () => void;
-  onSubmit: (data: any) => void | Promise<void>;
+  onSubmit: (data: any, onSaved?: (result: {offline:boolean}) => Promise<void>) => void | Promise<void>;
   onSelectCustomer: () => void;
   user?: User;
   appSettings?: AppSettings; 
@@ -66,8 +66,12 @@ const NewIncome: React.FC<NewIncomeProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   // Стадии отправки PDF и финальное подтверждение — вместо системных alert(),
   // которые выглядели чужими и рвали ощущение приложения.
-  const [sendStage, setSendStage] = useState<SendStage>('idle');
+  const [sendStage, setSendStage] = useState<'idle'|'pdf'|'saving'|'upload'>('idle');
+  const [receiptResult,setReceiptResult] = useState<{state:'none'|'sent'|'queued'|'error';message:string}>({state:'none',message:''});
+  const [savedOffline,setSavedOffline] = useState(false);
+  const acknowledgeReceipt = useRef<(()=>void)|null>(null);
   const [paymentDone, setPaymentDone] = useState(false);
+  const [completedAmount,setCompletedAmount] = useState(0);
   // 🔒 Отдельно от isSubmitting (тот уже true с момента открытия модалки подтверждения) —
   // именно этот флаг отражает, что handleConfirm сейчас реально выполняется (генерация PDF,
   // отправка в WhatsApp, onSubmit), и используется, чтобы заблокировать повторный клик
@@ -393,13 +397,33 @@ const isConfirmingRef = useRef(false);
   setShowConfirmModal(true);
 };
 
-  // Показываем галочку и только потом отдаём данные наверх: onSubmit уводит на другой
-  // экран и размонтирует форму, так что после его вызова показать что-либо уже нельзя.
-  const finishWithSuccess = async (payload: any) => {
-    setPaymentDone(true);
-    hapticSuccess();
-    await new Promise(r => setTimeout(r, 1100));
-    await onSubmit(payload);
+  // PDF готовим по снимку формы. Отправляем его только после сохранения платежа,
+  // пока родитель оставляет форму открытой для единого итогового подтверждения.
+  const finishWithSuccess = async (payload: any, receipt?: {blob:Blob;fileName:string}, warning='') => {
+    setCompletedAmount(payload.amount);
+    const showResult=async(offline=false)=>{
+      setSavedOffline(offline);
+      let result:typeof receiptResult={state:warning?'error':'none',message:warning};
+      if(receipt){
+        if(offline)result={state:'error',message:'Чек не отправлен: дождитесь синхронизации платежа и отправьте его из карточки договора.'};
+        else{
+          setSendStage('upload');
+          try{
+            const sent=await sendWhatsAppDocument(appSettings?.whatsapp,selectedCustomer!.phone,receipt.blob,receipt.fileName);
+            result=sent==='queued'?{state:'queued',message:'Чек в очереди WhatsApp. Отправится с вашего номера.'}:sent?{state:'sent',message:'WhatsApp подтвердил отправку чека.'}:{state:'error',message:'Отправка чека не подтверждена. Проверьте чат перед повторной отправкой.'};
+          }catch{result={state:'error',message:'Отправка чека не подтверждена. Платёж сохранён. Проверьте чат WhatsApp перед повторной отправкой.'};}
+        }
+      }
+      setReceiptResult(result);setPaymentDone(true);hapticSuccess();
+      if(result.state==='error')await new Promise<void>(resolve=>{acknowledgeReceipt.current=resolve;});
+      else await new Promise(r=>setTimeout(r,1100));
+    };
+    if(payload.type==='CUSTOMER_PAYMENT'){
+      setSendStage('saving');
+      await onSubmit(payload,async result=>showResult(result.offline));
+    }else{
+      await showResult();await onSubmit(payload);
+    }
   };
 
   const handleConfirm = async () => {
@@ -412,6 +436,7 @@ const isConfirmingRef = useRef(false);
     }
   isConfirmingRef.current = true;
   setIsConfirming(true);
+  setReceiptResult({state:'none',message:''});setSavedOffline(false);
     try {
       const numAmount = Number(amount);
       let finalDate = date;
@@ -447,39 +472,19 @@ const commonData = {
 };
 
       if (sourceType === 'CUSTOMER') {
-        // 🔒 Сначала генерируем и отправляем PDF, ПОКА форма ещё на экране (contractRef смонтирован).
-        // onSubmit ниже переключает экран на CUSTOMER_DETAILS и размонтирует эту форму — если вызвать
-        // его раньше, то за время await import('jspdf'/'html2canvas') React успевал размонтировать
-        // компонент, и contractRef.current становился null прямо перед cloneNode (краш "null is not
-        // an object (evaluating '...current.cloneNode')").
+        let receipt:{blob:Blob;fileName:string}|undefined,receiptWarning='';
+        // Снимок ещё не изменённого договора уже включает текущий платёж один раз.
         if (sendHistory && selectedSale && selectedCustomer && appSettings.whatsapp?.enabled) {
           try {
             setSendStage('pdf');
             const pdfBlob = await generateContractPDF(selectedSale, selectedCustomer, numAmount, finalDate);
-            setSendStage('upload');
             // «Оплата — Иванов Иван.pdf»: короткое имя целиком помещается в строку чата
             const fileName = pdfFileName(paymentDocumentTitle(selectedCustomer.name));
-            const success = await sendWhatsAppDocument(appSettings.whatsapp, selectedCustomer.phone, pdfBlob, fileName);
-            if (success) {
-              // Галочка отправки должна быть увидена, а не мелькнуть
-              setSendStage(success === 'queued' ? 'queued' : 'done');
-              await new Promise(r => setTimeout(r, 900));
-            } else {
-              setSendStage('idle');
-              alert("Ошибка отправки PDF в WhatsApp");
-            }
+            receipt={blob:pdfBlob,fileName};
           } catch (error: any) {
-            setSendStage('idle');
             console.error("PDF generation error:", error);
-            // Старая сборка: перезагружаемся сами, а не спрашиваем. Платёж уже
-            // зачислен — сюда попадают только с отправки PDF.
-            if (isStaleBundleError(error)) {
-              reloadForNewBuild();
-            } else {
-              alert(`Ошибка: ${friendlyError(error, "Неизвестная ошибка создания PDF")}`);
-            }
+            receiptWarning='Чек не подготовлен. '+friendlyError(error,'Его можно отправить позднее из карточки договора.');
           }
-          setSendStage('idle');
         }
 
         if (selectedRetail) {
@@ -493,7 +498,7 @@ const commonData = {
             note: note || undefined,
           });
         } else {
-          await finishWithSuccess({ ...commonData, type: 'CUSTOMER_PAYMENT', saleId: selectedSaleId, accountId: targetAccountId });
+          await finishWithSuccess({ ...commonData, type: 'CUSTOMER_PAYMENT', saleId: selectedSaleId, accountId: targetAccountId },receipt,receiptWarning);
         }
       } else if (sourceType === 'INVESTOR') {
         await finishWithSuccess({ ...commonData, type: 'INVESTOR_DEPOSIT', investorId: selectedInvestorId, accountId: targetAccountId, note: "Пополнение от инвестора" });
@@ -504,6 +509,7 @@ const commonData = {
       setPaymentDone(false);
       alert(friendlyError(error, 'Не удалось провести приход.'));
     } finally {
+      setSendStage('idle');
       setShowConfirmModal(false);
       setIsSubmitting(false);
       setIsConfirming(false);
@@ -897,26 +903,24 @@ const commonData = {
             className="bg-white dark:bg-slate-800 w-full max-w-sm max-h-[85dvh] overflow-y-auto rounded-2xl shadow-2xl p-6 space-y-4 animate-dialog-in"
             onClick={e => e.stopPropagation()}
           >
-            {/* Приход зачислен — подтверждение перед уходом на другой экран */}
-            {paymentDone ? (
-              <div className="py-4 text-center space-y-5">
-                <SuccessCheck />
-                <div className="animate-stage-in" style={{ animationDelay: '0.55s' }}>
-                  <h3 className="text-xl font-bold text-slate-800 dark:text-white">Приход зачислен</h3>
-                  <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-2">
-                    +{formatNum(Number(amount))} ₽
-                  </p>
-                  <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-                    {getAccountName(targetAccountId)}
-                  </p>
+            {isConfirming || paymentDone ? (
+              <div data-payment-progress aria-live="polite" aria-busy={!paymentDone} className="py-4 text-center space-y-5">
+                {paymentDone ? <SuccessCheck/> : <div className="relative mx-auto flex h-[72px] w-[72px] items-center justify-center text-emerald-600 dark:text-emerald-400">
+                  <LoaderCircle size={72} strokeWidth={1.5} className="absolute inset-0 animate-spin"/>
+                  {sendStage==='pdf'?<FileText size={24}/>:sendStage==='upload'?<Send size={24}/>:ICONS.Wallet}
+                </div>}
+                <div className="space-y-2">
+                  <h3 className="text-xl font-bold text-slate-800 dark:text-white">{paymentDone?(savedOffline?'Платёж сохранён на устройстве':'Приход зачислен'):sendStage==='pdf'?'Подготавливаем чек':sendStage==='upload'?'Отправляем чек в WhatsApp':'Сохраняем платёж'}</h3>
+                  <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">+{formatNum(paymentDone?completedAmount:Number(amount))} ₽</p>
+                  <p className="text-sm text-slate-600 dark:text-slate-300">{selectedCustomer?.name || selectedInvestor?.name || getAccountName(targetAccountId)}</p>
+                  {paymentDone&&<p className="text-xs text-slate-500 dark:text-slate-400">{getAccountName(targetAccountId)}{savedOffline?' · ожидает синхронизации':''}</p>}
+                  {!paymentDone&&sendStage==='upload'&&<p className="text-xs text-slate-500 dark:text-slate-400">Платёж уже сохранён</p>}
                 </div>
+                {paymentDone&&receiptResult.state!=='none'&&<div role={receiptResult.state==='error'?'alert':'status'} className={'flex items-start gap-2 rounded-xl p-3 text-left text-sm '+(receiptResult.state==='error'?'bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-200':'bg-slate-50 text-slate-700 dark:bg-slate-700/50 dark:text-slate-200')}>
+                  {receiptResult.state==='error'?<AlertCircle size={18} className="mt-0.5 shrink-0"/>:<CheckCircle2 size={18} className="mt-0.5 shrink-0"/>}<span>{receiptResult.message}</span>
+                </div>}
+                {paymentDone&&receiptResult.state==='error'&&<button type="button" className="min-h-12 w-full rounded-xl bg-emerald-600 px-4 py-3 font-semibold text-white" onClick={()=>{acknowledgeReceipt.current?.();acknowledgeReceipt.current=null;}}>Готово</button>}
               </div>
-            ) : sendStage !== 'idle' ? (
-              <SendStageView
-                stage={sendStage}
-                target={selectedCustomer?.name}
-                icons={{ file: ICONS.File, send: ICONS.Send }}
-              />
             ) : (
             <>
             <h3 className="text-xl font-bold text-slate-800 dark:text-white text-center">Подтверждение прихода</h3>

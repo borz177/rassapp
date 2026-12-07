@@ -39,6 +39,7 @@
     "jspdf": "^4.2.0",
     "libphonenumber-js": "^1.13.14",
     "lucide-react": "^0.563.0",
+    "pdfjs-dist": "6.5.438",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
     "react-swipeable": "^7.0.2",
@@ -127,7 +128,7 @@
     },
     "npmRebuild": false,
     "extraMetadata": {
-      "version": "1.0.5"
+      "version": "1.0.6"
     }
   }
 }

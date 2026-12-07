@@ -1,13 +1,23 @@
-import React,{useEffect,useMemo,useState,useRef} from 'react';
-import { CheckCircle2, FileText, Download, ShieldCheck, ChevronLeft, LoaderCircle } from 'lucide-react';
+import React,{lazy,Suspense,useEffect,useMemo,useState,useRef} from 'react';
+import { CheckCircle2, FileText, Download, ShieldCheck, ChevronLeft, LoaderCircle, ArrowRight, ExternalLink } from 'lucide-react';
 import SignaturePad from './SignaturePad';
 import { createPublicSigningApi } from '../src/publicSigningApi';
 import type { SigningRequest, SignatureStrokes } from '../src/contractSigning';
 import { SIGNING_CONSENT } from '../shared/contractSigning.js';
+const PdfViewer=lazy(()=>import('./PublicSigningPdfViewer'));
+const primaryColor=' bg-[#2563eb] text-white hover:bg-[#1d4ed8]';
 const button='inline-flex min-h-12 items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold disabled:opacity-45';
+// Ошибка необязательного просмотра не должна скрывать ссылку PDF и подписание.
+class PdfPreviewBoundary extends React.Component<{children:React.ReactNode},{failed:boolean}>{
+  declare props:{children:React.ReactNode};
+  state={failed:false};
+  static getDerivedStateFromError(){return {failed:true};}
+  render(){return this.state.failed?<p role="status" className="py-5 text-sm text-slate-700 dark:text-slate-200">Просмотр недоступен в этом браузере. Откройте PDF отдельно над документом.</p>:this.props.children;}
+}
 export default function PublicContractSigning(){
   const [token]=useState(()=>location.hash.slice(1));
   const api=useMemo(()=>createPublicSigningApi(token),[token]);
+  const [pdfBlob,setPdfBlob]=useState<Blob|null>(null);
   const [info,setInfo]=useState<SigningRequest|null>(null),[url,setUrl]=useState(''),[nonce,setNonce]=useState('');
   const [stage,setStage]=useState<'document'|'signature'|'done'>('document'),[consent,setConsent]=useState(false),[strokes,setStrokes]=useState<SignatureStrokes>([]);
   const [busy,setBusy]=useState(true),[error,setError]=useState('');
@@ -20,7 +30,7 @@ export default function PublicContractSigning(){
       if(!/^[A-Za-z0-9_-]{43}$/.test(token))throw new Error('В ссылке нет доступа к договору. Откройте полное сообщение продавца.');
       const data=await api.info(),pdf=await api.pdf(data.status==='signed');
       if(pdf.hash!==(data.status==='signed'?data.signedSha256:data.originalSha256))throw new Error('Не удалось проверить сохранённый PDF. Не подписывайте его и обратитесь к продавцу.');
-      created=URL.createObjectURL(pdf.blob);if(live){setInfo(data);replaceUrl(created);if(data.status==='signed')setStage('done');}else URL.revokeObjectURL(created);
+      created=URL.createObjectURL(pdf.blob);if(live){setPdfBlob(pdf.blob);setInfo(data);replaceUrl(created);if(data.status==='signed')setStage('done');}else URL.revokeObjectURL(created);
     };
     load().catch(e=>{if(live)setError(e.message||'Не удалось открыть договор.');}).finally(()=>{if(live)setBusy(false);});
     return()=>{live=false;if(created)URL.revokeObjectURL(created);};
@@ -32,22 +42,62 @@ export default function PublicContractSigning(){
     try{
       const signed=await api.sign({nonce,documentHash:info.originalSha256,strokes});
       setInfo(signed);setStage('done');setNonce('');setStrokes([]);
-      replaceUrl('');
+      replaceUrl('');setPdfBlob(null);
       // Подписанный PDF — сохранённые исходные страницы плюс лист подтверждения.
       const pdf=await api.pdf(true);if(pdf.hash!==signed.signedSha256)throw new Error('Подпись сохранена, но копию PDF не удалось проверить. Обновите страницу для скачивания.');
       replaceUrl(URL.createObjectURL(pdf.blob));
     }catch(e:any){setError(e.message||'Не удалось сохранить подпись.');}finally{setBusy(false);}
   };
+  useEffect(()=>{window.scrollTo({top:0});document.getElementById('signing-stage-heading')?.focus({preventScroll:true});},[stage]);
   const signedAt=info?.signedAt?new Intl.DateTimeFormat('ru-RU',{dateStyle:'long',timeStyle:'short',timeZone:'Europe/Moscow'}).format(new Date(info.signedAt)):'';
-  return <main className="min-h-dvh bg-slate-50 px-4 py-6 text-slate-900 sm:py-10 dark:bg-slate-950 dark:text-slate-100"><div className="mx-auto max-w-3xl space-y-5"><header className="flex items-center justify-between gap-4"><span className="flex items-center gap-2 font-semibold"><FileText size={22} className="text-blue-600"/>FinUchet</span><span className="text-xs text-slate-500 dark:text-slate-400">Подписание договора</span></header>
-    <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"><div className="space-y-2 border-b border-slate-100 px-5 py-6 sm:px-7 dark:border-slate-800"><div className="flex flex-wrap items-center justify-between gap-3"><h1 className="text-xl font-bold">{info?'Договор '+info.number:'Договор рассрочки'}</h1>{info&&<span className={'rounded-full px-3 py-1 text-xs font-semibold '+(stage==='done'?'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300':'bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300')}>{stage==='done'?'Подписано':'Ожидает подписи'}</span>}</div><p className="text-sm text-slate-500 dark:text-slate-400">{info?.companyName||'Персональная ссылка на документ'}</p></div>
-      <div className="space-y-5 px-5 py-6 sm:px-7">
-        {busy&&!info&&<div role="status" className="flex items-center gap-2 py-10 text-sm text-slate-500"><LoaderCircle className="animate-spin" size={18}/>Открываем сохранённый документ…</div>}
-        {error&&<div role="alert" className="space-y-3 rounded-xl bg-rose-50 p-4 text-sm text-rose-800 dark:bg-rose-950 dark:text-rose-200"><p>{error}</p><button className="underline" type="button" onClick={()=>location.reload()}>Обновить страницу</button></div>}
-        {info&&stage==='document'&&<><div><h2 className="font-semibold">Проверьте договор и график платежей</h2><p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{info.customerName} · версия {info.version}</p></div><iframe title={'Договор '+info.number} src={url} className="h-[55dvh] min-h-72 w-full rounded-xl border border-slate-200 bg-slate-100 dark:border-slate-700"/><div className="flex flex-wrap gap-3"><a className={button+' border border-slate-200 dark:border-slate-700'} href={url} target="_blank" rel="noopener noreferrer"><FileText size={17}/>Открыть PDF отдельно</a><button type="button" className={button+' flex-1 bg-blue-600 text-white'} disabled={busy||!url} onClick={advance}>{busy?<LoaderCircle size={17} className="animate-spin"/>:null}Перейти к подписи</button></div></>}
-        {info&&stage==='signature'&&<><button type="button" className="flex min-h-11 items-center gap-1 text-sm text-blue-600 dark:text-blue-400" onClick={()=>setStage('document')} disabled={busy}><ChevronLeft size={17}/>Вернуться к договору</button><div><h2 className="text-lg font-semibold">Подпишите договор</h2><p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{info.customerName} · договор {info.number} · версия {info.version}</p></div><SignaturePad value={strokes} onChange={setStrokes} disabled={busy}/><label className="flex cursor-pointer items-start gap-3 py-2 text-sm"><input className="mt-0.5 h-5 w-5 shrink-0 accent-blue-600" type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/><span>{SIGNING_CONSENT}</span></label><button className={button+' w-full bg-blue-600 text-white'} type="button" disabled={busy||!consent||strokes.reduce((n,s)=>n+s.length,0)<6} onClick={sign}>{busy?<LoaderCircle size={18} className="animate-spin"/>:<ShieldCheck size={18}/>} {busy?'Сохраняем подпись…':'Подписать договор'}</button><p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">Подтверждение относится к показанной версии PDF. Перед нажатием проверьте документ и свою подпись.</p></>}
-        {info&&stage==='done'&&<><div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-400"><CheckCircle2 size={30}/></div><div><h2 className="text-xl font-bold">Договор подписан</h2><p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Подпись сохранена. {signedAt&&signedAt+' МСК.'}</p></div><dl className="grid gap-4 border-y border-slate-100 py-4 text-sm sm:grid-cols-2 dark:border-slate-800"><div><dt className="text-slate-500">Клиент</dt><dd className="mt-1 font-medium">{info.customerName}</dd></div><div><dt className="text-slate-500">Документ</dt><dd className="mt-1 font-medium">{info.number} · версия {info.version}</dd></div></dl>{!info.current&&<p className="text-sm text-amber-700 dark:text-amber-300">Это ранее подписанная версия. Текущие условия договора могли измениться.</p>}{url?<a className={button+' w-full bg-blue-600 text-white'} href={url} download="Договор с подтверждением подписи.pdf"><Download size={18}/>Скачать договор с подписью</a>:<p role="status" className="text-sm text-slate-500">{busy?'Подготавливаем подписанную копию…':'Обновите страницу для получения подписанной копии.'}</p>}</>}
-      </div>
-    </section><p className="text-center text-xs text-slate-500 dark:text-slate-400">Персональная ссылка. Не пересылайте её другим людям.</p>
-  </div></main>;
+  return <main className="min-h-dvh bg-slate-50 px-3 py-4 text-slate-900 sm:px-4 sm:py-8 dark:bg-slate-950 dark:text-slate-100">
+    <div className="mx-auto max-w-3xl space-y-4">
+      <header className="flex items-center justify-between gap-3">
+        <span className="flex items-center gap-2 font-semibold text-slate-900 dark:text-slate-100"><FileText size={22} className="text-[#2563eb] dark:text-blue-300"/>FinUchet</span>
+        <span className="text-xs text-slate-600 dark:text-slate-300">Подписание договора</span>
+      </header>
+      <section className="min-w-0 overflow-hidden rounded-3xl border border-slate-200 bg-[#ffffff] shadow-sm dark:border-slate-700 dark:bg-[#0f172a]">
+        <div className="space-y-3 border-b border-slate-200 px-4 py-4 sm:px-6 dark:border-slate-700">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h1 className="text-xl font-bold text-slate-900 dark:text-white">{info?'Договор '+info.number:'Договор рассрочки'}</h1>
+            {info&&<span className={'rounded-full px-3 py-1 text-xs font-semibold '+(stage==='done'?'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200':'bg-amber-50 text-amber-800 dark:bg-amber-950 dark:text-amber-200')}>{stage==='done'?'Подписано':'Ожидает подписи'}</span>}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="min-w-0 break-words text-sm text-slate-600 dark:text-slate-300">{info?.companyName||'Персональная ссылка на документ'}</p>
+            {info&&stage==='document'&&<button type="button" className={button+primaryColor+' w-full sm:w-auto'} disabled={busy||!url} onClick={advance}>
+              {busy?<LoaderCircle size={17} className="animate-spin"/>:<ArrowRight size={17}/>}Перейти к подписи
+            </button>}
+          </div>
+        </div>
+        <div className="space-y-4 px-3 py-4 sm:px-6 sm:py-5">
+          {busy&&!info&&<div role="status" className="flex items-center gap-2 py-10 text-sm text-slate-600 dark:text-slate-300"><LoaderCircle className="animate-spin" size={18}/>Открываем сохранённый документ…</div>}
+          {error&&<div role="alert" className="space-y-3 rounded-xl bg-rose-50 p-4 text-sm text-rose-800 dark:bg-rose-950 dark:text-rose-200"><p>{error}</p><button className="min-h-11 underline" type="button" onClick={()=>location.reload()}>Обновить страницу</button></div>}
+          {info&&stage==='document'&&<>
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <h2 className="text-sm font-semibold text-slate-800 dark:text-slate-100">Проверьте договор и график платежей</h2>
+              <a className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-[#1d4ed8] dark:text-slate-200" href={url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"><ExternalLink size={16}/>Открыть PDF отдельно</a>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">{info.customerName} · версия {info.version}</p>
+            {pdfBlob&&<PdfPreviewBoundary><Suspense fallback={<div role="status" className="flex min-h-64 items-center justify-center gap-2 text-sm text-slate-600 dark:text-slate-300"><LoaderCircle size={18} className="animate-spin"/>Подготавливаем просмотр…</div>}><PdfViewer blob={pdfBlob} number={info.number}/></Suspense></PdfPreviewBoundary>}
+          </>}
+          {info&&stage==='signature'&&<>
+            <button type="button" className="flex min-h-11 items-center gap-1 text-sm font-medium text-[#1d4ed8] dark:text-slate-200" onClick={()=>setStage('document')} disabled={busy}><ChevronLeft size={17}/>Вернуться к договору</button>
+            <div><h2 id="signing-stage-heading" tabIndex={-1} className="text-lg font-semibold text-slate-900 outline-none dark:text-white">Подпишите договор</h2><p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{info.customerName} · договор {info.number} · версия {info.version}</p></div>
+            <SignaturePad value={strokes} onChange={setStrokes} disabled={busy}/>
+            <label className="flex cursor-pointer items-start gap-3 py-2 text-sm leading-relaxed text-slate-700 dark:text-slate-200"><input className="mt-0.5 h-5 w-5 shrink-0 accent-[#2563eb]" type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/><span>{SIGNING_CONSENT}</span></label>
+            <button className={button+primaryColor+' w-full'} type="button" disabled={busy||!consent||strokes.reduce((n,s)=>n+s.length,0)<6} onClick={sign}>{busy?<LoaderCircle size={18} className="animate-spin"/>:<ShieldCheck size={18}/>} {busy?'Сохраняем подпись…':'Подписать договор'}</button>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">Подтверждение относится к показанной версии PDF. Перед нажатием проверьте документ и свою подпись.</p>
+          </>}
+          {info&&stage==='done'&&<>
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-300"><CheckCircle2 size={30}/></div>
+            <div><h2 id="signing-stage-heading" tabIndex={-1} className="text-xl font-bold text-slate-900 outline-none dark:text-white">Договор подписан</h2><p className="mt-2 text-sm text-slate-600 dark:text-slate-300">Подпись сохранена. {signedAt&&signedAt+' МСК.'}</p></div>
+            <dl className="grid gap-4 border-y border-slate-200 py-4 text-sm sm:grid-cols-2 dark:border-slate-700"><div><dt className="text-slate-600 dark:text-slate-300">Клиент</dt><dd className="mt-1 font-medium text-slate-900 dark:text-slate-100">{info.customerName}</dd></div><div><dt className="text-slate-600 dark:text-slate-300">Документ</dt><dd className="mt-1 font-medium text-slate-900 dark:text-slate-100">{info.number} · версия {info.version}</dd></div></dl>
+            {!info.current&&<p className="text-sm text-amber-800 dark:text-amber-200">Это ранее подписанная версия. Текущие условия договора могли измениться.</p>}
+            {url?<a className={button+primaryColor+' w-full'} href={url} download="Договор с подтверждением подписи.pdf" referrerPolicy="no-referrer"><Download size={18}/>Скачать договор с подписью</a>:<p role="status" className="text-sm text-slate-600 dark:text-slate-300">{busy?'Подготавливаем подписанную копию…':'Обновите страницу для получения подписанной копии.'}</p>}
+          </>}
+        </div>
+      </section>
+      <p className="text-center text-xs text-slate-600 dark:text-slate-300">Персональная ссылка. Не пересылайте её другим людям.</p>
+    </div>
+  </main>;
 }

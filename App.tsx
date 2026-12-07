@@ -2448,7 +2448,7 @@ const handleDeleteSale = async (saleId: string) => {
 // Возврат — туда, откуда открыли: из «Договоров» в «Договоры», с Главной на Главную
 // (раньше всегда в «Договоры», и свайп с графика уводил с Главной в чужой раздел)
 const handleViewSaleSchedule = (sale: Sale) => { setSelectedCustomerId(sale.customerId); setInitialSaleIdForDetails(sale.id); setInitialSaleDirect(true); setPreviousView(currentView); setCurrentView('CUSTOMER_DETAILS'); };
-const handleIncomeSubmit = async (data: any) => {
+const handleIncomeSubmit = async (data: any, onSaved?: (result: { offline: boolean }) => Promise<void>) => {
     if (!user) return;
     const issue = moneyOperationIssue(data, accounts, investors);
     if (issue) throw new Error(issue);
@@ -2517,20 +2517,11 @@ const handleIncomeSubmit = async (data: any) => {
 
              updateList(setSales, finalSale);
 
-            // ✅ МГНОВЕННЫЙ ПЕРЕХОД к деталям договора
-            setSelectedCustomerId(sale.customerId);
-            setInitialSaleIdForDetails(saleId);
-            setInitialSaleDirect(formReturnView !== 'CUSTOMER_DETAILS');
-            // «Назад» с договора — туда, откуда открыли форму (окно на Главной, раздел),
-            // а не в саму форму. Форму открыли с карточки клиента — previousView и так
-            // указывает, откуда пришли на неё.
-            if (formReturnView !== 'CUSTOMER_DETAILS') setPreviousView(formReturnView);
-            setCurrentView('CUSTOMER_DETAILS');
-
             // 🔹 Сохраняем на сервер (или в офлайн-очередь — api.saveItem сам это делает
             // и не бросает ошибку в этом случае). Синхронизируем стейт с ответом сервера,
             // а если сохранение реально упало — откатываем локальное изменение и сообщаем
             // пользователю, чтобы платёж не "терялся" молча.
+            let savedOffline = false;
             try {
                 const savedSale = await api.saveItem('sales', finalSale, {
                   // Платёж сохраняется как договор целиком — без этой подписи
@@ -2541,20 +2532,35 @@ const handleIncomeSubmit = async (data: any) => {
                   },
                 });
                 updateList(setSales, savedSale);
+                savedOffline = savedSale._isOffline === true;
             } catch (err: any) {
                 // 🔒 Потерю входа api.saveItem обрабатывает сам: платёж в очереди,
                 // результат — как без связи. Ветка ниже — на случай старого поведения.
                 if (err?.message === 'TOKEN_EXPIRED') {
                     console.warn('⚠️ Сессия истекла во время сохранения платежа — платёж в офлайн-очереди, будет применён после входа');
-                    return;
+                    savedOffline = true;
+                } else {
+                    console.error('❌ Ошибка сохранения платежа:', err);
+                    updateList(setSales, sale);
+                    throw err;
                 }
-                console.error('❌ Ошибка сохранения платежа:', err);
-                updateList(setSales, sale);
-                alert(`❌ Не удалось сохранить платёж. Попробуйте ещё раз.\n${err?.message || ''}`);
             }
+            // Сбой WhatsApp не откатывает уже сохранённый платёж.
+            await onSaved?.({ offline: savedOffline });
+            // Переходим после сохранения и единого подтверждения прихода/чека.
+            setSelectedCustomerId(sale.customerId);
+            setInitialSaleIdForDetails(saleId);
+            setInitialSaleDirect(formReturnView !== 'CUSTOMER_DETAILS');
+            // «Назад» с договора — туда, откуда открыли форму (окно на Главной, раздел),
+            // а не в саму форму. Форму открыли с карточки клиента — previousView и так
+            // указывает, откуда пришли на неё.
+            if (formReturnView !== 'CUSTOMER_DETAILS') setPreviousView(formReturnView);
+            setCurrentView('CUSTOMER_DETAILS');
+
 
             return;
         }
+        throw new Error('Договор не найден. Обновите данные перед зачислением.');
     } else {
         // Остальной код для инвестора и прочего (без изменений)
         const ownerId = isEmployee && user.managerId ? user.managerId : user.id;
