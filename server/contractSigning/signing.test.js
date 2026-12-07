@@ -88,6 +88,43 @@ test('повтор создания с тем же ключом не созда�
  await assert.rejects(create({operationKey,pdf:Buffer.concat([original,Buffer.from('\n% another')])}),e=>e.status===409);
 });
 test('без запроса WhatsApp никаких сообщений не отправляется',async()=>{await create();assert.equal(sendCalls.length,0);});
+test('ручной чат без интеграции: одна ссылка, правильный телефон и текст, без очереди и изменения договора',async()=>{
+ fixture.settings.contractSigning={manualShareWhatsApp:true};await save('settings',fixture.settings);
+ await pool.query(`UPDATE users SET whatsapp_settings='{"enabled":false}' WHERE id='owner'`);
+ const before=await records(),request=await create(),a=await service.manualShare('owner',request.id),b=await service.manualShare('owner',request.id);
+ assert.deepEqual(a,b);const url=new URL(a.chatUrl);assert.equal(url.origin,'https://wa.me');assert.equal(url.pathname,'/79000000000');assert.equal(url.hash,'');assert.equal(url.searchParams.get('text'),a.message);
+ assert(a.message.startsWith('✅ *Оформлена рассрочка*'));assert(a.message.includes('👤 Клиент: Тестовый Клиент'));assert(a.message.includes('📦 Товар: Synthetic phone'));assert(a.message.includes(request.url));assert(!a.message.includes('Здравствуйте'));
+ assert.equal(sendCalls.length,0);assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM wa_outbox')).rows[0].n,0);
+ assert.equal((await service.status('owner','sale')).items.length,1);assert.deepEqual(await service.document(token(request)),original);assert.deepEqual(await records(),before);
+});
+test('ручной режим блокирует автоматическую отправку даже у старого клиента',async()=>{
+ fixture.settings.contractSigning={manualShareWhatsApp:true,autoSendWhatsApp:true};await save('settings',fixture.settings);
+ const request=await create({sendWhatsApp:true});assert.equal(request.delivery.status,'manual');assert.equal(sendCalls.length,0);
+ assert((await service.prepareDelivery('owner',request.id)).skip);assert.equal((await service.retrySend('owner',request.id)).delivery.status,'manual');assert.equal(sendCalls.length,0);
+});
+test('переход на ручной чат отменяет только ещё не начатую автоматическую отправку',async()=>{
+ const request=await create({sendWhatsApp:true});fixture.settings.contractSigning={manualShareWhatsApp:true};await save('settings',fixture.settings);
+ const before=await records();await service.manualShare('owner',request.id);
+ assert.equal((await pool.query('SELECT state FROM wa_outbox')).rows[0].state,'skipped');assert.equal(sendCalls.length,1);assert.deepEqual(await records(),before);
+ assert((await service.prepareDelivery('owner',request.id)).skip);
+});
+test('ручная подготовка не перебивает активный обработчик очереди и не заявляет об отправке',async()=>{
+ const request=await create({sendWhatsApp:true}),db=await pool.connect();
+ try{await db.query('SELECT pg_advisory_lock(1843201,hashtext($1))',['owner']);await assert.rejects(service.manualShare('owner',request.id),e=>e.status===409);}
+ finally{await db.query('SELECT pg_advisory_unlock_all()');db.release();}
+ await pool.query("UPDATE wa_outbox SET state='sending'");await assert.rejects(service.manualShare('owner',request.id),e=>e.status===409);
+ for(const state of ['sent','unknown']){await pool.query('UPDATE wa_outbox SET state=$1',[state]);const share=await service.manualShare('owner',request.id);assert(share.warning);assert.equal((await pool.query('SELECT state FROM wa_outbox')).rows[0].state,state);}
+});
+test('ручная ссылка недоступна другому владельцу, после подписи, отзыва, истечения и изменения условий',async()=>{
+ const request=await create();await assert.rejects(service.manualShare('other',request.id),e=>e.status===409);
+ fixture.sale.totalAmount++;await save('sales',fixture.sale);await assert.rejects(service.manualShare('owner',request.id),e=>e.status===409);
+ const next=await create();await service.revoke('owner',next.id);await assert.rejects(service.manualShare('owner',next.id),e=>e.status===409);
+ const expired=await create();await pool.query("UPDATE contract_signing_requests SET expires_at=NOW()-INTERVAL '1 second' WHERE id=$1",[expired.id]);await assert.rejects(service.manualShare('owner',expired.id),e=>e.status===409);
+ const signed=await create();await service.sign(token(signed),await proof(signed),{});await assert.rejects(service.manualShare('owner',signed.id),e=>e.status===409);
+});
+test('ошибочный телефон не открывает чат другого адресата',async()=>{
+ fixture.customer.phone='123';await save('customers',fixture.customer);const request=await create();await assert.rejects(service.manualShare('owner',request.id),e=>e.status===400);assert.equal(sendCalls.length,0);
+});
 test('отозванные, истёкшие ссылки и истёкшее подтверждение не принимают подпись',async()=>{
  const first=await create();await service.revoke('owner',first.id);await assert.rejects(service.publicInfo(token(first)),e=>e.status===404);
  const expired=await create();await pool.query("UPDATE contract_signing_requests SET expires_at=NOW()-INTERVAL '1 second' WHERE id=$1",[expired.id]);await assert.rejects(service.publicInfo(token(expired)),e=>e.status===410);
@@ -176,6 +213,21 @@ test('HTTP: права владельца, публичная ссылка, ог
   const download=await fetch(base+'/requests/'+request.id+'/signed',{headers:{'x-auth-token':'other'}});assert.equal(download.status,404);
   const huge=await fetch(base+'/public/sign',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({large:'x'.repeat(200000)})});assert.equal(huge.status,413);assert((await huge.json()).error);
   assert.deepEqual(await records(),before);
+ }finally{await new Promise(resolve=>server.close(resolve));}
+});
+test('HTTP: ручной чат требует права владельца, но не тариф подключения WhatsApp',async()=>{
+ const express=require('express'),http=require('node:http'),{registerContractSigningRoutes}=require('./routes');
+ const request=await create(),app=express();let expired=false;
+ registerContractSigningRoutes(app,{pool,service,auth:(req,res,next)=>{const id=req.get('x-auth-token');if(!id)return res.sendStatus(401);req.user={id};next();},checkEmployeeWriteAccess:async()=>({ok:false,status:403}),getSubscriptionState:async()=>({expired}),checkFeatureAccess:async()=>({allowed:false})});
+ const server=http.createServer(app);await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const url=`http://127.0.0.1:${server.address().port}/api/contract-signing/requests/${request.id}`;
+ try{
+  assert.equal((await fetch(url+'/share',{method:'POST'})).status,401);
+  assert.equal((await fetch(url+'/share',{method:'POST',headers:{'x-auth-token':'other'}})).status,404);
+  assert.equal((await fetch(url+'/share',{method:'POST',headers:{'x-auth-token':'investor'}})).status,403);
+  const response=await fetch(url+'/share',{method:'POST',headers:{'x-auth-token':'owner'}});assert.equal(response.status,200);assert(response.headers.get('cache-control').includes('no-store'));assert.equal(new URL((await response.json()).chatUrl).hostname,'wa.me');
+  assert.equal((await fetch(url+'/send',{method:'POST',headers:{'x-auth-token':'owner'}})).status,403);
+  expired=true;assert.equal((await fetch(url+'/share',{method:'POST',headers:{'x-auth-token':'owner'}})).status,403);
+  assert.equal(sendCalls.length,0);
  }finally{await new Promise(resolve=>server.close(resolve));}
 });
 test('два процесса создают один полный ключ без частично прочитанного файла',async()=>{

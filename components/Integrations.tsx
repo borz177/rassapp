@@ -9,6 +9,7 @@ import { isIOSApp, publicOrigin } from '../src/platform';
 import { appConfirm } from '../src/dialogs';
 import WhatsAppConnectSheet from './WhatsAppConnectSheet';
 import { SheetSection, SheetField, SheetToggle, sheetInputClass } from './GlassSheet';
+import { signingSendMode } from '../shared/contractSigning.js';
 
 interface IntegrationsProps {
   appSettings: AppSettings;
@@ -111,14 +112,21 @@ const Integrations: React.FC<IntegrationsProps> = ({
   const [signatureSaving, setSignatureSaving] = useState(false);
   const [signatureNotice, setSignatureNotice] = useState('');
   const [signatureError, setSignatureError] = useState('');
-  const autoSignatureEnabled = appSettings.contractSigning?.autoSendWhatsApp === true;
+  const autoSignatureEnabled = signingSendMode(appSettings) === 'auto';
+  const manualSignatureEnabled = signingSendMode(appSettings) === 'manual';
 
-  const toggleAutomaticSignature = async (enabled: boolean) => {
-    if (signatureSaving || enabled && !appSettings.whatsapp?.enabled) return;
+  const toggleSignature = async (kind: 'auto' | 'manual', enabled: boolean) => {
+    if (signatureSaving || kind === 'auto' && enabled && !appSettings.whatsapp?.enabled) return;
     setSignatureSaving(true); setSignatureNotice(''); setSignatureError('');
     try {
-      await onUpdateSettings({ ...appSettings, contractSigning: { ...appSettings.contractSigning, autoSendWhatsApp: enabled } }, true);
-      setSignatureNotice(enabled ? 'Автоматическая отправка включена.' : 'Автоматическая отправка выключена.');
+      const contractSigning = { ...appSettings.contractSigning,
+        ...(kind === 'auto' ? { autoSendWhatsApp: enabled } : { manualShareWhatsApp: enabled }),
+        ...(enabled ? (kind === 'auto' ? { manualShareWhatsApp: false } : { autoSendWhatsApp: false }) : {}),
+      };
+      await onUpdateSettings({ ...appSettings, contractSigning }, true);
+      setSignatureNotice(kind === 'auto'
+        ? enabled ? 'Автоматическая отправка включена.' : 'Автоматическая отправка выключена.'
+        : enabled ? 'Ручная отправка включена. Кнопка появится после оформления договора.' : 'Ручная отправка выключена.');
     } catch (error: any) {
       setSignatureError(error?.message || 'Не удалось сохранить настройку. Повторите позже.');
     } finally { setSignatureSaving(false); }
@@ -616,12 +624,15 @@ const Integrations: React.FC<IntegrationsProps> = ({
         </SheetSection>
       )}
 
-      <SheetSection title="Подписание договоров" hint="Настройка сохраняется сразу. Уже оформленные договоры не рассылаются.">
+      <SheetSection title="Подписание договоров" hint="Режимы включаются по отдельности. Настройка сохраняется сразу; старые договоры не рассылаются.">
         <SheetToggle label="Автоматически отправлять на подпись"
           description="После сохранения каждого нового договора рассрочки клиент получит в WhatsApp персональную ссылку. Без SMS и регистрации."
-          checked={autoSignatureEnabled} onChange={toggleAutomaticSignature} tone="indigo"
+          checked={autoSignatureEnabled} onChange={enabled => toggleSignature('auto', enabled)} tone="indigo"
           disabled={signatureSaving || (!appSettings.whatsapp?.enabled && !autoSignatureEnabled)} />
         {!appSettings.whatsapp?.enabled && <p className="px-4 pb-3 text-xs text-slate-500 dark:text-slate-400">{autoSignatureEnabled ? 'Автоотправка приостановлена: подключите WhatsApp.' : 'Подключите WhatsApp, чтобы включить автоотправку.'}</p>}
+        <SheetToggle label="Отправлять вручную через WhatsApp"
+          description="После оформления появится кнопка «Отправить на подпись». Она откроет чат клиента с готовым текстом и ссылкой. Подключать номер к сервису не требуется."
+          checked={manualSignatureEnabled} onChange={enabled => toggleSignature('manual', enabled)} tone="indigo" disabled={signatureSaving} />
         {signatureSaving && <p role="status" className="px-4 pb-3 text-xs text-slate-500 dark:text-slate-400">Сохраняем настройку…</p>}
         {signatureNotice && <p role="status" className="px-4 pb-3 text-xs text-indigo-600 dark:text-indigo-300">{signatureNotice}</p>}
         {signatureError && <p role="alert" className="px-4 pb-3 text-sm text-rose-600 dark:text-rose-400">{signatureError}</p>}

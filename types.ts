@@ -923,7 +923,7 @@ export interface AppSettings {
   sellerPhone?: string;
   whatsapp?: WhatsAppSettings;
   /** Общая настройка: автоматически отправлять на подпись новые договоры рассрочки. */
-  contractSigning?: { autoSendWhatsApp?: boolean };
+  contractSigning?: { autoSendWhatsApp?: boolean; manualShareWhatsApp?: boolean };
   calculator?: CalculatorSettings;
   theme?: 'PURPLE' | 'BLUE' | 'GREEN' | 'BLACK';
   showCents?: boolean;

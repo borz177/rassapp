@@ -1,7 +1,7 @@
 import { API_URL } from './api';
 import { offlineStorage, sessionOwnerId } from './offlineStorage';
 import { saveContractPdf } from '../src/contractPdf';
-import type { SigningRequest } from '../src/contractSigning';
+import type { SigningRequest, SigningChatShare } from '../src/contractSigning';
 const request=async(path:string,body?:BodyInit)=>{
   const token=localStorage.getItem('token');if(!token)throw new Error('Войдите в аккаунт заново.');
   let response:Response;
@@ -26,4 +26,5 @@ export const contractSigningApi={
   async download(id:string,signed:boolean){const blob=await(await request('/requests/'+encodeURIComponent(id)+'/'+(signed?'signed':'original'))).blob();await saveContractPdf(blob,signed?'Договор с подтверждением подписи.pdf':'Договор.pdf');},
   revoke:async(id:string)=>(await request('/requests/'+encodeURIComponent(id)+'/revoke',new FormData())).json(),
   send:async(id:string)=>(await request('/requests/'+encodeURIComponent(id)+'/send',new FormData())).json(),
+  share:async(id:string):Promise<SigningChatShare>=>(await request('/requests/'+encodeURIComponent(id)+'/share',new FormData())).json(),
 };

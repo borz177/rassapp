@@ -4,6 +4,8 @@ const {pathToFileURL}=require('node:url');
 const {createStorage}=require('./storage');
 const {signatureStrokes}=require('./pdf');
 const {validatePdfTask,signedPdfTask}=require('./pdfTasks');
+const {signingMessage}=require('./message');
+const {normalizePhone}=require('../phone-utils');
 const problem=(status,message)=>Object.assign(new Error(message),{status});
 const shared=()=>import(pathToFileURL(path.resolve(__dirname,'../../shared/contractSigning.js')).href);
 function createSigningService({pool,directory=path.resolve(__dirname,'../.private/contract-signing-files'),keyFile=process.env.CONTRACT_SIGNING_KEY_FILE||path.resolve(__dirname,'../.private/contract-signing.key'),key,publicOrigin='https://rassrochka.pro',waTransport,buildSignedPdf=signedPdfTask}) {
@@ -66,6 +68,8 @@ function createSigningService({pool,directory=path.resolve(__dirname,'../.privat
   }
   async function enqueue(row,retryFailed=false) {
     if(row.status!=='pending'||expires(row)||!waTransport)return;
+    if((await source(pool,row.owner_id,row.sale_id)).settings.contractSigning?.manualShareWhatsApp===true)
+      return {status:'manual',message:'Выбрана ручная отправка через чат WhatsApp.'};
     if(row.wa_job_id){
       const previous=await delivery(row);
       // Неизвестный результат может означать уже доставленное сообщение.
@@ -190,23 +194,35 @@ function createSigningService({pool,directory=path.resolve(__dirname,'../.privat
     await ensure();
     const row=(await pool.query('SELECT * FROM contract_signing_requests WHERE id=$1 AND owner_id=$2',[id,owner])).rows[0];
     if(!row||row.status!=='pending'||expires(row)||!await isCurrent(pool,row))return {skip:'Ссылка на подписание больше не актуальна'};
+    const current=await source(pool,owner,row.sale_id);
+    if(current.settings.contractSigning?.manualShareWhatsApp===true)return {skip:'Выбрана ручная отправка через чат WhatsApp'};
     const meta=await metadata(row);
     // Персональная ссылка раскрывается только непосредственно перед HTTP-отправкой.
     // В wa_outbox остаётся идентификатор, а не ключ доступа к договору.
-    const line=value=>String(value??'').replace(/[\r\n\t]+/g,' ').replace(/\*/g,'').trim();
-    const rawDate=meta.source?.sale?.startDate,date=rawDate?new Date(rawDate):null;
-    const dateLabel=date&&Number.isFinite(date.getTime())
-      ?new Intl.DateTimeFormat('ru-RU',{day:'2-digit',month:'2-digit',year:'numeric',timeZone:'Europe/Moscow'}).format(date):'';
-    const customer=line(meta.customerName),product=line(meta.source?.sale?.productName);
-    return {message:[
-      '📝 *Подписание договора*',line(meta.companyName),'',
-      `Договор № *${line(meta.number)}*${dateLabel?' от *'+dateLabel+'*':''}`,
-      ...(customer?['Клиент: '+customer]:[]),...(product?['Товар: '+product]:[]),'',
-      'Откройте документ, проверьте условия и график платежей. Если всё верно, поставьте подпись:',
-      `${publicOrigin.replace(/\/$/,'')}/sign#${meta.token}`,'',
-      'После подписания вы сможете скачать PDF с подтверждением подписи.','',
-      'Ссылка персональная. Не пересылайте её другим.',
-    ].join('\n')};
+    return {message:signingMessage(meta,publicOrigin)};
+  }
+  async function manualShare(owner,id) {
+    await ensure();const db=await pool.connect();
+    try{
+      await db.query('BEGIN');await db.query("SET LOCAL lock_timeout='8s'");
+      // Согласуем смену способа отправки с тем же замком, что использует очередь.
+      const locked=(await db.query('SELECT pg_try_advisory_xact_lock(1843201,hashtext($1)) AS locked',[owner])).rows[0].locked;
+      if(!locked)throw problem(409,'Сейчас выполняется отправка WhatsApp. Повторите через несколько секунд.');
+      const row=(await db.query('SELECT * FROM contract_signing_requests WHERE owner_id=$1 AND id=$2 FOR UPDATE',[owner,id])).rows[0];
+      if(!row||row.status!=='pending'||expires(row)||!await isCurrent(db,row))throw problem(409,'Создайте актуальную ссылку для подписания.');
+      const meta=await metadata(row),phone=normalizePhone(meta.source.customer.phone).phone;
+      if(!phone)throw problem(400,'Проверьте телефон в карточке клиента и создайте актуальную ссылку.');
+      let warning='';
+      if(row.wa_job_id){
+        const job=(await db.query('SELECT state FROM wa_outbox WHERE user_id=$1 AND id=$2 FOR UPDATE',[owner,row.wa_job_id])).rows[0];
+        if(job?.state==='sending')throw problem(409,'Ссылка уже отправляется. Дождитесь результата и проверьте чат.');
+        if(job?.state==='queued')await db.query("UPDATE wa_outbox SET state='skipped',reason='Выбрана ручная отправка через чат WhatsApp' WHERE user_id=$1 AND id=$2 AND state='queued'",[owner,row.wa_job_id]);
+        if(job&&['sent','unknown'].includes(job.state))warning='Проверьте чат: эта ссылка могла быть отправлена ранее.';
+      }
+      const message=signingMessage(meta,publicOrigin);
+      await db.query('COMMIT');
+      return {message,phone,customerName:meta.customerName,number:meta.number,warning,chatUrl:`https://wa.me/${phone}?text=${encodeURIComponent(message)}`};
+    }catch(error){await db.query('ROLLBACK').catch(()=>{});throw error;}finally{db.release();}
   }
   async function summaries(owner,ids) {
     await ensure();
@@ -225,6 +241,6 @@ function createSigningService({pool,directory=path.resolve(__dirname,'../.privat
       items.push({saleId:row.sale_id,status:state,current,version:row.version,signedAt:row.signed_at});}
     return {items};
   }
-  return {ensure,source,create,status,summaries,publicInfo,document,review,sign,ownerDocument,revoke,retrySend,prepareDelivery,storage};
+  return {ensure,source,create,status,summaries,publicInfo,document,review,sign,ownerDocument,revoke,retrySend,prepareDelivery,manualShare,storage};
 }
 module.exports={createSigningService};

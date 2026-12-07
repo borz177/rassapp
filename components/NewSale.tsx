@@ -26,7 +26,7 @@ import { appConfirm } from '../src/dialogs';
 import { useKeyboardAvoidance } from '../src/keyboard';
 
 import CustomerWatchlistHint, { type WatchlistCheckAccess } from './CustomerWatchlistHint';
-import { shouldAutoSendSigningLink } from '../shared/contractSigning.js';
+import { shouldAutoSendSigningLink, isContractSigningEnabled, signingSendMode } from '../shared/contractSigning.js';
 const ContractSigningSheet = React.lazy(() => import('./ContractSigningSheet'));
 
 interface NewSaleProps {
@@ -122,6 +122,7 @@ const NewSale: React.FC<NewSaleProps> = ({
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [showSigningSheet, setShowSigningSheet] = useState(false);
   const [automaticSignature, setAutomaticSignature] = useState(false);
+  const [openManualSignature, setOpenManualSignature] = useState(false);
   const [showWhatsAppConfirmModal, setShowWhatsAppConfirmModal] = useState(false);
   const [isSendingWhatsApp, setIsSendingWhatsApp] = useState(false);
   const [sendStage, setSendStage] = useState<SendStage>('idle');
@@ -789,6 +790,7 @@ if (mode === 'CASH') {
       setShowConfirmModal(false);
       const autoSign = shouldAutoSendSigningLink(appSettings, { isNew: !formData.id, kind: mode });
       setAutomaticSignature(autoSign);
+      setOpenManualSignature(false);
       setShowSuccessModal(!autoSign);
       if (autoSign) setShowSigningSheet(true);
       newSaleIdRef.current = null; // следующий договор — уже новый
@@ -1635,8 +1637,8 @@ if (mode === 'CASH') {
                 <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">Сделка оформлена и сохранена.</p>
               </div>
               <div className="flex flex-col gap-3 animate-stage-in" style={{ animationDelay: '0.7s' }}>
-                <button type="button" onClick={() => { setShowSuccessModal(false); setShowSigningSheet(true); }}
-                        className="btn-press w-full rounded-xl bg-blue-600 py-3 font-bold text-white">Отправить на подпись</button>
+                {createdSale?.type === 'INSTALLMENT' && isContractSigningEnabled(appSettings) && <button type="button" onClick={() => { setShowSuccessModal(false); setOpenManualSignature(signingSendMode(appSettings)==='manual'); setShowSigningSheet(true); }}
+                        className="btn-press w-full rounded-xl bg-blue-600 py-3 font-bold text-white">Отправить на подпись</button>}
                 <button onClick={handlePrintContract}
                         className="btn-press w-full py-3 bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-xl hover:bg-slate-200 dark:hover:bg-slate-600 flex items-center justify-center gap-2">{ICONS.File} Печать
                   договора
@@ -1660,12 +1662,12 @@ if (mode === 'CASH') {
 
       {showSigningSheet && createdSale && selectedCustomer && <React.Suspense fallback={<div className="fixed inset-0 z-modal bg-slate-900/40" />}>
         <ContractSigningSheet context={{ sale: createdSale, sales, customers, appSettings, user, contractTemplatesAllowed }}
-          autoCreate={automaticSignature}
+          autoCreate={automaticSignature} autoOpenChat={openManualSignature}
           prepare={async () => {
             if (selectedCustomer.id !== createdSale.customerId) throw new Error('Клиент формы изменился. Откройте сохранённый договор из списка для отправки на подпись.');
             return { blob: await generatePDFBlob(), number: contractNumberFor(sales, createdSale, customers) || '' };
           }}
-          onClose={() => { setShowSigningSheet(false); setAutomaticSignature(false); setShowSuccessModal(true); }} />
+          onClose={() => { setShowSigningSheet(false); setAutomaticSignature(false); setOpenManualSignature(false); setShowSuccessModal(true); }} />
       </React.Suspense>}
 
       {/* 🔔 МОДАЛЬНОЕ ОКНО ПОДТВЕРЖДЕНИЯ ОТПРАВКИ В WHATSAPP */}

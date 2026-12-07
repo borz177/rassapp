@@ -9,6 +9,9 @@ export interface SigningRequest {
   delivery?: {status: string; message?: string|null}|null;
 }
 export type SignatureStrokes = number[][][];
+export interface SigningChatShare {
+  message: string; phone: string; customerName: string; number: string; warning: string; chatUrl: string;
+}
 export const signingLabel = (request: SigningRequest) => request.status==='signed'
   ? request.current?'Подписано':'Подписана предыдущая версия'
   : ({pending:'Ожидает подписи',expired:'Ссылка истекла',revoked:'Ссылка отозвана',outdated:'Условия изменились'}[request.status]);

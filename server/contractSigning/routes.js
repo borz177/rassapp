@@ -58,6 +58,10 @@ function registerContractSigningRoutes(app,{pool,auth,checkEmployeeWriteAccess,g
     if(!(await checkFeatureAccess(owner,'whatsapp')).allowed)throw Object.assign(new Error('WhatsApp недоступен на этом тарифе.'),{status:403});
     res.json(await signing.retrySend(owner,req.params.id));
   }));
+  // Открытие личного чата не использует подключение или платную отправку сервиса.
+  router.post('/requests/:id/share',auth,creations,action(async(req,res)=>{
+    res.json(await signing.manualShare(await accessId(req,req.params.id,true),req.params.id));
+  }));
   const publicRouter=express.Router();publicRouter.use(limiter);
   publicRouter.use((req,res,next)=>express.json({limit:'192kb'})(req,res,error=>{
     if(error)return res.status(error.type==='entity.too.large'?413:400).json({error:'Передайте небольшую корректную подпись.'});

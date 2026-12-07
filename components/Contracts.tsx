@@ -1,4 +1,5 @@
 import CopyablePhone from './CopyablePhone';
+import { isContractSigningEnabled } from '../shared/contractSigning.js';
 import React, { useMemo, useRef, useState, useEffect, lazy, Suspense } from 'react';
 import { useProgressiveList } from '../src/hooks/useProgressiveList';
 import Sheet from './Sheet';
@@ -257,7 +258,7 @@ const handleSendReminder = async () => {
         </div>
 
         <div className="p-4 space-y-3 overflow-y-auto flex-1">
-          {appSettings?.contractSigning?.autoSendWhatsApp === true && signingContext?.user && signingContext.user.role !== 'investor' && <Suspense fallback={null}>
+          {isContractSigningEnabled(appSettings) && signingContext?.user && signingContext.user.role !== 'investor' && <Suspense fallback={null}>
             <ContractSigningPanel context={{ ...signingContext, sale }} readOnly={readOnly}/>
           </Suspense>}
           <div className="bg-slate-50 dark:bg-slate-700/50 p-3 rounded-xl">

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {shouldAutoSendSigningLink,signingSource,stableSigningJson} from '../shared/contractSigning.js';
+import {shouldAutoSendSigningLink,signingSource,stableSigningJson,signingSendMode,isContractSigningEnabled} from '../shared/contractSigning.js';
 const settings={companyName:'Синтетическая компания',whatsapp:{enabled:true,provider:'builtin',idInstance:'test',apiTokenInstance:'test',reminderDays:[0]},contractSigning:{autoSendWhatsApp:true}};
 test('общий переключатель включает отправку всех новых рассрочек и выключает её без изменения подключения',()=>{
  const before=structuredClone(settings);
@@ -23,4 +23,14 @@ test('переключатель не изменяет подписываемы�
  const before=structuredClone({sale,customer,settings});
  const active=stableSigningJson(signingSource(sale,customer,settings)),disabled=stableSigningJson(signingSource(sale,customer,{...settings,contractSigning:{autoSendWhatsApp:false}}));
  assert.equal(active,disabled);assert.deepEqual({sale,customer,settings},before);
+});
+test('ручной режим доступен без подключения и имеет приоритет без автоматических сообщений',()=>{
+ const manual={...settings,whatsapp:{enabled:false},contractSigning:{manualShareWhatsApp:true,autoSendWhatsApp:true}};
+ assert.equal(signingSendMode(manual),'manual');assert.equal(isContractSigningEnabled(manual),true);
+ assert.equal(shouldAutoSendSigningLink(manual,{isNew:true,kind:'INSTALLMENT'}),false);
+ assert.equal(shouldAutoSendSigningLink({...manual,whatsapp:{enabled:true}},{isNew:true,kind:'INSTALLMENT'}),false);
+ assert.equal(signingSendMode({}),'off');assert.equal(isContractSigningEnabled(undefined),false);
+ assert.equal(signingSendMode(settings),'auto');
+ const sale={id:'s',customerId:'c',totalAmount:100,paymentPlan:[]},customer={id:'c'};
+ assert.equal(stableSigningJson(signingSource(sale,customer,manual)),stableSigningJson(signingSource(sale,customer,settings)));
 });

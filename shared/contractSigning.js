@@ -2,10 +2,16 @@
 const pick = (value, fields) => Object.fromEntries(fields.map(key => [key, value?.[key] ?? null]));
 export const SIGNING_CONSENT_VERSION = 'personal-link-signature-v1';
 export const SIGNING_CONSENT = 'Я ознакомился с договором и графиком платежей и подтверждаю согласие с их условиями. Подпись выполнена мной.';
+/** Ручной режим имеет приоритет и никогда не запускает серверную рассылку. */
+export function signingSendMode(settings) {
+  if (settings?.contractSigning?.manualShareWhatsApp === true) return 'manual';
+  return settings?.contractSigning?.autoSendWhatsApp === true ? 'auto' : 'off';
+}
+export const isContractSigningEnabled = settings => signingSendMode(settings) !== 'off';
 /** Настройка аккаунта; правки и старые договоры не вызывают новую отправку. */
 export function shouldAutoSendSigningLink(settings, { isNew, kind }) {
   return isNew === true && kind === 'INSTALLMENT'
-    && settings?.contractSigning?.autoSendWhatsApp === true && settings?.whatsapp?.enabled === true;
+    && signingSendMode(settings) === 'auto' && settings?.whatsapp?.enabled === true;
 }
 export function signingSource(sale, customer, settings) {
   return {

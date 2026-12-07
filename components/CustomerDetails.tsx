@@ -1,4 +1,5 @@
 import CopyablePhone from './CopyablePhone';
+import { isContractSigningEnabled } from '../shared/contractSigning.js';
 import React, { useState, useMemo, useEffect, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import SaleActionsMenu from './SaleActionsMenu';
@@ -445,7 +446,7 @@ ${customer.name}!
                     </div>
                 </div>
 
-                {appSettings.contractSigning?.autoSendWhatsApp === true && user && user.role !== 'investor' && <Suspense fallback={null}><ContractSigningPanel
+                {isContractSigningEnabled(appSettings) && user && user.role !== 'investor' && <Suspense fallback={null}><ContractSigningPanel
                     context={{ sale: selectedSale, sales, customers: [customer], appSettings, user, contractTemplatesAllowed }}
                 /></Suspense>}
 
