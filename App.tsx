@@ -22,6 +22,7 @@ import SelectionList from './components/SelectionList';
 import Products from './components/Products';
 import Customers from './components/Customers';
 import CustomerDetails from './components/CustomerDetails';
+import ReleaseNotesSheet from './components/ReleaseNotesSheet';
 import InvestorDetails from './components/InvestorDetails';
 import Employees from './components/Employees';
 import EmployeeActivity from './components/EmployeeActivity';
@@ -257,7 +258,14 @@ const isApiDocs = path === "/api" || path === "/api/"
   const [showNotificationsPanel, setShowNotificationsPanel] = useState(false);
 
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
-  const [showTemplateUpdateModal, setShowTemplateUpdateModal] = useState(false);
+  const [showReleaseNotes, setShowReleaseNotes] = useState(false);
+  const releaseNotesKey = user ? `release_notes_signing_20261207_v1:${user.id}` : null;
+  const dismissReleaseNotes = () => {
+    if (releaseNotesKey) {
+      try { localStorage.setItem(releaseNotesKey, '1'); } catch { /* без хранилища просто закроем */ }
+    }
+    setShowReleaseNotes(false);
+  };
   // Когда данные последний раз реально доехали с сервера. Нужен ровно для
   // подписи «обновлено N назад»: без неё непонятно, свежее ли то, что на экране.
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
@@ -1030,12 +1038,12 @@ useEffect(() => {
 // чтобы не пересоздавать нативный listener на каждый чих (currentView меняется очень часто).
 const backHandlerStateRef = useRef({
   showSupportChat, showNotification,
-  showTemplateUpdateModal, showBlockedDeleteModal, showDeleteConfirm, currentView
+  showReleaseNotes, dismissReleaseNotes, showBlockedDeleteModal, showDeleteConfirm, currentView
 });
 useEffect(() => {
   backHandlerStateRef.current = {
     showSupportChat, showNotification,
-    showTemplateUpdateModal, showBlockedDeleteModal, showDeleteConfirm, currentView
+    showReleaseNotes, dismissReleaseNotes, showBlockedDeleteModal, showDeleteConfirm, currentView
   };
 });
 
@@ -1050,7 +1058,7 @@ useEffect(() => {
 
     if (s.showSupportChat) { setShowSupportChat(false); return; }
     if (s.showNotification) { setShowNotification(false); return; }
-    if (s.showTemplateUpdateModal) { setShowTemplateUpdateModal(false); return; }
+    if (s.showReleaseNotes) { s.dismissReleaseNotes(); return; }
     if (s.showBlockedDeleteModal) { setShowBlockedDeleteModal(null); return; }
     if (s.showDeleteConfirm) { setShowDeleteConfirm(null); return; }
 
@@ -1277,16 +1285,14 @@ useEffect(() => {
 
 
 useEffect(() => {
-  if (!showWatchlist || isPublicMode) return;
-
-  const STORAGE_KEY = 'watchlist_update_notice_v1';
-  let seen = false;
-  try { seen = !!localStorage.getItem(STORAGE_KEY); } catch { /* без хранилища — покажем */ }
-  if (!seen) {
-    setShowTemplateUpdateModal(true);
-    try { localStorage.setItem(STORAGE_KEY, String(Date.now())); } catch { /* переживём */ }
+  if (!releaseNotesKey || user?.role === 'investor' || isPublicMode || showSplash || isLoading) {
+    setShowReleaseNotes(false);
+    return;
   }
-}, [showWatchlist, isPublicMode]);
+  let seen = false;
+  try { seen = !!localStorage.getItem(releaseNotesKey); } catch { /* без хранилища — покажем */ }
+  setShowReleaseNotes(!seen);
+}, [releaseNotesKey, user?.role, isPublicMode, showSplash, isLoading]);
 
 
 
@@ -5315,6 +5321,7 @@ if (!user && !showSplash) {
                                        initialSaleId={initialSaleIdForDetails} initialSaleDirect={initialSaleDirect} appSettings={appSettings} user={user}
                                        watchlistStatus={watchlistStatus}
                                        onDeleteSale={handleDeleteSale}
+                                       onEditSale={handleStartEditSale}
                                        contractTemplatesAllowed={checkAccess('CONTRACT_TEMPLATES')}
                                        retailSales={retailSales} onInitiateRetailPayment={handleInitiateRetailPayment}
                                        onCreateTask={checkAccess("TASKS") ? handleCreateTaskFor : undefined}/>
@@ -6434,34 +6441,7 @@ if (!user && !showSplash) {
 
 
 
-{showTemplateUpdateModal && (
-  <div
-    className="fixed inset-0 z-[99999] flex items-center justify-center p-5 bg-slate-900/50 backdrop-blur-sm animate-modal-fade-in"
-    onClick={() => setShowTemplateUpdateModal(false)}
-  >
-    <div
-      role="dialog"
-      aria-label="Объявление"
-      className="bg-white dark:bg-slate-900 w-full max-w-sm rounded-[28px] shadow-2xl ring-1 ring-slate-200/70 dark:ring-slate-800 overflow-hidden animate-dialog-in"
-      onClick={e => e.stopPropagation()}
-    >
-      <div className="px-6 pt-7 pb-6">
-        <h3 className="text-[24px] font-bold leading-tight tracking-tight text-slate-900 dark:text-white">
-          Чёрный список
-        </h3>
-        <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-          В меню появился раздел «Чёрный список». Если у вас есть доступ, вы можете проверить клиента по ФИО и году рождения.
-          При оформлении договора приложение подскажет, если найдёт возможное совпадение.
-        </p>
-
-        <button onClick={() => setShowTemplateUpdateModal(false)}
-                className="mt-7 w-full h-12 bg-violet-600 text-white text-[15px] font-semibold rounded-2xl active:scale-[0.98] transition-transform">
-          Понятно
-        </button>
-      </div>
-    </div>
-  </div>
-)}
+{showReleaseNotes && <ReleaseNotesSheet onClose={dismissReleaseNotes} />}
 
 
 

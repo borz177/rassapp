@@ -3,7 +3,7 @@ import { isContractSigningEnabled } from '../shared/contractSigning.js';
 import React, { useState, useMemo, useEffect, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import SaleActionsMenu from './SaleActionsMenu';
-import { UserX } from 'lucide-react';
+import { MessageCircle, Printer, UserX } from 'lucide-react';
 import { watchlistCanRequestAccess, watchlistCanSubmit, type WatchlistStatus } from '../src/watchlist';
 import {Customer, Sale, Payment, Account, Investor, AppSettings, CustomerDocument, User, Supplier, Task, RetailSale} from '../types';
 import { ICONS } from '../constants';
@@ -15,6 +15,7 @@ import { formatCurrency, formatDate, normalizePhoneForWhatsApp, retailCashIn, re
 import { fundingShares } from '../src/funding';
 import { offlineStorage } from '../services/offlineStorage';
 import { api, API_URL } from '../services/api';
+import { printContract } from './contractPrint';
 
 const WatchlistQuickAddSheet = lazy(() => import('./WatchlistQuickAddSheet'));
 const ContractSigningPanel = lazy(() => import('./ContractSigningPanel'));
@@ -43,6 +44,8 @@ interface CustomerDetailsProps {
   onCreateTask?: (draft: Partial<Task>) => void;
   /** Удаление договора из карточки клиента. Без него пункта в меню нет. */
   onDeleteSale?: (saleId: string) => void | Promise<void>;
+  /** Та же форма редактирования, что в общем списке договоров. */
+  onEditSale?: (sale: Sale) => void;
   /** Вторая печатная форма доступна со «Стандарта» */
   contractTemplatesAllowed?: boolean;
   /** Покупки клиента в магазине. Пусто, когда магазин выключен. */
@@ -58,7 +61,7 @@ const CustomerDetails: React.FC<CustomerDetailsProps> = ({
     customer, customers, sales, accounts, investors, appSettings, onBack,
     onInitiatePayment, onUndoPayment, onEditPayment, onUpdateCustomer,
     initialSaleId, initialSaleDirect = true, onDeleteCustomer, user, watchlistStatus, suppliers, onPaySupplier, onCreateTask,
-    onDeleteSale, contractTemplatesAllowed,
+    onDeleteSale, onEditSale, contractTemplatesAllowed,
     retailSales = [], onInitiateRetailPayment
 }) => {
     const supplierList: Supplier[] = suppliers || [];
@@ -70,6 +73,7 @@ const CustomerDetails: React.FC<CustomerDetailsProps> = ({
     useEffect(() => { if (!canWatchlist) setWatchlistOpen(false); }, [canWatchlist]);
     const [activeTab, setActiveTab] = useState<'INFO' | 'INSTALLMENTS' | 'HISTORY'>('INFO');
     const [selectedSaleId, setSelectedSaleId] = useState<string | null>(null);
+    const [printError, setPrintError] = useState('');
     const [showEditModal, setShowEditModal] = useState(false);
     const [showDocumentsModal, setShowDocumentsModal] = useState(false);
     const [editingPayment, setEditingPayment] = useState<Payment | null>(null);
@@ -97,6 +101,8 @@ const CustomerDetails: React.FC<CustomerDetailsProps> = ({
     useEffect(() => {
         setShowActionsMenu(false);
     }, [activeTab]);
+
+    useEffect(() => setPrintError(''), [selectedSaleId]);
 
 
     const customerSales = Array.isArray(sales) ? sales.filter(s => s.customerId === customer.id) : [];
@@ -420,33 +426,9 @@ ${customer.name}!
 
         return (
             <div className="space-y-4 animate-fade-in pb-20 relative">
-                <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-4 pt-2">
-                    <div className="flex items-center gap-3">
-                        <TopBarBack onClick={close} />
-                        <h2 className="text-xl font-bold text-slate-800 dark:text-white truncate">{selectedSale.productName}</h2>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                        <button onClick={handleSendSaleReminder} className="bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 px-3 py-2 rounded-lg font-semibold text-sm flex items-center gap-2">
-                            {ICONS.Send} WhatsApp
-                        </button>
-                        {/* Из поиска договор открывается сразу этой страницей — печать и
-                            удаление должны быть здесь, а не только в списке рассрочек. */}
-                        <SaleActionsMenu
-                            sale={selectedSale}
-                            sales={sales}
-                            customer={customer}
-                            customers={customers}
-                            appSettings={appSettings}
-                            user={user}
-                            contractTemplatesAllowed={contractTemplatesAllowed}
-                            onAddToWatchlist={canWatchlist ? () => setWatchlistOpen(true) : undefined}
-                            onDeleteSale={onDeleteSale && (async (saleId: string) => {
-                                await onDeleteSale(saleId);
-                                // Договора больше нет — страницу оставлять нельзя.
-                                setSelectedSaleId(null);
-                            })}
-                        />
-                    </div>
+                <div className="flex items-center gap-3 border-b border-slate-200 dark:border-slate-700 pb-4 pt-2">
+                    <TopBarBack onClick={close} />
+                    <h2 className="min-w-0 truncate text-xl font-bold text-slate-800 dark:text-white">{selectedSale.productName}</h2>
                 </div>
 
                 {isContractSigningEnabled(appSettings) && user && user.role !== 'investor' && <Suspense fallback={null}><ContractSigningPanel
@@ -591,6 +573,23 @@ ${customer.name}!
                     );
                 })()}
 
+                <div role="group" aria-label="Печать и отправка договора" className="grid grid-cols-2 gap-3">
+                    <button type="button" onClick={async () => {
+                        setPrintError('');
+                        try {
+                            await printContract({ sale: selectedSale, sales, customers, appSettings, user, contractTemplatesAllowed });
+                        } catch (error: any) {
+                            setPrintError(error?.message || 'Не удалось открыть договор для печати. Повторите ещё раз.');
+                        }
+                    }} className="flex min-h-12 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm font-semibold leading-tight text-slate-700 shadow-sm active:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:active:bg-slate-700">
+                        <Printer size={18} className="shrink-0"/><span>Печать договора</span>
+                    </button>
+                    <button type="button" onClick={handleSendSaleReminder} className="flex min-h-12 items-center justify-center gap-2 rounded-xl border border-emerald-600 bg-emerald-600 px-3 py-3 text-sm font-semibold leading-tight text-white shadow-sm active:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500">
+                        <MessageCircle size={18} className="shrink-0"/><span>WhatsApp</span>
+                    </button>
+                </div>
+                {printError && <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">{printError}</p>}
+
                 <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-100 dark:border-slate-700 overflow-hidden">
                     <div className="p-4 border-b border-slate-100 dark:border-slate-700 bg-emerald-50/50 dark:bg-emerald-900/20 flex justify-between items-center">
                         <h3 className="font-bold text-emerald-800 dark:text-emerald-300">История поступлений</h3>
@@ -717,7 +716,7 @@ ${customer.name}!
 
     return (
         <>
-        <div className="space-y-4 animate-fade-in pb-20">
+        <div className="space-y-4 animate-fade-in pb-20" inert={!!selectedSale} aria-hidden={selectedSale ? true : undefined}>
             <div className="flex items-center gap-3 border-b border-slate-200 dark:border-slate-700 pb-4 pt-2">
                 <TopBarBack onClick={onBack} />
                 <h2 className="flex-1 text-xl font-bold text-slate-800 dark:text-white truncate">{customer.name}</h2>
@@ -1005,6 +1004,7 @@ ${customer.name}!
                                             contractTemplatesAllowed={contractTemplatesAllowed}
                                             onAddToWatchlist={canWatchlist ? () => setWatchlistOpen(true) : undefined}
                                             onDeleteSale={onDeleteSale}
+                                            onEditSale={onEditSale}
                                         />
                                     </div>
                                 </div>

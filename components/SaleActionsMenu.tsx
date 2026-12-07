@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import Sheet from './Sheet';
 import { createPortal } from 'react-dom';
-import { Printer, Trash2, X, MoreVertical, UserX } from 'lucide-react';
+import { Edit3, Printer, Trash2, X, MoreVertical, UserX } from 'lucide-react';
 import { Sale, Customer, User, AppSettings } from '../types';
 import { printContract } from './contractPrint';
 
@@ -29,11 +29,12 @@ interface SaleActionsMenuProps {
   user?: User | null;
   contractTemplatesAllowed?: boolean;
   onDeleteSale?: (saleId: string) => void | Promise<void>;
+  onEditSale?: (sale: Sale) => void;
   onAddToWatchlist?: () => void;
 }
 
 const SaleActionsMenu: React.FC<SaleActionsMenuProps> = ({
-  sale, sales, customer, customers, appSettings, user, contractTemplatesAllowed, onDeleteSale, onAddToWatchlist,
+  sale, sales, customer, customers, appSettings, user, contractTemplatesAllowed, onDeleteSale, onEditSale, onAddToWatchlist,
 }) => {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -41,7 +42,8 @@ const SaleActionsMenu: React.FC<SaleActionsMenuProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const isEmployee = user?.role === 'employee';
-  const canDelete = !!onDeleteSale && (!isEmployee || !!user?.permissions?.canDelete);
+  const canDelete = !!onDeleteSale && user?.role !== 'investor' && (!isEmployee || !!user?.permissions?.canDelete);
+  const canEdit = !!onEditSale && user?.role !== 'investor' && (!isEmployee || !!user?.permissions?.canEdit);
 
   const print = () => {
     setOpen(false);
@@ -94,6 +96,11 @@ const SaleActionsMenu: React.FC<SaleActionsMenuProps> = ({
             </div>
 
             <div className="py-2">
+              {canEdit && <button type="button"
+                onClick={() => { setOpen(false); onEditSale?.(sale); }}
+                className="w-full text-left px-4 py-3.5 text-sm text-slate-700 dark:text-slate-300 flex items-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors">
+                <span className="text-slate-500 dark:text-slate-400"><Edit3 size={18}/></span><span>Редактировать</span>
+              </button>}
               <button
                 onClick={print}
                 className="w-full text-left px-4 py-3.5 text-sm text-slate-700 dark:text-slate-300 flex items-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"

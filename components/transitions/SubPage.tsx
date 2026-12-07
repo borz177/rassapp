@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useBackInterceptor } from './PagePush';
 
 interface SubPageProps {
@@ -37,11 +37,18 @@ const CLOSE_DURATION = 260;
  * же, откуда ушёл.
  */
 const SubPage: React.FC<SubPageProps> = ({ onClose, className = '', direct = false, children }) => {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [standalone, setStandalone] = useState(false);
   const [entered, setEntered] = useState(direct);
   const [closing, setClosing] = useState(false);
   // Синхронный замок: `closing` обновится только к следующей отрисовке, а
   // второй жест может прийти раньше и перезапустить уход с середины.
   const closingRef = useRef(false);
+
+  useLayoutEffect(() => {
+    // Вне PagePush нет боковой панели: подстраница занимает весь экран.
+    setStandalone(!rootRef.current?.parentElement?.closest('.page-push-layer'));
+  }, []);
 
   useEffect(() => {
     if (direct) return;
@@ -79,7 +86,8 @@ const SubPage: React.FC<SubPageProps> = ({ onClose, className = '', direct = fal
 
   return (
     <div
-      className={`page-push-layer bg-slate-50 dark:bg-slate-900 ${className}`}
+      ref={rootRef}
+      className={`page-push-layer${standalone ? ' page-push-standalone' : ''} bg-slate-50 dark:bg-slate-900 ${className}`}
       style={idle ? undefined : { transform: 'translateX(100%)', willChange: 'transform' }}
     >
       <div className="page-push-scroll page-push-scroll--tight max-w-7xl mx-auto p-4 md:p-10">

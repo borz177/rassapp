@@ -1073,6 +1073,10 @@ input, textarea, [contenteditable] {
        touch events fire on desktop anyway), so nothing about the mobile behavior changes. */
     transition-duration: 0s;
   }
+  /* Отступ под сайдбар нужен внутри PagePush; отдельный просмотр — во весь экран. */
+  .page-push-layer.page-push-standalone {
+    left: 0;
+  }
 }
 
 /* Стрелка «назад» рисуется порталом в верхней панели (слот #topbar-back-slot),
