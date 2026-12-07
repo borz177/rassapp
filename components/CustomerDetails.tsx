@@ -450,6 +450,7 @@ ${customer.name}!
                 </div>
 
                 {isContractSigningEnabled(appSettings) && user && user.role !== 'investor' && <Suspense fallback={null}><ContractSigningPanel
+                    key={selectedSale.id} collapsible
                     context={{ sale: selectedSale, sales, customers, appSettings, user, contractTemplatesAllowed }}
                 /></Suspense>}
 
