@@ -37,7 +37,8 @@ const contractRequest = /(?:оплат|вн[её]с|заплат|плат[её]�
 const afterZa = /(?:^|\s)за\s+([\p{L}][\p{L}\p{N}-]*)/iu;
 const calendarWord = /^(?:этот|прошл|текущ|весь|месяц|недел|январ|феврал|март|апрел|ма[йея]$|июн|июл|август|сентябр|октябр|ноябр|декабр)/iu;
 
-const refersToFocus = text => contractReference.test(text) || (personReference.test(text.trim()) && /(?:долг|долж|договор|остат|оплат|вн[её]с|плат|напомн|чек|график|клиент|телефон)/iu.test(text));
+const refersToFocus = text => /^(?:(?:а|теперь|тогда)\s+)*(?:ему|ей|его|е[её]|тот же|тот самый|этот договор)[\s.!?]*$/iu.test(text.trim())
+  || contractReference.test(text) || (personReference.test(text.trim()) && /(?:долг|долж|договор|остат|оплат|вн[её]с|плат|напомн|чек|график|клиент|телефон)/iu.test(text));
 const namesProduct = text => {
   const word = text.match(afterZa)?.[1];
   return !!word && !calendarWord.test(word);

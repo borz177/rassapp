@@ -14,7 +14,7 @@
 //    Правила, которые ослабляют защиты (подтверждения, порог, суммы), сервер
 //    отбрасывает в любом режиме.
 
-const REVIEW_MODEL = process.env.AI_REVIEW_MODEL || 'google/gemini-2.5-flash';
+const REVIEW_MODEL = process.env.AI_REVIEW_MODEL || require('./modelConfig').RECOVERY_MODEL;
 const MAX_LESSONS = 12;
 const MAX_LESSON_CHARS = 220;
 

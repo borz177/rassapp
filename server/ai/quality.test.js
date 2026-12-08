@@ -47,7 +47,7 @@ test('админский отчёт: календарные дни и время
     assert.equal(report.wishes[0].created_at.toISOString(),at.toISOString());assert.equal(report.lessons[0].created_at.toISOString(),at.toISOString());
     assert.equal(report.lastReviewAt.toISOString(),at.toISOString());assert.equal(report.autoApply,false);assert.equal(report.autoReviewMinSignals,3);
     assert.equal(report.pendingReview,2);assert.equal(report.lessons[0].status,'proposed');assert.equal(report.kindGroups.guard_bad_customer,'guard');
-    let calls=0;const args={staticPrompt:'Тест',callModel:async()=>{calls++;return{choices:[{message:{content:'{"lessons":[]}'}}]};}};
+    let calls=0;const args={staticPrompt:'Тест',callModel:async body=>{calls++;assert.equal(body.model,process.env.AI_REVIEW_MODEL||require('./modelConfig').RECOVERY_MODEL);return{choices:[{message:{content:'{"lessons":[]}'}}]};}};
     const skipped=await quality.review(args);assert.equal(skipped.skipped,true);assert.equal(skipped.cases,2);assert.equal(calls,0);
     const manual=await quality.review({...args,force:true});assert.equal(manual.cases,2);assert.equal(calls,1);assert.equal((await quality.report()).pendingReview,0);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM ai_lessons WHERE status='active'")).rows[0].n,0);

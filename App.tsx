@@ -1,4 +1,5 @@
 import type { AccountingAuditRequest } from './src/accountingAudit';
+import {passportPatchForDraft} from './src/assistantPassport';
 import { buildReportData } from './src/reportData';
 
 import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react';
@@ -4289,6 +4290,16 @@ const handleQuickAddCustomer = async (data: {
     const list: Customer[] = aiDataRef.current.customers;
     let customerId = draft.customerId && list.some((c: Customer) => c.id === draft.customerId) ? draft.customerId : '';
     if (!customerId && draft.newCustomer?.name) customerId = findSameCustomer(list, draft.newCustomer)?.id || '';
+    if(customerId&&draft.newCustomer){
+      const existing=list.find(c=>c.id===customerId);
+      if(existing){
+        const patch=passportPatchForDraft(existing,draft.newCustomer);
+        if(Object.keys(patch).length){
+          const saved=await api.saveItem('customers',{...existing,...patch});
+          updateList(setCustomers,saved,undefined,'customers');
+        }
+      }
+    }
     if (!customerId && draft.newCustomer?.name) {
       const nc = draft.newCustomer;
       const issued = [nc.passportIssuedBy, nc.passportIssueDate ? `дата выдачи ${nc.passportIssueDate}` : '', nc.passportDivisionCode ? `код ${nc.passportDivisionCode}` : ''].filter(Boolean).join(', ');

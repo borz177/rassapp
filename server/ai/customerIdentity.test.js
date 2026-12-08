@@ -172,7 +172,7 @@ test(
           for (const field of Object.keys(identity)) assert(tool.input[field], field + ' доступно модели');
           const r = await ask(
             'Добавь клиента с данными паспорта, телефон +79001234568',
-            [{ tool: 'create_customer', args: identity }, { content: 'Данные клиента — в карточке.' }],
+            [{content:JSON.stringify({documents:[{...identity,photo:1,role:'customer'}]})},{ tool: 'create_customer', args: identity }, { content: 'Данные клиента — в карточке.' }],
             { image: 'data:image/jpeg;base64,c3ludGhldGlj' }
           );
           const card = r.actions.find((a) => a.tool === 'create_customer');

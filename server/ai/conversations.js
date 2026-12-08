@@ -25,11 +25,19 @@ const createConversations = pool => {
   };
   const rows = async (userId, threadId) => (await pool.query(`SELECT * FROM (SELECT * FROM ai_turns WHERE user_id=$1 AND thread_id=$2 ORDER BY created_at DESC LIMIT 40) t ORDER BY created_at`, [userId,threadId])).rows;
   const history = async (userId, threadId) => {
-    const past = (await rows(userId,threadId)).filter(r => r.status === 'done' && r.result?.watchlistRequest !== true);
-    const ids = past.flatMap(r => (r.result?.actions || []).map(a => a.id));
+    const finished = (await rows(userId,threadId)).filter(r => ['done','failed'].includes(r.status) && r.result?.watchlistRequest !== true);
+    const past = finished.filter(r => r.status === 'done');
+    const ids = [...new Set(past.flatMap(r => [
+      ...(r.result?.actions || []).map(a => a.id),
+      ...(r.result?.workflowContext?.actionIds || []),
+      r.result?.workContext?.draftActionId,
+    ]).filter(id=>typeof id==='string' && id.length<=120))];
+    const turnIds = [...new Set(finished.flatMap(r=>[r.id,r.result?.workflowContext?.turnId]).filter(id=>typeof id==='string' && id.length<=120))];
     await actionStore.ready();
     await clientActions.ready();
-    const ledger = new Map((await pool.query('SELECT id,status,result,undo_result FROM ai_actions WHERE user_id=$1 AND id=ANY($2::text[])',[userId,ids])).rows.map(a=>[a.id,a]));
+    // У прервавшегося ответа карточка могла ещё не попасть в result. Ищем
+    // проведённые операции и по turnId, всегда в пределах владельца и ветки.
+    const ledger = new Map((await pool.query("SELECT id,status,result,undo_result,payload->>'turnId' AS turn_id FROM ai_actions WHERE user_id=$1 AND (id=ANY($2::text[]) OR payload->>'turnId'=ANY($3::text[]))",[userId,ids,turnIds])).rows.map(a=>[a.id,a]));
     const clients = new Map((await pool.query('SELECT id,status,result FROM ai_client_actions WHERE user_id=$1 AND id=ANY($2::text[])',[userId,ids])).rows.map(a=>[a.id,a]));
     const note = a => {
       const record = ledger.get(a.id) || clients.get(a.id);
@@ -42,10 +50,50 @@ const createConversations = pool => {
       if (a.kind === 'confirm') return `[Ждёт подтверждения: ${a.summary}]`;
       return '';
     };
-    return past.flatMap(r => [
+    const messages=past.flatMap(r => [
       { role:'user', text:[r.question,r.result?.heard].filter(Boolean).join('\n') },
-      { role:'assistant',text:[r.result?.reply || '',...(r.result?.actions || []).map(note)].filter(Boolean).join('\n') },
+      { role:'assistant',text:[r.result?.reply || '',...(r.result?.actions || []).map(note)].filter(Boolean).join('\n'), ...(r.result?.passportDocuments?.length?{passportDocuments:r.result.passportDocuments}:{}) },
     ]).slice(-12);
+    // Уточнения могут вытеснить первое фото из короткой переписки. Паспортные
+    // поля берём из последнего распознавания в этой беседе, без самого фото.
+    const passportState=[...past].reverse().find(r=>Array.isArray(r.result?.passportDocuments));
+    if(passportState&&messages.length)messages[messages.length-1].passportDocuments=passportState.result.passportDocuments;
+    const working = [...past].reverse().find(r=>r.result?.workContext !== undefined);
+    if (!messages.length && finished.length) messages.push({role:'assistant',text:'Предыдущий запрос прервался. Результат нужно проверить.'});
+    if (working && messages.length) {
+      const state = structuredClone(working.result.workContext);
+      const record = state?.draftActionId && clients.get(state.draftActionId);
+      // После сохранения/неопределённого результата прежний черновик нельзя
+      // незаметно превратить в ещё один договор.
+      if (record && record.status !== 'pending') {
+        delete state.draft; delete state.missing; delete state.draftActionId;
+        if (state.task?.name === 'prepare_contract') delete state.task;
+      }
+      messages[messages.length-1].workContext = state;
+    }
+    const latest = finished.at(-1);
+    if (latest && messages.length) {
+      const sourceId = latest.result?.workflowContext?.turnId || latest.id;
+      const source = finished.find(r=>r.id===sourceId)
+        || (await pool.query('SELECT status,result FROM ai_turns WHERE user_id=$1 AND thread_id=$2 AND id=$3',[userId,threadId,sourceId])).rows[0]
+        || {status:'failed'};
+      const records = [...ledger.values()].filter(r=>r.turn_id === sourceId);
+      const cards = source.result?.actions || [];
+      records.push(...cards.map(a=>clients.get(a.id) || ledger.get(a.id)).filter(Boolean));
+      records.push(...(latest.result?.workflowContext?.actionIds || []).map(id=>clients.get(id) || ledger.get(id)).filter(Boolean));
+      const uncertain = records.some(r=>['executing','undoing','uncertain','running'].includes(r.status));
+      messages[messages.length-1].workflowContext = {
+        turnId:sourceId,
+        actionIds:[...new Set([...cards.map(a=>a.id),...records.map(r=>r.id)])],
+        status:source.status,
+        uncertain,
+        done:records.some(r=>r.status==='done'),
+        failed:records.some(r=>r.status==='failed'),
+        stale:records.some(r=>['stale','cancelled','undone'].includes(r.status)),
+        pending:records.some(r=>r.status==='pending') || cards.some(a=>['confirm','contract_form','send_doc','reschedule','delete_contract'].includes(a.kind) && !clients.has(a.id) && !ledger.has(a.id)),
+      };
+    }
+    return messages;
   };
   const list = async userId => {
     const threadId = await thread(userId);
