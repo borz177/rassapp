@@ -25,6 +25,6 @@ export const createPublicSigningApi=(token:string)=>{
       return {blob:new Blob([bytes],{type:'application/pdf'}),hash};
     },
     review:async(documentHash:string):Promise<{nonce:string}>=>(await request('/review',{documentHash})).json(),
-    sign:async(input:{nonce:string;documentHash:string;strokes:SignatureStrokes}):Promise<SigningRequest>=>(await request('/sign',{...input,consent:true,consentVersion:SIGNING_CONSENT_VERSION})).json(),
+    sign:async(input:{nonce:string;documentHash:string;strokes:SignatureStrokes;signatureAspectRatio?:number}):Promise<SigningRequest>=>(await request('/sign',{...input,consent:true,consentVersion:SIGNING_CONSENT_VERSION})).json(),
   };
 };

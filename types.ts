@@ -731,7 +731,7 @@ export type TemplateBlock =
   | { type: 'row'; cells: TemplateCell[] }
   | { type: 'list'; items: string[]; size: 'small' | 'normal' | 'large' }
   | { type: 'schedule'; columns: TemplateColumn[]; rows: number }
-  | { type: 'signatures'; items: string[] }
+  | { type: 'signatures'; items: string[]; buyerIndex?: number | null; guarantorIndex?: number | null; sellerIndex?: number | null }
   | { type: 'gap'; size: number }
   | { type: 'pagebreak' };
 
@@ -917,13 +917,16 @@ export interface ZakatSettings {
 }
 
 export interface AppSettings {
+  sellerSignature?: {strokes:number[][][];aspectRatio:number;enabled:boolean;updatedAt?:string}|null;
+  sellerSignatureRevision?:number;
+  sellerSignatureOwnerId?:string;
   companyName: string;
   /** Расчёт закята: окно «В обороте → Закят» */
   zakat?: ZakatSettings;
   sellerPhone?: string;
   whatsapp?: WhatsAppSettings;
   /** Общая настройка: автоматически отправлять на подпись новые договоры рассрочки. */
-  contractSigning?: { autoSendWhatsApp?: boolean; manualShareWhatsApp?: boolean };
+  contractSigning?: { autoSendWhatsApp?: boolean; manualShareWhatsApp?: boolean; autoSendGuarantorWhatsApp?: boolean };
   calculator?: CalculatorSettings;
   theme?: 'PURPLE' | 'BLUE' | 'GREEN' | 'BLACK';
   showCents?: boolean;
@@ -1090,6 +1093,7 @@ export type ViewState =
   | 'SELECT_CUSTOMER'
   | 'EMPLOYEES'
   | 'SETTINGS'
+  | 'CONTRACT_SETTINGS'
   | 'INTEGRATIONS'
   | 'CALCULATOR'
   | 'REPORTS'

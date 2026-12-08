@@ -842,6 +842,7 @@ if (mode === 'CASH') {
     guarantorAddress: sale.guarantorAddress,
     companyName: appSettings?.companyName || 'Компания',
     sellerPhone: formatRuPhone(getSellerPhone(user, appSettings)),
+    sellerSignature: appSettings?.sellerSignature,
     contractNumber: contractNumberFor(sales, sale, customers),
     customerName: selectedCustomer?.name,
     customerPhone: formatRuPhone(selectedCustomer?.phone),

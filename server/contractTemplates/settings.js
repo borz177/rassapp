@@ -14,6 +14,7 @@ const loadSettings = async (pool, userId) =>
   ).rows[0]?.data || {};
 const validateCustomSettings = async (pool, user, userId, item, canUse) => {
   const previous = await loadSettings(pool, userId);
+  require('../contractSigning/sellerSignature').protectSellerSignature(item,previous);
   if (!Object.hasOwn(item, "legacyContractTemplate"))
     item.legacyContractTemplate = previous.legacyContractTemplate;
   if (

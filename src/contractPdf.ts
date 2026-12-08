@@ -3,6 +3,8 @@ import {
   type ContractData, type ContractTemplateId,
 } from './contractTemplates';
 import { paginateCustomContract } from './customContractTemplate';
+import { measureContractSignatures, type SignaturePlacement } from './signaturePlacement';
+import { signaturePlacementKeywords } from '../shared/signaturePlacement.js';
 
 /**
  * PDF договора из той же вёрстки, что идёт на печать.
@@ -63,7 +65,8 @@ const PAGE_H_MM = 297;
  */
 export const contractSheetCanvas = async (
   template: ContractTemplateId,
-  data: ContractData
+  data: ContractData,
+  onSignatureBoxes?: (boxes:SignaturePlacement[])=>void,
 ): Promise<HTMLCanvasElement> => {
   const { default: html2canvas } = await import('html2canvas');
   const { html, styles } = buildContractFragment(template, data);
@@ -85,6 +88,7 @@ ${styles}</style>${html}`;
     // с ненабранным текстом.
     await new Promise(resolve => setTimeout(resolve, 150));
     if ((document as any).fonts?.ready) await (document as any).fonts.ready.catch(() => {});
+    onSignatureBoxes?.(measureContractSignatures(host));
     return await withHtml2canvasTextFix(() => html2canvas(host, {
       scale: SNAPSHOT_SCALE,
       backgroundColor: '#ffffff',
@@ -111,9 +115,10 @@ export const contractPdfBlob = async (
   title = 'Договор'
 ): Promise<Blob> => {
   if (template.startsWith('CUSTOM:')) return customContractPdfBlob(template, data, title);
+  let boxes:SignaturePlacement[]=[];
   const [{ default: jsPDF }, canvas] = await Promise.all([
     import('jspdf'),
-    contractSheetCanvas(template, data),
+    contractSheetCanvas(template, data, measured=>{boxes=measured;}),
   ]);
 
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
@@ -130,6 +135,10 @@ export const contractPdfBlob = async (
   // вокруг них серую кайму. Заодно такая картинка и весит меньше.
   pdf.addImage(canvas.toDataURL('image/png'), 'PNG', (PAGE_W_MM - width) / 2, 0, width, height);
   setContractPdfProperties(pdf, title, data.companyName);
+  pdf.setProperties({keywords:signaturePlacementKeywords(boxes.map(b=>({...b,
+    x:((PAGE_W_MM-width)/2+b.x*width)/PAGE_W_MM, y:b.y*height/PAGE_H_MM,
+    width:b.width*width/PAGE_W_MM,height:b.height*height/PAGE_H_MM,
+  })))});
   return pdf.output('blob');
 };
 
@@ -149,7 +158,9 @@ const customContractPdfBlob = async (
     await document.fonts?.ready;
     const pages = paginateCustomContract(host);
     const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+    const boxes:SignaturePlacement[]=[];
     for (let i = 0; i < pages.length; i++) {
+      boxes.push(...measureContractSignatures(pages[i],i));
       const canvas = await withHtml2canvasTextFix(() => html2canvas(pages[i], {
         scale: 2, backgroundColor: '#fff', logging: false, useCORS: false, scrollX: 0, scrollY: 0,
       }));
@@ -159,6 +170,7 @@ const customContractPdfBlob = async (
       canvas.height = 0;
     }
     setContractPdfProperties(pdf, title, data.companyName);
+    pdf.setProperties({keywords:signaturePlacementKeywords(boxes)});
     return pdf.output('blob');
   } finally {
     host.remove();

@@ -2,6 +2,8 @@
 const pick = (value, fields) => Object.fromEntries(fields.map(key => [key, value?.[key] ?? null]));
 export const SIGNING_CONSENT_VERSION = 'personal-link-signature-v1';
 export const SIGNING_CONSENT = 'Я ознакомился с договором и графиком платежей и подтверждаю согласие с их условиями. Подпись выполнена мной.';
+export const signingConsent = role => role==='guarantor' ? 'Я ознакомился с договором и графиком платежей, согласен с условиями поручительства и подписываю договор в качестве поручителя. Подпись выполнена мной.' : SIGNING_CONSENT;
+export const guarantorSigningEnabled = settings => signingSendMode(settings)==='auto' && settings?.contractSigning?.autoSendGuarantorWhatsApp===true;
 /** Ручной режим имеет приоритет и никогда не запускает серверную рассылку. */
 export function signingSendMode(settings) {
   if (settings?.contractSigning?.manualShareWhatsApp === true) return 'manual';

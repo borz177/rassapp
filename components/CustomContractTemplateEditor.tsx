@@ -22,6 +22,8 @@ import GlassSheet, {
 } from "./GlassSheet";
 import {
   TEMPLATE_FIELDS,
+  buyerSignatureIndex,
+  signatureIndex,
   COLUMN_TITLES,
   MAX_BLOCKS,
   starterLayout,
@@ -288,6 +290,13 @@ function BlockForm({
   if (block.type === "list" || block.type === "signatures") {
     const unit = block.type === "list" ? "Пункт" : "Подпись";
     const max = block.type === "list" ? 60 : 4;
+    const removeItem=(i:number)=>{
+      const patch:any={items:block.items.filter((_,j)=>j!==i)};
+      if(block.type==='signatures')for(const field of ['buyerIndex','guarantorIndex','sellerIndex'] as const){
+        const index=block[field];if(typeof index==='number')patch[field]=index===i?null:index>i?index-1:index;
+      }
+      set(patch);
+    };
     return (
       <div className="space-y-2">
         {block.items.map((t, i) => (
@@ -296,7 +305,7 @@ function BlockForm({
             <div className="flex-1 min-w-0">
               <FieldInput multiline={block.type === "list"} value={t} disabled={disabled} placeholder={unit} onChange={(v) => set({ items: block.items.map((x, j) => (j === i ? v : x)) })} />
             </div>
-            <button type="button" aria-label={`Убрать: ${unit}`} className={iconBtn} disabled={block.items.length < 2} onClick={() => set({ items: block.items.filter((_, j) => j !== i) })}>
+            <button type="button" aria-label={`Убрать: ${unit}`} className={iconBtn} disabled={block.items.length < 2} onClick={() => removeItem(i)}>
               <X size={15} />
             </button>
           </div>
@@ -307,6 +316,18 @@ function BlockForm({
             {block.type === "list" ? "Ещё пункт" : "Ещё подпись"}
           </button>
         )}
+        {block.type==='signatures' && <div className="rounded-xl bg-slate-50 dark:bg-slate-800 p-3 space-y-3">{(['buyer','guarantor','seller'] as const).map(role=>{
+          const field=role==='seller'?'sellerIndex':role==='buyer'?'buyerIndex':'guarantorIndex',index=signatureIndex(block,role);
+          const otherIndices=['buyer','guarantor','seller'].filter(other=>other!==role).map(other=>signatureIndex(block,other));
+          const title=role==='seller'?'продавца':role==='buyer'?'покупателя':'поручителя';
+          return <div key={role} className="space-y-1.5"><label className="block text-sm font-medium text-slate-700 dark:text-slate-200">{role==='seller'?'Сохранённая подпись':'Электронная подпись'} {title}
+            <select className={box+' mt-1'} disabled={disabled} value={block[field]===undefined?'auto':block[field]===null?'none':String(block[field])} onChange={event=>set({[field]:event.target.value==='auto'?undefined:event.target.value==='none'?null:Number(event.target.value)})}>
+              <option value="auto">Автоматически по названию поля</option>
+              {block.items.map((text,i)=><option key={i} value={String(i)} disabled={otherIndices.includes(i)}>{i+1}. {text||'Без названия'}</option>)}
+              <option value="none">Не размещать в этом блоке</option>
+            </select>
+          </label><p className="text-xs text-slate-500 dark:text-slate-400">{block[field]===null?'В этом блоке подпись не размещается.':index>=0?`${role==='seller'?'Подпись из настроек':'Подпись по ссылке'} появится над линией «${block.items[index]}».`:`Выберите поле ${title}, если оно есть в этом блоке.`}</p></div>;
+        })}</div>}
         {block.type === "list" && (
           <Seg
             value={block.size}
@@ -401,6 +422,7 @@ export default function CustomContractTemplateEditor({
   initialWarnings,
   companyName,
   sellerPhone,
+  sellerSignature,
   onSave,
   onClose,
 }: {
@@ -409,6 +431,7 @@ export default function CustomContractTemplateEditor({
   initialWarnings?: string[];
   companyName: string;
   sellerPhone: string;
+  sellerSignature?:import('../types').AppSettings['sellerSignature'];
   onSave: (template: CustomContractTemplate) => void | Promise<void>;
   onClose: () => void;
 }) {
@@ -434,6 +457,7 @@ export default function CustomContractTemplateEditor({
   const [open, setOpen] = useState<number | null>(null);
   const [adding, setAdding] = useState<number | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const blocksRoot = useRef<HTMLDivElement>(null);
   const abort = useRef<AbortController | null>(null);
   const baseline = useRef(JSON.stringify(draft));
   useEffect(() => () => abort.current?.abort(), []);
@@ -441,8 +465,8 @@ export default function CustomContractTemplateEditor({
   const errors = useMemo(() => templateErrors(draft), [draft]);
   const tokens = useMemo(() => layoutTokens(layoutOf(draft)), [draft]);
   const previewData = useMemo(
-    () => ({ ...sampleContractData(companyName, sellerPhone, draft), customTemplate: draft }),
-    [draft, companyName, sellerPhone],
+    () => ({ ...sampleContractData(companyName, sellerPhone, draft), customTemplate: draft, sellerSignature }),
+    [draft, companyName, sellerPhone, sellerSignature],
   );
   const patch = (p: Partial<CustomContractTemplate>) => setDraft((d) => ({ ...d, ...p }));
   const setBlocks = (next: TemplateBlock[]) => patch({ layout: { blocks: next } });
@@ -458,6 +482,10 @@ export default function CustomContractTemplateEditor({
     setBlocks([...blocks.slice(0, index), newBlock(type), ...blocks.slice(index)]);
     setOpen(index);
     setAdding(null);
+  };
+  const focusSignatureBlock = (index:number) => {
+    setTab('edit');setOpen(index);
+    requestAnimationFrame(()=>requestAnimationFrame(()=>blocksRoot.current?.querySelector(`[data-template-block="${index}"]`)?.scrollIntoView({block:'center',behavior:'smooth'})));
   };
 
   const pickFiles = (picked: File[]) => {
@@ -678,12 +706,19 @@ export default function CustomContractTemplateEditor({
             </button>
           ))}
         </div>
+        {!blocks.some(b=>buyerSignatureIndex(b)>=0) && <div className="rounded-xl bg-slate-50 dark:bg-slate-800 p-3 text-sm text-slate-600 dark:text-slate-300 space-y-2">
+          <p>Пока подпись покупателя будет только на листе подтверждения. Чтобы она появилась в самом договоре, укажите её поле в блоке «Подписи».</p>
+          <button type="button" className="font-semibold text-indigo-600 dark:text-indigo-400" disabled={busy || saving} onClick={()=>{
+            const index=blocks.findIndex(b=>b.type==='signatures');
+            if(index>=0)focusSignatureBlock(index);else {insertAt(blocks.length,'signatures');focusSignatureBlock(blocks.length);}
+          }}>{blocks.some(b=>b.type==='signatures')?'Выбрать поле покупателя':'Добавить блок «Подписи»'}</button>
+        </div>}
         {tab === "edit" ? (
-          <div className="space-y-2.5">
+          <div ref={blocksRoot} className="space-y-2.5">
             <AddBlock index={0} />
             {blocks.map((b, i) => (
               <React.Fragment key={i}>
-                <div className="rounded-2xl bg-white dark:bg-slate-800 ring-1 ring-slate-200/70 dark:ring-slate-700/70 overflow-hidden">
+                <div data-template-block={i} className="rounded-2xl bg-white dark:bg-slate-800 ring-1 ring-slate-200/70 dark:ring-slate-700/70 overflow-hidden">
                   <div className="flex items-center gap-1 pr-1.5">
                     <button type="button" onClick={() => setOpen(open === i ? null : i)} className="flex-1 min-w-0 text-left px-3.5 py-2.5">
                       <span className="block text-[11px] font-semibold uppercase tracking-wide text-indigo-500">{BLOCK_LABELS[b.type]}</span>

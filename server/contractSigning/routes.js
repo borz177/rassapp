@@ -4,6 +4,7 @@ const rateLimit=require('express-rate-limit');
 const {createSigningService}=require('./service');
 function registerContractSigningRoutes(app,{pool,auth,checkEmployeeWriteAccess,getSubscriptionState,checkFeatureAccess,service,...options}) {
   const signing=service||createSigningService({pool,...options});
+  const sellerSignatures=require('./sellerSignature').createSellerSignatureStore(pool);
   const router=express.Router();
   router.use((req,res,next)=>{res.set({'Cache-Control':'no-store, private','Pragma':'no-cache','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow, noarchive'});next();});
   const action=fn=>async(req,res)=>{try{await fn(req,res);}catch(e){if(!res.headersSent){const status=e.status|| (e instanceof multer.MulterError?413:500);if(status===500)console.error('Contract signing:',e.code||e.name);res.status(status).json({error:status===500?'Не удалось обработать подписание. Повторите позже.':e.message});}}};
@@ -30,6 +31,13 @@ function registerContractSigningRoutes(app,{pool,auth,checkEmployeeWriteAccess,g
   }
   const limiter=rateLimit({windowMs:15*60000,max:180,standardHeaders:true,legacyHeaders:false,message:{error:'Слишком много обращений. Повторите позже.'}});
   const creations=rateLimit({windowMs:15*60000,max:30,standardHeaders:true,legacyHeaders:false,message:{error:'Слишком много отправок. Повторите позже.'}});
+  const sellerOwner=async req=>{
+    const user=(await pool.query('SELECT id,role FROM users WHERE id=$1',[req.user.id])).rows[0];
+    if(!user||!['manager','admin'].includes(user.role))throw Object.assign(new Error('Подпись продавца изменяет владелец аккаунта.'),{status:403});
+    return user.id;
+  };
+  router.get('/seller-signature',auth,action(async(req,res)=>res.json(await sellerSignatures.read(await sellerOwner(req)))));
+  router.post('/seller-signature',auth,creations,action(async(req,res)=>res.json(await sellerSignatures.save(await sellerOwner(req),req.body?.signature,req.body?.expectedRevision))));
   const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:8*1024*1024,files:1,fields:5,parts:6,fieldSize:512*1024}}).single('document');
   router.post('/statuses',auth,action(async(req,res)=>{
     const user=(await pool.query('SELECT id,role FROM users WHERE id=$1',[req.user.id])).rows[0];
@@ -52,15 +60,15 @@ function registerContractSigningRoutes(app,{pool,auth,checkEmployeeWriteAccess,g
     const owner=await accessId(req,req.params.id),doc=await signing.ownerDocument(owner,req.params.id,req.params.kind);
     res.type('application/pdf').set('Content-Disposition',`attachment; filename="contract-${req.params.kind}.pdf"`).send(doc.bytes);
   }));
-  router.post('/requests/:id/revoke',auth,action(async(req,res)=>res.json(await signing.revoke(await accessId(req,req.params.id),req.params.id))));
+  router.post('/requests/:id/revoke',auth,action(async(req,res)=>res.json(await signing.revoke(await accessId(req,req.params.id),req.params.id,req.body?.signerRole==='guarantor'?'guarantor':'buyer'))));
   router.post('/requests/:id/send',auth,creations,action(async(req,res)=>{
     const owner=await accessId(req,req.params.id,true);
     if(!(await checkFeatureAccess(owner,'whatsapp')).allowed)throw Object.assign(new Error('WhatsApp недоступен на этом тарифе.'),{status:403});
-    res.json(await signing.retrySend(owner,req.params.id));
+    res.json(await signing.retrySend(owner,req.params.id,req.body?.signerRole==='guarantor'?'guarantor':'buyer'));
   }));
   // Открытие личного чата не использует подключение или платную отправку сервиса.
   router.post('/requests/:id/share',auth,creations,action(async(req,res)=>{
-    res.json(await signing.manualShare(await accessId(req,req.params.id,true),req.params.id));
+    res.json(await signing.manualShare(await accessId(req,req.params.id,true),req.params.id,req.body?.signerRole==='guarantor'?'guarantor':'buyer'));
   }));
   const publicRouter=express.Router();publicRouter.use(limiter);
   publicRouter.use((req,res,next)=>express.json({limit:'192kb'})(req,res,error=>{

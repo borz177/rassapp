@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useState, useMemo } from "react";
 import { Plus, Pencil, Trash2, FileText } from "lucide-react";
-import type { CustomContractTemplate } from "../types";
+import type { AppSettings, CustomContractTemplate } from "../types";
 import { appConfirm } from "../src/dialogs";
 import Sheet from "./Sheet";
 import ContractPreviewFrame from "./ContractPreviewFrame";
@@ -22,6 +22,7 @@ interface ContractTemplatePickerProps {
   value: ContractTemplateId;
   companyName: string;
   sellerPhone: string;
+  sellerSignature?:AppSettings['sellerSignature'];
   onChange: (id: ContractTemplateId) => void;
   /** Открыт ли доступ к платным формам — со «Стандарта» и выше */
   allowPaid?: boolean;
@@ -45,6 +46,7 @@ const ContractTemplatePicker: React.FC<ContractTemplatePickerProps> = ({
   value,
   companyName,
   sellerPhone,
+  sellerSignature,
   onChange,
   allowPaid = true,
   customTemplates = [],
@@ -114,9 +116,10 @@ const ContractTemplatePicker: React.FC<ContractTemplatePickerProps> = ({
         sellerPhone,
         customTemplates.find((t) => preview === `CUSTOM:${t.id}`),
       ),
+      sellerSignature,
       customTemplate: customTemplates.find((t) => preview === `CUSTOM:${t.id}`),
     }),
-    [preview, companyName, sellerPhone, customTemplates],
+    [preview, companyName, sellerPhone, customTemplates, sellerSignature],
   );
 
   return (
@@ -164,7 +167,7 @@ const ContractTemplatePicker: React.FC<ContractTemplatePickerProps> = ({
                   )}
                 </span>
                 <span className="block text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-                  {t.description}
+                  {t.id==="MODERN"?"Краткая форма с графиком и подписями.":"Подробная форма с паспортными данными и поручителем."}
                 </span>
               </span>
             </button>
@@ -288,6 +291,7 @@ const ContractTemplatePicker: React.FC<ContractTemplatePickerProps> = ({
             initial={editor === "new" ? undefined : editor}
             companyName={companyName}
             sellerPhone={sellerPhone}
+            sellerSignature={sellerSignature}
             onClose={() => setEditor(null)}
             onSave={async (template) => {
               const previous = editor === "new" ? null : editor;
@@ -315,8 +319,7 @@ const ContractTemplatePicker: React.FC<ContractTemplatePickerProps> = ({
               Пустой бланк (PDF)
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Выбранная форма с вашим названием и телефоном — остальное
-              заполняется от руки.
+              Ваше название и телефон. Остальное — от руки.
             </p>
           </div>
           {/* Пока собирается снимок листа, кнопка занята: второе нажатие запустило бы

@@ -3911,7 +3911,7 @@ app.post('/api/data/:type', auth, poolTransactions.middleware, async (req, res) 
       INSERT INTO data_items (id, user_id, type, data, updated_at)
       VALUES ($1, $2, $3, $4, NOW())
       ON CONFLICT (id) DO UPDATE SET
-        data = EXCLUDED.data,
+        data = ${require('./contractSigning/sellerSignature').protectedSettingsDataSql},
         updated_at = NOW()
       WHERE data_items.user_id = $2  -- 🔒 Защита: обновляем только свои данные
     `, [id, targetUserId, type, JSON.stringify(itemData)]);

@@ -9,9 +9,9 @@ import { isIOSApp, publicOrigin } from '../src/platform';
 import { appConfirm } from '../src/dialogs';
 import WhatsAppConnectSheet from './WhatsAppConnectSheet';
 import { SheetSection, SheetField, SheetToggle, sheetInputClass } from './GlassSheet';
-import { signingSendMode } from '../shared/contractSigning.js';
 
 interface IntegrationsProps {
+  onOpenContractSettings?:()=>void;
   appSettings: AppSettings;
   onUpdateSettings: (settings: AppSettings, persistFirst?: boolean) => void | Promise<void>;
   onBack: () => void;
@@ -93,6 +93,7 @@ const pluralDays = (n: number) => {
 const Integrations: React.FC<IntegrationsProps> = ({
     appSettings,
     onUpdateSettings,
+    onOpenContractSettings,
     onBack,
     whatsappRefreshKey,
     onSettingsChanged,
@@ -109,29 +110,6 @@ const Integrations: React.FC<IntegrationsProps> = ({
   const isBuiltin = appSettings.whatsapp?.provider === 'builtin';
   const [waSubscription, setWaSubscription] = useState<Awaited<ReturnType<typeof api.getWhatsAppSubscription>> | null>(null);
   const [showCredentials, setShowCredentials] = useState(false);
-  const [signatureSaving, setSignatureSaving] = useState(false);
-  const [signatureNotice, setSignatureNotice] = useState('');
-  const [signatureError, setSignatureError] = useState('');
-  const autoSignatureEnabled = signingSendMode(appSettings) === 'auto';
-  const manualSignatureEnabled = signingSendMode(appSettings) === 'manual';
-
-  const toggleSignature = async (kind: 'auto' | 'manual', enabled: boolean) => {
-    if (signatureSaving || kind === 'auto' && enabled && !autoSignatureAvailable) return;
-    setSignatureSaving(true); setSignatureNotice(''); setSignatureError('');
-    try {
-      const contractSigning = { ...appSettings.contractSigning,
-        ...(kind === 'auto' ? { autoSendWhatsApp: enabled } : { manualShareWhatsApp: enabled }),
-        ...(enabled ? (kind === 'auto' ? { manualShareWhatsApp: false } : { autoSendWhatsApp: false }) : {}),
-      };
-      await onUpdateSettings({ ...appSettings, contractSigning }, true);
-      setSignatureNotice(kind === 'auto'
-        ? enabled ? 'Автоматическая отправка включена.' : 'Автоматическая отправка выключена.'
-        : enabled ? 'Ручная отправка включена. Кнопка появится после оформления договора.' : 'Ручная отправка выключена.');
-    } catch (error: any) {
-      setSignatureError(error?.message || 'Не удалось сохранить настройку. Повторите позже.');
-    } finally { setSignatureSaving(false); }
-  };
-
   const [idInstance, setIdInstance] = useState('');
   const [apiToken, setApiToken] = useState('');
   const [isTokenVisible, setIsTokenVisible] = useState(true);
@@ -144,8 +122,6 @@ const Integrations: React.FC<IntegrationsProps> = ({
 
   const [isTesting, setIsTesting] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<'IDLE' | 'AUTHORIZED' | 'RECONNECTING' | 'NOT_AUTHORIZED' | 'ERROR'>('IDLE');
-  // Автоотправка на подпись, как и серверный доступ whatsapp, — с «Бизнеса».
-  const autoSignatureAvailable = builtinAllowed && !!appSettings.whatsapp?.enabled && isConnected && connectionStatus === 'AUTHORIZED';
 
   const [botEnabled, setBotEnabled] = useState(false);
   const [historyEnabled, setHistoryEnabled] = useState(true);
@@ -626,19 +602,7 @@ const Integrations: React.FC<IntegrationsProps> = ({
         </SheetSection>
       )}
 
-      <SheetSection title="Подписание договоров" hint="Режимы включаются по отдельности. Настройка сохраняется сразу; старые договоры не рассылаются.">
-        <SheetToggle label="Автоматически отправлять на подпись"
-          description="После сохранения каждого нового договора рассрочки клиент получит в WhatsApp персональную ссылку. Без SMS и регистрации."
-          checked={autoSignatureEnabled} onChange={enabled => toggleSignature('auto', enabled)} tone="indigo"
-          disabled={signatureSaving || (!autoSignatureAvailable && !autoSignatureEnabled)} />
-        {!autoSignatureAvailable && <p className="px-4 pb-3 text-xs text-slate-500 dark:text-slate-400">{!builtinAllowed ? 'Автоотправка на подпись доступна в тарифах «Бизнес» и «Бизнес Pro».' : appSettings.whatsapp?.enabled && connectionStatus === 'IDLE' ? 'Проверяем подключение WhatsApp…' : autoSignatureEnabled ? 'Автоотправка приостановлена: восстановите подключение WhatsApp.' : 'Подключите WhatsApp, чтобы включить автоотправку.'}</p>}
-        <SheetToggle label="Отправлять вручную через WhatsApp"
-          description="После оформления появится кнопка «Отправить на подпись». Она откроет чат клиента с готовым текстом и ссылкой. Подключать номер к сервису не требуется."
-          checked={manualSignatureEnabled} onChange={enabled => toggleSignature('manual', enabled)} tone="indigo" disabled={signatureSaving} />
-        {signatureSaving && <p role="status" className="px-4 pb-3 text-xs text-slate-500 dark:text-slate-400">Сохраняем настройку…</p>}
-        {signatureNotice && <p role="status" className="px-4 pb-3 text-xs text-indigo-600 dark:text-indigo-300">{signatureNotice}</p>}
-        {signatureError && <p role="alert" className="px-4 pb-3 text-sm text-rose-600 dark:text-rose-400">{signatureError}</p>}
-      </SheetSection>
+      {onOpenContractSettings&&<button type="button" onClick={onOpenContractSettings} className="flex w-full items-center justify-between gap-3 rounded-2xl bg-white p-4 text-left text-slate-800 dark:bg-slate-800 dark:text-slate-100"><span><span className="block font-semibold">Подписание договоров</span><span className="text-sm text-slate-500 dark:text-slate-400">Настройки перенесены в раздел «Договоры»</span></span><span aria-hidden="true">›</span></button>}
 
       {isConnected && !showCredentials && (
         <>

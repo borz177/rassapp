@@ -42,7 +42,7 @@ function createStorage({ directory, keyFile, key, hasRecords }) {
     } catch { throw fail('Не удалось проверить сохранённый документ.'); }
   }
   const file = (id,kind) => {
-    if (!/^[a-f0-9-]{36}$/.test(id) || !['original','signed'].includes(kind)) throw fail('Неверный идентификатор документа.');
+    if (!/^[a-f0-9-]{36}$/.test(id) || !(['original','signed'].includes(kind)||/^signed-[a-f0-9]{64}$/.test(kind))) throw fail('Неверный идентификатор документа.');
     return path.join(directory, `${id}.${kind}.enc`);
   };
   return {

@@ -23,18 +23,13 @@ interface PagePushProps {
   children: React.ReactNode | ((requestClose: () => void) => React.ReactNode);
 }
 
-// 🔹 В любой момент реально смонтирован максимум один PagePush (текущий `currentView` рендерит
-// либо обычный экран, либо один "выехавший" поверх него) — поэтому достаточно единственного
-// слота, а не полноценного стека. Используется хендлером аппаратной кнопки/жеста "Назад" на
-// Android (см. App.tsx), чтобы он закрывал текущую выехавшую страницу тем же способом, что и
-// свайп/кнопка "Назад" на экране, а не сразу выходил из приложения.
 /**
  * Открытые толкнутые страницы, верхняя — последняя. Стопка, а не одно место:
  * страница может остаться под другой («Договоры» под карточкой клиента), и
  * когда верхняя закрылась, аппаратная кнопка «Назад» должна снова закрывать
  * нижнюю, а не ничего.
  */
-const openPages: Array<() => void> = [];
+const openPages: Array<{close:()=>void;live:()=>boolean}> = [];
 
 /**
  * Перехватчики шага «назад».
@@ -104,10 +99,8 @@ export function useBackInterceptor(active: boolean, handler: () => void): void {
 export function triggerPagePushBack(): boolean {
   // Аппаратная кнопка «Назад» ведёт себя как жест: сначала внутренний шаг.
   if (consumeBack()) return true;
-  const top = openPages[openPages.length - 1];
-  if (top) {
-    top();
-    return true;
+  for(let i=openPages.length-1;i>=0;i--)if(openPages[i].live()){
+    openPages[i].close();return true;
   }
   return false;
 }
@@ -188,7 +181,7 @@ const PagePush: React.FC<PagePushProps> = ({ onClose, showBackButton = false, ba
 
   useEffect(() => {
     if (!closing) return;
-    const t = window.setTimeout(onClose, CLOSE_DURATION);
+    const t = window.setTimeout(()=>{if(!parkedRef.current)onClose();}, CLOSE_DURATION);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [closing]);
@@ -200,7 +193,7 @@ const PagePush: React.FC<PagePushProps> = ({ onClose, showBackButton = false, ba
     if (el && rootRef.current?.contains(el) && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) el.blur();
   };
   const requestClose = () => {
-    if (closingRef.current) return;
+    if (closingRef.current || parkedRef.current) return;
     releaseKeyboard();
     // Внутренний шаг важнее: если в странице открыт документ, «назад» должно
     // вернуть к списку, а не выбросить из раздела.
@@ -210,9 +203,10 @@ const PagePush: React.FC<PagePushProps> = ({ onClose, showBackButton = false, ba
   };
 
   useEffect(() => {
-    openPages.push(requestClose);
+    const entry={close:requestClose,live:()=>!parkedRef.current};
+    openPages.push(entry);
     return () => {
-      const i = openPages.indexOf(requestClose);
+      const i = openPages.indexOf(entry);
       if (i >= 0) openPages.splice(i, 1);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -275,6 +269,16 @@ const PagePush: React.FC<PagePushProps> = ({ onClose, showBackButton = false, ba
     setClosing(false);
   }, [scrollKey]);
 
+  // Переход на дочернюю страницу может произойти до конца жеста/анимации.
+  // Фоновый слой больше не закрываем: при возврате он снова готов принимать ввод.
+  useLayoutEffect(()=>{
+    if(!parked)return;
+    drag.current.active=false;drag.current.deciding=false;drag.current.locked=false;drag.current.intercepted=false;
+    closingRef.current=false;setClosing(false);
+    const el=rootRef.current;
+    if(el){el.style.transform='';el.style.transition='';el.style.willChange='';}
+  },[parked]);
+
   // И на размонтировании — узел могут переиспользовать после нас
   useEffect(() => () => {
     const el = rootRef.current;
@@ -305,7 +309,7 @@ const PagePush: React.FC<PagePushProps> = ({ onClose, showBackButton = false, ba
 
   const onTouchMove = (e: React.TouchEvent) => {
     const s = drag.current;
-    if (!s.active || closingRef.current) return;
+    if (!s.active || closingRef.current || parkedRef.current) return;
     if (e.touches.length !== 1) {
       // A second finger joined mid-drag — abandon the gesture and snap back rather than
       // leaving the page stranded mid-way with no active touch left to finish the drag.
@@ -402,6 +406,7 @@ const PagePush: React.FC<PagePushProps> = ({ onClose, showBackButton = false, ba
     };
     const end = () => {
       w.timer = 0;
+      if(parkedRef.current)return;
       if (!w.active) return;
       w.active = false;
       w.cooldownUntil = performance.now() + WHEEL_COOLDOWN_MS;
@@ -448,7 +453,7 @@ const PagePush: React.FC<PagePushProps> = ({ onClose, showBackButton = false, ba
       window.clearTimeout(w.timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [parked,scrollKey]);
 
   const idle = entered && !closing;
 

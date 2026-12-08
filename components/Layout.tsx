@@ -155,7 +155,7 @@ const Layout: React.FC<LayoutProps> = ({
     if (currentView === 'DASHBOARD') return 'dashboard';
     if (currentView === 'CASH_REGISTER') return 'cash';
     if (currentView === 'CUSTOMERS' || currentView === 'CUSTOMER_DETAILS') return 'customers';
-    if (['MORE', 'PROFILE', 'CONTRACTS', 'INVESTORS', 'EMPLOYEES', 'SETTINGS',
+    if (['MORE', 'PROFILE', 'CONTRACTS', 'INVESTORS', 'EMPLOYEES', 'SETTINGS', 'CONTRACT_SETTINGS', 'INTEGRATIONS',
          'SUPPLIERS', 'SUPPLIER_DETAILS', 'TARIFFS', 'ADMIN_PANEL', 'CLIENT_WATCHLIST', 'HELP'].includes(currentView)) return 'more';
     return null;
   }, [currentView]);
@@ -680,7 +680,7 @@ const counts = useMemo(() => {
   const renderMenuItem = (item: any) => {
     const hasSubItems = 'subItems' in item;
     const isExpanded = expandedMenu === item.id;
-    const isActive = currentView === item.id;
+    const isActive = currentView === item.id || item.id==='SETTINGS'&&['CONTRACT_SETTINGS','INTEGRATIONS'].includes(currentView);
 
     // Filter subitems if visibility logic exists
     const visibleSubItems = hasSubItems ? item.subItems.filter((sub: any) => sub.visible !== false) : [];

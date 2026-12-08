@@ -1,8 +1,11 @@
+import {sellerSignatureHtml} from '../shared/sellerSignature.js';
 import type { CustomContractTemplate } from "../types";
 import {
   TEMPLATE_FIELDS,
   COLUMN_TITLES,
   layoutOf,
+  buyerSignatureIndex,
+  signatureIndex,
 } from "../shared/contractTemplate.js";
 const esc = (s: unknown) =>
   String(s ?? "")
@@ -85,7 +88,7 @@ const blockHtml = (b: any, data: any): string => {
     case "schedule":
       return scheduleHtml(b, data);
     case "signatures":
-      return `<div class="cc-sign">${b.items.map((t: string) => `<div><div class="cc-sline"></div><div class="cc-cap">${inline(t, data)}</div></div>`).join("")}</div>`;
+      return `<div class="cc-sign">${b.items.map((t: string,i: number) => `<div><div class="cc-sline"${i===buyerSignatureIndex(b)?' data-buyer-signature':i===signatureIndex(b,'guarantor')?' data-guarantor-signature':''}>${i===signatureIndex(b,'seller')?sellerSignatureHtml(data,24):''}</div><div class="cc-cap">${inline(t, data)}</div></div>`).join("")}</div>`;
     case "gap":
       return `<div class="cc-gap" style="height:${(b.size || 1) * 6}pt"></div>`;
     case "pagebreak":
@@ -118,7 +121,7 @@ export const customContractFragment = (
 .contract-sheet .cc-li{display:flex;gap:6pt;margin:0 0 3pt;text-align:justify;}.contract-sheet .cc-n{flex:0 0 auto;}
 .contract-sheet .cc-gap{display:block;}
 .contract-sheet .cc-sign{display:flex;gap:36pt;margin-top:8pt;}.contract-sheet .cc-sign>div{flex:1;}
-.contract-sheet .cc-sline{border-bottom:1px solid #222;height:22pt;}.contract-sheet .cc-cap{text-align:center;font-size:.85em;font-style:italic;margin-top:3pt;}
+.contract-sheet .cc-sline{position:relative;border-bottom:1px solid #222;height:22pt;}.contract-sheet .cc-cap{text-align:center;font-size:.85em;font-style:italic;margin-top:3pt;}
 .contract-sheet .custom-schedule{width:100%;border-collapse:collapse;margin:6pt 0;font-size:.85em;table-layout:fixed;}
 .contract-sheet .custom-schedule td,.contract-sheet .custom-schedule th{border:1px solid #222;padding:5pt;text-align:center;overflow-wrap:anywhere;height:1.9em;}
 .contract-sheet .custom-schedule th{font-weight:bold;background:#f4f4f4;}

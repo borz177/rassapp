@@ -66,6 +66,7 @@ export const contractDocument = ({
       customTemplate: chosen.snapshot,
       companyName,
       sellerPhone,
+      sellerSignature:appSettings?.sellerSignature,
       contractNumber: numbers[sale.id],
       customerName: customer?.name,
       customerPhone: formatRuPhone(customer?.phone),

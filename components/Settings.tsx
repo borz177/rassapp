@@ -2,8 +2,6 @@ import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { Sun, Moon, Monitor } from 'lucide-react';
 import { AppSettings, ViewState, User, NotificationSettings, NotificationEventToggles } from '../types';
 import { ICONS, APP_VERSION, THEMES } from '../constants';
-import ContractTemplatePicker from './ContractTemplatePicker';
-import { getSellerPhone, formatRuPhone } from '../src/utils';
 import { PrivacyPolicy, DataProcessingAgreement, ClientDataTerms, PublicOffer } from './LegalDocs';
 import { api } from '../services/api';
 import { offlineStorage } from '../services/offlineStorage';
@@ -871,20 +869,7 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
       {/* Appearance / Dark Mode Selection */}
       {/* Форма договора — рядом с оформлением: это тоже про то, как приложение
           выглядит снаружи, только на бумаге, а не на экране. */}
-      <SettingsAccordion title="Печатная форма договора" icon={<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6M9 13h6M9 17h6" /></svg>} tone="bg-sky-50 dark:bg-sky-900/30 text-sky-600 dark:text-sky-300">
-          <ContractTemplatePicker
-            allowPaid={contractTemplatesAllowed}
-            value={appSettings.contractTemplate || 'MODERN'}
-            companyName={appSettings.companyName || ''}
-            sellerPhone={formatRuPhone(getSellerPhone(user, appSettings))}
-            customTemplates={appSettings.customContractTemplates || []}
-            canManage={user?.role === 'manager' || user?.role === 'admin'}
-            onCustomTemplatesChange={(customContractTemplates, contractTemplate) => onUpdateSettings({...appSettings,customContractTemplates,contractTemplate,
-              legacyContractTemplate:appSettings.contractTemplate==='CLASSIC'?'CLASSIC':appSettings.contractTemplate==='MODERN'?'MODERN':appSettings.legacyContractTemplate || 'MODERN'},true)}
-            onChange={id => onUpdateSettings({ ...appSettings, contractTemplate: id,
-              legacyContractTemplate:appSettings.contractTemplate==='CLASSIC'?'CLASSIC':appSettings.contractTemplate==='MODERN'?'MODERN':appSettings.legacyContractTemplate || 'MODERN' })}
-          />
-      </SettingsAccordion>
+      <SettingsLink title="Договоры" subtitle="Печатная форма и подписи покупателя и поручителя" icon={ICONS.File} tone="bg-sky-50 dark:bg-sky-900/30 text-sky-600 dark:text-sky-300" onClick={()=>onNavigate('CONTRACT_SETTINGS')} />
 
       {/* Светлый/тёмный режим и акцентный цвет — один вопрос «как приложение
           выглядит», а не два. Раздельными разделами человек выбирал цвет, не

@@ -43,3 +43,30 @@ test('номер для подписи и печати считается по �
   assert.equal(print.number,signature.number);assert.deepEqual(signature.data,print.data);
   assert.equal(signature.data.totalAmount,ctx.sale.totalAmount);assert.deepEqual(full,before);
 });
+
+const rendering=await build({entryPoints:['src/contractTemplates.ts'],bundle:true,platform:'node',format:'esm',write:false,logLevel:'silent'});
+const {buildContractHtml}=await import('data:text/javascript;base64,'+Buffer.from(rendering.outputFiles[0].contents).toString('base64'));
+const seller={strokes:[[[.1,.6],[.2,.3],[.3,.7],[.4,.3],[.5,.6],[.6,.4],[.7,.6],[.8,.4]]],aspectRatio:3,enabled:true};
+test('подпись продавца добавляется во все формы без изменения финансовых данных и графика',()=>{
+  const ctx=fixture(),before=structuredClone(ctx),unsigned=contractDocument(ctx);
+  for(const template of ['MODERN','CLASSIC']){
+    const signed=contractDocument({...ctx,appSettings:{...ctx.appSettings,sellerSignature:seller}});
+    const {sellerSignature,...same}=signed.data,{sellerSignature:ignored,...original}=unsigned.data;
+    assert.deepEqual(same,original);assert.deepEqual(sellerSignature,seller);
+    const html=buildContractHtml(template,signed.data),plain=buildContractHtml(template,unsigned.data);
+    assert.equal((html.match(/data-seller-signature/g)||[]).length,1);
+    assert.equal(html.replace(/<span data-seller-signature[^>]*><svg[\s\S]*?<\/svg><\/span>/g,''),plain,'Меняется только рисунок в поле продавца');
+    assert(!buildContractHtml(template,{...signed.data,isBlank:true}).includes('data-seller-signature'));
+    assert(!buildContractHtml(template,{...signed.data,sellerSignature:{...seller,enabled:false}}).includes('data-seller-signature'));
+  }
+  assert.deepEqual(ctx,before);
+});
+test('личный шаблон размещает рисунок только в выбранном поле продавца',()=>{
+  const personal=normalizeTemplate({id:'ct_'+'f'.repeat(32),name:'Тестовый',fontFamily:'serif',fontSize:12,createdAt:'2026-12-08T00:00:00Z',layout:{blocks:[{type:'signatures',items:['Получатель','Поставщик','Гарант'],buyerIndex:0,sellerIndex:1,guarantorIndex:2}]}});
+  const data={...contractDocument(fixture()).data,sellerSignature:seller,customTemplate:personal};
+  const html=buildContractHtml('CUSTOM:'+personal.id,data);
+  assert.equal((html.match(/data-seller-signature/g)||[]).length,1);
+  assert.match(html,/<div class="cc-sline"><span data-seller-signature/);
+  assert.match(html,/<div class="cc-sline" data-buyer-signature><\/div>/);
+  assert.match(html,/<div class="cc-sline" data-guarantor-signature><\/div>/);
+});

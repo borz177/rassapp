@@ -548,6 +548,7 @@ const commonData = {
       {
         companyName: appSettings?.companyName || 'Компания',
         sellerPhone: formatRuPhone(getSellerPhone(user, appSettings)),
+        sellerSignature:appSettings?.sellerSignature,
         // Номер тот же, что у договора в списке договоров
         contractNumber: contractNumberFor(sales, selectedSale, customers),
         customerName: selectedCustomer.name,

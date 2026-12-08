@@ -22,7 +22,7 @@ import SelectionList from './components/SelectionList';
 import Products from './components/Products';
 import Customers from './components/Customers';
 import CustomerDetails from './components/CustomerDetails';
-import ReleaseNotesSheet from './components/ReleaseNotesSheet';
+import ReleaseNotesSheet,{RELEASE_NOTES_ID} from './components/ReleaseNotesSheet';
 import InvestorDetails from './components/InvestorDetails';
 import Employees from './components/Employees';
 import EmployeeActivity from './components/EmployeeActivity';
@@ -47,6 +47,7 @@ import PagePush from './components/transitions/PagePush';
 const AdminPanel = lazy(() => import('./components/AdminPanel'));
 const AdminSupportPanel = lazy(() => import('./components/AdminSupportPanel'));
 const Integrations = lazy(() => import('./components/Integrations'));
+const ContractSettings = lazy(() => import('./components/ContractSettings'));
 const CustomContractTemplateEditor = lazy(() => import('./components/CustomContractTemplateEditor'));
 const Calculator = lazy(() => import('./components/Calculator'));
 const AIAssistant = lazy(() => import('./components/AIAssistant'));
@@ -259,7 +260,7 @@ const isApiDocs = path === "/api" || path === "/api/"
 
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
   const [showReleaseNotes, setShowReleaseNotes] = useState(false);
-  const releaseNotesKey = user ? `release_notes_signing_20261207_v1:${user.id}` : null;
+  const releaseNotesKey = user ? `release_notes_${RELEASE_NOTES_ID}:${user.id}` : null;
   const dismissReleaseNotes = () => {
     if (releaseNotesKey) {
       try { localStorage.setItem(releaseNotesKey, '1'); } catch { /* без хранилища просто закроем */ }
@@ -1149,6 +1150,12 @@ if (BACK_TRACKED_VIEWS.includes(currentView) && previousView !== currentView) {
   backOfView.current[currentView] = previousView;
 }
 const backOf = (view: ViewState): ViewState => backOfView.current[view] || 'DASHBOARD';
+const settingsBack=useRef<ViewState>('MORE');
+const settingsParents=useRef<{CONTRACT_SETTINGS:ViewState;INTEGRATIONS:ViewState}>({CONTRACT_SETTINGS:'SETTINGS',INTEGRATIONS:'SETTINGS'});
+if(currentView==='SETTINGS'&&!['SETTINGS','CONTRACT_SETTINGS','INTEGRATIONS'].includes(previousView))settingsBack.current=previousView;
+// В том числе после горячего обновления: «назад» из настроек не замыкается на них же.
+if(['SETTINGS','CONTRACT_SETTINGS','INTEGRATIONS'].includes(settingsBack.current))settingsBack.current='MORE';
+
 // Цепочка «что лежит под текущим экраном»: карточка клиента — над previousView,
 // форма платежа — над тем, откуда её открыли, раздел — над тем, откуда пришли в
 // него. Главная и Касса — корни вкладок: под ними ничего не держим.
@@ -1156,7 +1163,9 @@ const viewChain: ViewState[] = (() => {
   const chain: ViewState[] = [currentView];
   let view = currentView;
   for (let i = 0; i < 5; i++) {
-    const next = view === 'AI_ASSISTANT' ? aiBackRef.current
+    const next = view === 'SETTINGS' ? settingsBack.current
+      : view === 'CONTRACT_SETTINGS'||view === 'INTEGRATIONS' ? settingsParents.current[view]
+      : view === 'AI_ASSISTANT' ? aiBackRef.current
       : view === 'CUSTOMER_DETAILS' ? previousView
       : view === 'CREATE_INCOME' ? formReturnView
       : BACK_TRACKED_VIEWS.includes(view) ? backOfView.current[view]
@@ -4848,6 +4857,16 @@ const handleAddCategory = async (name: string) => {
     await handleUpdateSettings({ ...appSettings, customCategories: [...existing, clean] });
 };
 
+const handleSellerSignatureSaved = (result: {signature: AppSettings['sellerSignature'];revision:number;ownerId:string}) => {
+    if(result.ownerId!==user?.id)return;
+    recentLocalWritesRef.current.set(`settings_${user.id}`,Date.now());
+    setAppSettings(prev=>{
+        if(prev.sellerSignatureOwnerId===result.ownerId&&(prev.sellerSignatureRevision||0)>result.revision)return prev;
+        const updated={...prev,sellerSignature:result.signature,sellerSignatureRevision:result.revision,sellerSignatureOwnerId:result.ownerId};
+        saveAppSettings(updated);return updated;
+    });
+};
+
 const handleUpdateSettings = async (newSettings: AppSettings, persistFirst = false) => {
     // Редактор шаблона закрывается только после успешного сохранения или постановки в офлайн-очередь.
     if (persistFirst) {
@@ -4862,6 +4881,9 @@ const handleUpdateSettings = async (newSettings: AppSettings, persistFirst = fal
         const updated = {
             ...prev,
             ...newSettings,
+            sellerSignature:prev.sellerSignature,
+            sellerSignatureRevision:prev.sellerSignatureRevision,
+            sellerSignatureOwnerId:prev.sellerSignatureOwnerId,
             // 🔹 Гарантируем, что whatsapp — новый объект с новыми templates
             whatsapp: newSettings.whatsapp
                 ? {
@@ -4872,11 +4894,11 @@ const handleUpdateSettings = async (newSettings: AppSettings, persistFirst = fal
                 }
                 : prev.whatsapp
         };
+        saveAppSettings(updated);
         return updated;
     });
 
     // 🔹 2. Сохраняем в localStorage (локальный кэш)
-    saveAppSettings(newSettings);
 
     if (persistFirst) return;
 
@@ -5480,7 +5502,7 @@ if (!user && !showSplash) {
                         onBack={requestClose}
                         onDataChanged={() => { handleSync(); }}
                         onOpenTariffs={() => { setPreviousView('AI_ASSISTANT'); setCurrentView('AI_TARIFFS'); }}
-                        onOpenWhatsApp={() => { setPreviousView('AI_ASSISTANT'); setCurrentView('INTEGRATIONS'); }}
+                        onOpenWhatsApp={() => { settingsParents.current.INTEGRATIONS='SETTINGS';setPreviousView('AI_ASSISTANT'); setCurrentView('INTEGRATIONS'); }}
                         onOpenContract={openContractFromAssistant}
                         onOpenTemplate={(template: any, warnings?: string[]) => setAssistantTemplate({ template, warnings: warnings || [] })}
                         onCreateContract={createContractFromAssistant}
@@ -5507,6 +5529,7 @@ if (!user && !showSplash) {
                     initialWarnings={assistantTemplate.warnings}
                     companyName={appSettings.companyName || ''}
                     sellerPhone={formatRuPhone(getSellerPhone(user, appSettings))}
+                    sellerSignature={appSettings.sellerSignature}
                     onClose={() => setAssistantTemplate(null)}
                     onSave={saveAssistantTemplate}
                   />
@@ -5539,12 +5562,12 @@ if (!user && !showSplash) {
                 </PagePush>
               )}
 
-              {currentView === 'SETTINGS' && (
-                <PagePush onClose={() => setCurrentView(previousView)} showBackButton>
+              {inViewChain('SETTINGS') && (
+                <ModalParkContext.Provider value={currentView!=='SETTINGS'}><PagePush onClose={() => setCurrentView(settingsBack.current)} showBackButton scrollKey="SETTINGS">
                   <Settings appSettings={appSettings} shopAllowed={checkAccess('SHOP')}
                             contractTemplatesAllowed={checkAccess('CONTRACT_TEMPLATES')} coFundingAllowed={checkAccess('COFUND')} onUpdateSettings={handleUpdateSettings}
-                                                       onNavigate={(v: ViewState) => { setPreviousView('SETTINGS'); setCurrentView(v); }} onImportData={handleImportData} currentUserId={user.id} user={user}/>
-                </PagePush>
+                                                       onNavigate={(v: ViewState) => { if(v==='CONTRACT_SETTINGS'||v==='INTEGRATIONS')settingsParents.current[v]='SETTINGS';setPreviousView('SETTINGS'); setCurrentView(v); }} onImportData={handleImportData} currentUserId={user.id} user={user}/>
+                </PagePush></ModalParkContext.Provider>
               )}
 
               {currentView === 'RETAIL_SALE' && (
@@ -5662,11 +5685,16 @@ if (!user && !showSplash) {
                 </PagePush>
               )}
 
-              {currentView === 'INTEGRATIONS' && (
-                <PagePush onClose={() => setCurrentView('SETTINGS')}>
+              {inViewChain('CONTRACT_SETTINGS') && (
+                <ModalParkContext.Provider value={currentView!=='CONTRACT_SETTINGS'}><PagePush scrollKey="CONTRACT_SETTINGS" onClose={()=>setCurrentView(settingsParents.current.CONTRACT_SETTINGS)}>
+                  {(requestClose:()=>void)=><Suspense fallback={<LazyFallback/>}><ContractSettings onSellerSignatureSaved={handleSellerSignatureSaved} appSettings={appSettings} user={user} contractTemplatesAllowed={checkAccess('CONTRACT_TEMPLATES')} whatsappAllowed={checkAccess('WHATSAPP')||user?.role==='admin'} onUpdateSettings={handleUpdateSettings} onBack={requestClose} onOpenIntegrations={()=>{if(settingsParents.current.CONTRACT_SETTINGS!=='INTEGRATIONS')settingsParents.current.INTEGRATIONS='CONTRACT_SETTINGS';setPreviousView('CONTRACT_SETTINGS');setCurrentView('INTEGRATIONS');}}/></Suspense>}
+                </PagePush></ModalParkContext.Provider>
+              )}
+              {inViewChain('INTEGRATIONS') && (
+                <ModalParkContext.Provider value={currentView!=='INTEGRATIONS'}><PagePush scrollKey="INTEGRATIONS" onClose={() => setCurrentView(settingsParents.current.INTEGRATIONS)}>
                   {(requestClose: () => void) => (
                     <Suspense fallback={<LazyFallback />}>
-                      <Integrations appSettings={appSettings} onUpdateSettings={handleUpdateSettings}
+                      <Integrations onOpenContractSettings={()=>{if(settingsParents.current.INTEGRATIONS!=='CONTRACT_SETTINGS')settingsParents.current.CONTRACT_SETTINGS='INTEGRATIONS';setPreviousView('INTEGRATIONS');setCurrentView('CONTRACT_SETTINGS');}} appSettings={appSettings} onUpdateSettings={handleUpdateSettings}
                                     onBack={requestClose}
                                     // Ключи выдаются владельцу аккаунта: сотруднику и инвестору
                                     // сервер их не даст, поэтому и раздел им не показываем.
@@ -5680,7 +5708,7 @@ if (!user && !showSplash) {
                                     }}/>
                     </Suspense>
                   )}
-                </PagePush>
+                </PagePush></ModalParkContext.Provider>
               )}
               {currentView === 'CALCULATOR' && (
                 <PagePush onClose={() => setCurrentView('SETTINGS')}>
@@ -5810,7 +5838,7 @@ if (!user && !showSplash) {
     )}
 
     {/* ==================== МОБИЛЬНОЕ МЕНЮ "ЕЩЁ" ==================== */}
-    {(currentView === 'MORE' || (previousView === 'MORE' && MORE_PUSH_VIEWS.has(currentView))) && !isInvestor && (
+    {(currentView === 'MORE' || (inViewChain('MORE') || previousView === 'MORE' && MORE_PUSH_VIEWS.has(currentView))) && !isInvestor && (
       <div className="space-y-4 animate-fade-in pb-20">
 
    {/* Профиль */}
@@ -6447,7 +6475,11 @@ if (!user && !showSplash) {
 
 
 
-{showReleaseNotes && <ReleaseNotesSheet onClose={dismissReleaseNotes} />}
+{showReleaseNotes && <ReleaseNotesSheet onClose={dismissReleaseNotes} onOpenSettings={()=>{
+  if(!['SETTINGS','CONTRACT_SETTINGS','INTEGRATIONS'].includes(currentView))settingsBack.current=currentView;
+  settingsParents.current.CONTRACT_SETTINGS='SETTINGS';
+  setPreviousView('SETTINGS');setCurrentView('CONTRACT_SETTINGS');
+}} />}
 
 
 

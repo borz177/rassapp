@@ -3,7 +3,7 @@ import { CheckCircle2, FileText, Download, ShieldCheck, ChevronLeft, LoaderCircl
 import SignaturePad from './SignaturePad';
 import { createPublicSigningApi } from '../src/publicSigningApi';
 import type { SigningRequest, SignatureStrokes } from '../src/contractSigning';
-import { SIGNING_CONSENT } from '../shared/contractSigning.js';
+import { signingConsent } from '../shared/contractSigning.js';
 const PdfViewer=lazy(()=>import('./PublicSigningPdfViewer'));
 const primaryColor=' bg-[#2563eb] text-white hover:bg-[#1d4ed8]';
 const button='inline-flex min-h-12 items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold disabled:opacity-45';
@@ -20,16 +20,29 @@ export default function PublicContractSigning(){
   const [pdfBlob,setPdfBlob]=useState<Blob|null>(null);
   const [info,setInfo]=useState<SigningRequest|null>(null),[url,setUrl]=useState(''),[nonce,setNonce]=useState('');
   const [stage,setStage]=useState<'document'|'signature'|'done'>('document'),[consent,setConsent]=useState(false),[strokes,setStrokes]=useState<SignatureStrokes>([]);
+  const [signatureAspectRatio,setSignatureAspectRatio]=useState<number|undefined>();
   const [busy,setBusy]=useState(true),[error,setError]=useState('');
   const activeUrl=useRef('');
   const replaceUrl=(next:string)=>{if(activeUrl.current)URL.revokeObjectURL(activeUrl.current);activeUrl.current=next;setUrl(next);};
   useEffect(()=>()=>{if(activeUrl.current)URL.revokeObjectURL(activeUrl.current);},[]);
+  const verifiedPdf=async(initial:SigningRequest,signed:boolean)=>{
+    let data=initial;
+    for(let attempt=0;attempt<3;attempt++){
+      const pdf=await api.pdf(signed);
+      if(pdf.hash===(signed?data.signedSha256:data.originalSha256))return {data,pdf};
+      if(!signed)break;
+      // Вторая сторона могла подписать между ответом и скачиванием общей копии.
+      data=await api.info();
+      if(pdf.hash===data.signedSha256)return {data,pdf};
+    }
+    throw new Error('Не удалось проверить сохранённый PDF. Обновите страницу для получения актуальной копии.');
+  };
+
   useEffect(()=>{
     let live=true,created='';
     const load=async()=>{
       if(!/^[A-Za-z0-9_-]{43}$/.test(token))throw new Error('В ссылке нет доступа к договору. Откройте полное сообщение продавца.');
-      const data=await api.info(),pdf=await api.pdf(data.status==='signed');
-      if(pdf.hash!==(data.status==='signed'?data.signedSha256:data.originalSha256))throw new Error('Не удалось проверить сохранённый PDF. Не подписывайте его и обратитесь к продавцу.');
+      const initial=await api.info(),{data,pdf}=await verifiedPdf(initial,initial.status==='signed');
       created=URL.createObjectURL(pdf.blob);if(live){setPdfBlob(pdf.blob);setInfo(data);replaceUrl(created);if(data.status==='signed')setStage('done');}else URL.revokeObjectURL(created);
     };
     load().catch(e=>{if(live)setError(e.message||'Не удалось открыть договор.');}).finally(()=>{if(live)setBusy(false);});
@@ -40,11 +53,11 @@ export default function PublicContractSigning(){
     if(!info||!consent||!strokes.length||busy||!nonce)return;
     setBusy(true);setError('');
     try{
-      const signed=await api.sign({nonce,documentHash:info.originalSha256,strokes});
+      const signed=await api.sign({nonce,documentHash:info.originalSha256,strokes,signatureAspectRatio});
       setInfo(signed);setStage('done');setNonce('');setStrokes([]);
       replaceUrl('');setPdfBlob(null);
-      // Подписанный PDF — сохранённые исходные страницы плюс лист подтверждения.
-      const pdf=await api.pdf(true);if(pdf.hash!==signed.signedSha256)throw new Error('Подпись сохранена, но копию PDF не удалось проверить. Обновите страницу для скачивания.');
+      // Подписанный PDF — подпись в поле покупателя и лист подтверждения.
+      const {data,pdf}=await verifiedPdf(signed,true);setInfo(data);
       replaceUrl(URL.createObjectURL(pdf.blob));
     }catch(e:any){setError(e.message||'Не удалось сохранить подпись.');}finally{setBusy(false);}
   };
@@ -77,21 +90,22 @@ export default function PublicContractSigning(){
               <h2 className="text-sm font-semibold text-slate-800 dark:text-slate-100">Проверьте договор и график платежей</h2>
               <a className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-[#1d4ed8] dark:text-slate-200" href={url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"><ExternalLink size={16}/>Открыть PDF отдельно</a>
             </div>
-            <p className="text-xs text-slate-600 dark:text-slate-300">{info.customerName} · версия {info.version}</p>
+            <p className="text-xs text-slate-600 dark:text-slate-300">{info.signerRole==='guarantor'?'Поручитель':'Покупатель'}: {info.signerName||info.customerName} · версия {info.version}</p>
             {pdfBlob&&<PdfPreviewBoundary><Suspense fallback={<div role="status" className="flex min-h-64 items-center justify-center gap-2 text-sm text-slate-600 dark:text-slate-300"><LoaderCircle size={18} className="animate-spin"/>Подготавливаем просмотр…</div>}><PdfViewer blob={pdfBlob} number={info.number}/></Suspense></PdfPreviewBoundary>}
           </>}
           {info&&stage==='signature'&&<>
             <button type="button" className="flex min-h-11 items-center gap-1 text-sm font-medium text-[#1d4ed8] dark:text-slate-200" onClick={()=>setStage('document')} disabled={busy}><ChevronLeft size={17}/>Вернуться к договору</button>
-            <div><h2 id="signing-stage-heading" tabIndex={-1} className="text-lg font-semibold text-slate-900 outline-none dark:text-white">Подпишите договор</h2><p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{info.customerName} · договор {info.number} · версия {info.version}</p></div>
-            <SignaturePad value={strokes} onChange={setStrokes} disabled={busy}/>
-            <label className="flex cursor-pointer items-start gap-3 py-2 text-sm leading-relaxed text-slate-700 dark:text-slate-200"><input className="mt-0.5 h-5 w-5 shrink-0 accent-[#2563eb]" type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/><span>{SIGNING_CONSENT}</span></label>
+            <div><h2 id="signing-stage-heading" tabIndex={-1} className="text-lg font-semibold text-slate-900 outline-none dark:text-white">{info.signerRole==='guarantor'?'Подпишите договор как поручитель':'Подпишите договор'}</h2><p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{info.signerName||info.customerName} · договор {info.number} · версия {info.version}</p></div>
+            <SignaturePad value={strokes} onChange={(value,ratio)=>{setStrokes(value);setSignatureAspectRatio(ratio);}} disabled={busy}/>
+            <label className="flex cursor-pointer items-start gap-3 py-2 text-sm leading-relaxed text-slate-700 dark:text-slate-200"><input className="mt-0.5 h-5 w-5 shrink-0 accent-[#2563eb]" type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/><span>{signingConsent(info.signerRole)}</span></label>
             <button className={button+primaryColor+' w-full'} type="button" disabled={busy||!consent||strokes.reduce((n,s)=>n+s.length,0)<6} onClick={sign}>{busy?<LoaderCircle size={18} className="animate-spin"/>:<ShieldCheck size={18}/>} {busy?'Сохраняем подпись…':'Подписать договор'}</button>
             <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">Подтверждение относится к показанной версии PDF. Перед нажатием проверьте документ и свою подпись.</p>
           </>}
           {info&&stage==='done'&&<>
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-300"><CheckCircle2 size={30}/></div>
-            <div><h2 id="signing-stage-heading" tabIndex={-1} className="text-xl font-bold text-slate-900 outline-none dark:text-white">Договор подписан</h2><p className="mt-2 text-sm text-slate-600 dark:text-slate-300">Подпись сохранена. {signedAt&&signedAt+' МСК.'}</p></div>
-            <dl className="grid gap-4 border-y border-slate-200 py-4 text-sm sm:grid-cols-2 dark:border-slate-700"><div><dt className="text-slate-600 dark:text-slate-300">Клиент</dt><dd className="mt-1 font-medium text-slate-900 dark:text-slate-100">{info.customerName}</dd></div><div><dt className="text-slate-600 dark:text-slate-300">Документ</dt><dd className="mt-1 font-medium text-slate-900 dark:text-slate-100">{info.number} · версия {info.version}</dd></div></dl>
+            <div><h2 id="signing-stage-heading" tabIndex={-1} className="text-xl font-bold text-slate-900 outline-none dark:text-white">{info.completed===false?'Ваша подпись сохранена':'Договор подписан'}</h2><p className="mt-2 text-sm text-slate-600 dark:text-slate-300">Подпись сохранена. {signedAt&&signedAt+' МСК.'}</p></div>
+            <dl className="grid gap-4 border-y border-slate-200 py-4 text-sm sm:grid-cols-2 dark:border-slate-700"><div><dt className="text-slate-600 dark:text-slate-300">{info.signerRole==='guarantor'?'Поручитель':'Покупатель'}</dt><dd className="mt-1 font-medium text-slate-900 dark:text-slate-100">{info.signerName||info.customerName}</dd></div><div><dt className="text-slate-600 dark:text-slate-300">Документ</dt><dd className="mt-1 font-medium text-slate-900 dark:text-slate-100">{info.number} · версия {info.version}</dd></div></dl>
+            {info.completed===false&&<p className="text-sm text-slate-600 dark:text-slate-300">{info.otherPartyStatus==='revoked'?'Ссылка второй стороны отозвана.':info.otherPartyStatus==='expired'?'Срок ссылки второй стороны истёк.':'Договор ожидает подписи '+(info.signerRole==='guarantor'?'покупателя':'поручителя')+'.'} Можно скачать копию с уже поставленной подписью.</p>}
             {!info.current&&<p className="text-sm text-amber-800 dark:text-amber-200">Это ранее подписанная версия. Текущие условия договора могли измениться.</p>}
             {url?<a className={button+primaryColor+' w-full'} href={url} download="Договор с подтверждением подписи.pdf" referrerPolicy="no-referrer"><Download size={18}/>Скачать договор с подписью</a>:<p role="status" className="text-sm text-slate-600 dark:text-slate-300">{busy?'Подготавливаем подписанную копию…':'Обновите страницу для получения подписанной копии.'}</p>}
           </>}

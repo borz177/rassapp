@@ -84,6 +84,7 @@ const withSnapshot = (fn: () => Promise<void>): Promise<void> => {
 };
 /** Последние дошедшие записи: накладываются на снимок, собранный сервером раньше них */
 const deliveredWrites: { collection: string; id: string; item: any | null; at: number; poolAccountId?: string; poolRevision?: number }[] = [];
+let deliveredSellerSignature:{ownerId:string;signature:AppSettings['sellerSignature'];revision:number;at:number}|null=null;
 const noteDelivered = (collection: string, id: string, item: any | null, poolMeta?: {poolAccountId:string;poolRevision:number}) => {
   const now = Date.now();
   deliveredWrites.push({ collection, id, item, at: now, ...poolMeta });
@@ -98,6 +99,9 @@ const noteDelivered = (collection: string, id: string, item: any | null, poolMet
   });
 };
 const applyDelivered = (data: any, since: number) => {
+  const signature=deliveredSellerSignature;
+  if(signature&&signature.ownerId===sessionOwnerId()&&signature.at>=since&&data.settings&&(data.settings.sellerSignatureRevision||0)<signature.revision)
+    Object.assign(data.settings,{sellerSignature:signature.signature,sellerSignatureRevision:signature.revision,sellerSignatureOwnerId:signature.ownerId});
   for (const w of deliveredWrites) {
     if (w.at < since || !Array.isArray(data?.[w.collection])) continue;
     if(w.poolAccountId&&(data.accounts||[]).some((a:any)=>a.id===w.poolAccountId&&(a.poolAccounting?.revision||0)>(w.poolRevision||0)))continue;
@@ -435,6 +439,19 @@ export interface AdminWhatsAppReport {
 const pendingPoolRequests = new Map<string,string>();
 const latestPoolRevisions = new Map<string,number>();
 export const api = {
+    noteSellerSignature:async(result:{ownerId:string;signature:AppSettings['sellerSignature'];revision:number})=>{
+      if(result.ownerId!==sessionOwnerId())return;
+      if(deliveredSellerSignature?.ownerId===result.ownerId&&deliveredSellerSignature.revision>result.revision)return;
+      deliveredSellerSignature={...result,at:Date.now()};
+      await withSnapshot(async()=>{
+        if(result.ownerId!==sessionOwnerId())return;
+        const data=await offlineStorage.getCache('all_data');
+        if(data?.settings&&(data.settings.sellerSignatureRevision||0)<=result.revision){
+          Object.assign(data.settings,{sellerSignature:result.signature,sellerSignatureRevision:result.revision,sellerSignatureOwnerId:result.ownerId});
+          await offlineStorage.setCache('all_data',data);
+        }
+      });
+    },
     poolRequest: async (accountId: string, action?: string, body: Record<string,unknown> = {}): Promise<any> => {
       await requireSyncedAccountingAudit();
       const owner=sessionOwnerId();

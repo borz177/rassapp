@@ -14,6 +14,7 @@
 
 import type { CustomContractTemplate } from '../types';
 import { customContractFragment } from './customContractTemplate';
+import {sellerSignatureHtml} from '../shared/sellerSignature.js';
 export type ContractTemplateId = 'MODERN' | 'CLASSIC' | `CUSTOM:${string}`;
 
 export interface ContractTemplateInfo {
@@ -71,6 +72,7 @@ export interface ContractData {
   customTemplate?: CustomContractTemplate;
   companyName: string;
   sellerPhone: string;
+  sellerSignature?: import('../types').AppSettings['sellerSignature'];
   sellerExtraPhone?: string;
   customerName?: string;
   customerPhone?: string;
@@ -217,11 +219,11 @@ const modernBody = (d: ContractData): string => {
     <div class="footer-container">
       <div class="footer">
         <div class="signature-block" style="width:${hasGuarantor ? '30%' : '45%'}">
-          <div class="signature-line"></div><div class="signature-label">Продавец</div>
+          <div class="signature-line" style="position:relative">${sellerSignatureHtml(d)}</div><div class="signature-label">Продавец</div>
         </div>
-        ${hasGuarantor ? '<div class="signature-block" style="width:30%"><div class="signature-line"></div><div class="signature-label">Поручитель</div></div>' : ''}
+        ${hasGuarantor ? '<div class="signature-block" style="width:30%"><div class="signature-line" style="position:relative"><span data-guarantor-signature style="position:absolute;left:2px;right:2px;bottom:2px;height:32px"></span></div><div class="signature-label">Поручитель</div></div>' : ''}
         <div class="signature-block" style="width:${hasGuarantor ? '30%' : '45%'}">
-          <div class="signature-line"></div><div class="signature-label">Покупатель</div>
+          <div class="signature-line" style="position:relative"><span data-buyer-signature style="position:absolute;left:2px;right:2px;bottom:2px;height:32px"></span></div><div class="signature-label">Покупатель</div>
         </div>
       </div>
     </div>`;
@@ -369,9 +371,9 @@ const classicBody = (d: ContractData): string => {
       }
     </p>
 
-    <div class="label-line sign fill">Продавец: Подпись <span class="blank grow"></span></div>
-    <div class="label-line sign fill">Покупатель: Подпись <span class="blank grow"></span></div>
-    <div class="label-line sign fill">Поручитель: Подпись <span class="blank grow"></span></div>
+    <div class="label-line sign fill">Продавец: Подпись <span class="blank grow" style="position:relative">${sellerSignatureHtml(d,16)}</span></div>
+    <div class="label-line sign fill">Покупатель: Подпись <span class="blank grow" style="position:relative"><span data-buyer-signature style="position:absolute;left:2px;right:2px;bottom:2px;height:16px"></span></span></div>
+    <div class="label-line sign fill">Поручитель: Подпись <span class="blank grow" style="position:relative"><span data-guarantor-signature style="position:absolute;left:2px;right:2px;bottom:2px;height:16px"></span></span></div>
     <div class="label-line sign fill">Номер Покупателя: ${orBlank(d.customerPhone)}</div>
     <div class="label-line sign fill">Номер Поручителя: ${orBlank(d.guarantorPhone)}</div>`;
 };

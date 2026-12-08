@@ -12,6 +12,12 @@ const create=(extra={})=>service.create({owner:'owner',saleId:'sale',source:sour
 const token=request=>request.url.split('#')[1];
 const proof=async request=>({...(await service.review(token(request),request.originalSha256)),documentHash:request.originalSha256,strokes:drawn,consent:true,consentVersion:helper.SIGNING_CONSENT_VERSION});
 const records=async()=>(await pool.query('SELECT * FROM data_items ORDER BY user_id,type,id')).rows;
+async function enableGuarantor(phone='79000000001'){
+ fixture.sale.guarantorName='Учебный Поручитель';fixture.sale.guarantorPhone=phone;
+ fixture.settings.contractSigning={autoSendWhatsApp:true,autoSendGuarantorWhatsApp:true};
+ await save('sales',fixture.sale);await save('settings',fixture.settings);
+}
+const forRole=(request,role)=>({...request,url:request.parties.find(p=>p.signerRole===role).url});
 async function save(type,data,owner='owner'){await pool.query('INSERT INTO data_items(id,user_id,type,data)VALUES($1,$2,$3,$4) ON CONFLICT(id,user_id) DO UPDATE SET data=EXCLUDED.data',[type==='settings'?`settings_${owner}`:data.id,owner,type,JSON.stringify(data)]);}
 before(async()=>{
  admin=new Pool({connectionString});schema='sign_test_'+crypto.randomBytes(8).toString('hex');await admin.query(`CREATE SCHEMA ${schema}`);
@@ -46,6 +52,107 @@ test('подпись сохраняется отдельно, исходная �
  assert.deepEqual(content(result.getPage(0)),content(prior.getPage(0)));
  const repeat=await service.sign(token(request),input,{ip:'192.0.2.2'});assert.equal(repeat.signedSha256,signed.signedSha256);
  assert.equal((await pool.query("SELECT COUNT(*)::int AS n FROM contract_signing_events WHERE action='signed'")).rows[0].n,1);
+});
+test('подпись в поле покупателя дополняет готовую страницу; оригинал и финансовые записи неизменны',async()=>{
+ const {signaturePlacementKeywords}=await import('../../shared/signaturePlacement.js');
+ const doc=await PDFDocument.load(original);doc.addPage([595,842]).drawText('SECOND PAGE - BUYER SIGNATURE');
+ doc.setKeywords([signaturePlacementKeywords([{page:1,x:.5,y:.8,width:.4,height:.04}])]);
+ const marked=Buffer.from(await doc.save()),before=await records();
+ const request=await create({pdf:marked}),input={...(await proof(request)),signatureAspectRatio:3};
+ const signed=await service.sign(token(request),input,{}),bytes=await service.document(token(request),true);
+ assert.deepEqual(await service.document(token(request)),marked);assert.deepEqual(await records(),before);
+ const result=await PDFDocument.load(bytes),prior=await PDFDocument.load(marked);
+ assert.equal(result.getPageCount(),3);
+ const content=p=>p.node.Contents().asArray().map(ref=>p.doc.context.lookup(ref).getContents());
+ assert.deepEqual(content(result.getPage(0)),content(prior.getPage(0)),'Первая страница без поля не менялась');
+ const newStreams=content(result.getPage(1));assert(newStreams.length>content(prior.getPage(1)).length,'Росчерк добавлен поверх страницы с полем');
+ for(const stream of content(prior.getPage(1)))assert(newStreams.some(x=>Buffer.from(x).equals(Buffer.from(stream))),'Исходный текст сохранён');
+ const repeat=await service.sign(token(request),input,{});assert.equal(repeat.signedSha256,signed.signedSha256);
+});
+test('повреждённые поля PDF и неверные пропорции подписи отклоняются до подписания',async()=>{
+ const {SIGNATURE_PLACEMENT_PREFIX}=await import('../../shared/signaturePlacement.js');
+ const doc=await PDFDocument.load(original);doc.setKeywords([SIGNATURE_PLACEMENT_PREFIX+JSON.stringify([{page:0,x:.9,y:.8,width:.5,height:.04}])]);
+ await assert.rejects(create({pdf:Buffer.from(await doc.save())}),e=>e.status===400);
+ assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM contract_signing_requests')).rows[0].n,0);
+ const request=await create(),input=await proof(request);
+ for(const signatureAspectRatio of [0,20,'3',null])await assert.rejects(service.sign(token(request),{...input,signatureAspectRatio},{}),e=>e.status===400);
+ assert.equal((await service.publicInfo(token(request))).status,'pending');
+});
+test('покупатель и поручитель получают разные секретные ссылки и сообщения по своим телефонам',async()=>{
+ await enableGuarantor();const r=await create({sendWhatsApp:true}),buyer=forRole(r,'buyer'),g=forRole(r,'guarantor');
+ assert.notEqual(token(buyer),token(g));assert.equal(sendCalls.length,2);assert.equal(sendCalls[0][2],fixture.customer.phone);assert.equal(sendCalls[1][2],fixture.sale.guarantorPhone);
+ assert.equal(sendCalls[1][5].signingRequestId,r.id+':guarantor');
+ const first=await service.prepareDelivery('owner',r.id),second=await service.prepareDelivery('owner',r.id+':guarantor');
+ assert(first.message.includes(token(buyer)));assert(!first.message.includes(token(g)));assert(second.message.includes(token(g)));assert(!second.message.includes(token(buyer)));assert.match(second.message,/как поручитель/);
+ const publicG=await service.publicInfo(token(g));assert.equal(publicG.signerRole,'guarantor');assert.equal(publicG.signerName,fixture.sale.guarantorName);assert.equal(publicG.parties,undefined);assert.equal(publicG.url,undefined);
+ const rows=(await pool.query('SELECT * FROM contract_signing_guarantors')).rows;assert(!JSON.stringify(rows).includes(token(g)));assert(!JSON.stringify(rows).includes(fixture.sale.guarantorName));
+ await assert.rejects(service.manualShare('other',r.id,'guarantor'),e=>e.status===409);assert((await service.prepareDelivery('other',r.id+':guarantor')).skip);
+});
+test('согласие для покупателя нельзя использовать по ссылке поручителя и наоборот',async()=>{
+ await enableGuarantor();const r=await create(),b=forRole(r,'buyer'),g=forRole(r,'guarantor');
+ const bp=await proof(b),gp=await proof(g);
+ await assert.rejects(service.sign(token(g),bp,{}),e=>e.status===409);
+ await assert.rejects(service.sign(token(b),gp,{}),e=>e.status===409);
+ assert.equal((await service.status('owner','sale')).items[0].parties.filter(p=>p.status==='signed').length,0);
+});
+test('обе очередности подписания дают отдельные статусы и один PDF с двумя подписями',async()=>{
+ await enableGuarantor();const before=await records();
+ for(const order of [['buyer','guarantor'],['guarantor','buyer']]){
+  const r=await create(),first=forRole(r,order[0]),second=forRole(r,order[1]);
+  const one=await service.sign(token(first),await proof(first),{});assert.equal(one.status,'signed');assert.equal(one.completed,false);
+  const partial=await service.document(token(first),true);assert.equal((await PDFDocument.load(partial)).getPageCount(),2);
+  const state=(await service.status('owner','sale')).items[0];assert.equal(state.status,'pending');assert.equal(state.hasSignatures,true);assert.equal(state.parties.find(p=>p.signerRole===order[0]).status,'signed');
+  await assert.rejects(service.document(token(second),true),e=>e.status===409);
+  const two=await service.sign(token(second),await proof(second),{});assert.equal(two.completed,true);
+  const complete=await service.document(token(first),true);assert.equal((await PDFDocument.load(complete)).getPageCount(),3);assert.notDeepEqual(complete,partial);
+  assert.equal((await service.publicInfo(token(first))).completed,true);assert.equal((await service.status('owner','sale')).items[0].status,'signed');assert.equal((await service.summaries('owner',['sale'])).items[0].status,'signed');
+  assert.deepEqual(await service.document(token(second)),original);
+ }
+ assert.deepEqual(await records(),before);
+});
+test('одновременные подписи и повтор ответа не теряют росчерк другой стороны',async()=>{
+ await enableGuarantor();const r=await create(),b=forRole(r,'buyer'),g=forRole(r,'guarantor'),bp=await proof(b),gp=await proof(g);
+ await Promise.all([service.sign(token(b),bp,{}),service.sign(token(g),gp,{})]);
+ const before=(await service.publicInfo(token(g))).signedSha256;
+ await service.sign(token(g),gp,{});assert.equal((await service.publicInfo(token(g))).signedSha256,before);
+ assert.equal((await PDFDocument.load(await service.document(token(b),true))).getPageCount(),3);
+ assert.equal((await pool.query("SELECT COUNT(*)::int AS n FROM contract_signing_events WHERE request_id=$1 AND action IN('signed','guarantor_signed')",[r.id])).rows[0].n,2);
+});
+test('ошибка второй подписи не повреждает уже сохранённую первую копию',async()=>{
+ await enableGuarantor();const r=await create(),b=forRole(r,'buyer'),g=forRole(r,'guarantor');
+ await service.sign(token(b),await proof(b),{});const prior=await service.document(token(b),true),gp=await proof(g);
+ let fail=true;const guardedPool={query:pool.query.bind(pool),connect:async()=>{const db=await pool.connect();return {release:db.release.bind(db),query:(sql,args)=>{if(fail&&String(sql).startsWith("UPDATE contract_signing_guarantors SET status='signed'")){fail=false;throw new Error('Синтетический обрыв после записи PDF');}return db.query(sql,args);}};}};
+ const interrupted=createSigningService({pool:guardedPool,directory:dir,key});
+ await assert.rejects(interrupted.sign(token(g),gp,{}),/Синтетический обрыв/);
+ assert.deepEqual(await service.document(token(b),true),prior);assert.equal((await service.publicInfo(token(g))).status,'pending');
+ await service.sign(token(g),gp,{});assert.equal((await service.publicInfo(token(b))).completed,true);
+});
+test('нет телефона поручителя — ссылка покупателя создаётся и отправляется независимо',async()=>{
+ await enableGuarantor('');const r=await create({sendWhatsApp:true});assert.equal(sendCalls.length,1);
+ assert.equal(r.parties.find(p=>p.signerRole==='guarantor').delivery.status,'missing_phone');
+ const share=await service.publicInfo(token(forRole(r,'guarantor')));assert.equal(share.status,'pending');
+ const retry=await service.retrySend('owner',r.id,'guarantor');assert.equal(retry.delivery.status,'missing_phone');
+});
+test('выключенный или ручной режим не создаёт вторую ссылку; новая версия отзывает только неподписанные ссылки',async()=>{
+ await enableGuarantor();fixture.settings.contractSigning.autoSendGuarantorWhatsApp=false;await save('settings',fixture.settings);assert.equal((await create()).parties.length,1);
+ fixture.settings.contractSigning={autoSendWhatsApp:true,autoSendGuarantorWhatsApp:true,manualShareWhatsApp:true};await save('settings',fixture.settings);assert.equal((await create()).parties.length,1);
+ fixture.settings.contractSigning.manualShareWhatsApp=false;await save('settings',fixture.settings);
+ const old=await create(),buyer=forRole(old,'buyer'),g=forRole(old,'guarantor');await service.sign(token(buyer),await proof(buyer),{});const prior=await service.ownerDocument('owner',old.id,'signed');
+ await create();await assert.rejects(service.publicInfo(token(g)),e=>e.status===404);assert.equal((await service.publicInfo(token(buyer))).status,'signed');assert.deepEqual((await service.ownerDocument('owner',old.id,'signed')).bytes,prior.bytes);
+});
+test('обновление схемы сохраняет старую подписанную копию и её контрольную сумму',async()=>{
+ const r=await create(),input=await proof(r);await service.sign(token(r),input,{});const bytes=await service.document(token(r),true),before=await records();
+ // Имитируем установленную старую версию: прежнее имя файла и нет таблицы поручителей.
+ await service.storage.write(r.id,'signed',bytes);await pool.query('UPDATE contract_signing_requests SET signed_file=NULL WHERE id=$1',[r.id]);
+ await pool.query('DROP TABLE contract_signing_guarantors');await pool.query('ALTER TABLE contract_signing_reviews DROP COLUMN signer_role');
+ const upgraded=createSigningService({pool,directory:dir,key});await upgraded.ensure();
+ assert.deepEqual(await upgraded.document(token(r),true),bytes);assert.deepEqual(await records(),before);
+ assert.equal((await upgraded.publicInfo(token(r))).status,'signed');await upgraded.ensure();
+});
+test('ошибка очереди покупателя не отменяет ссылку и отдельную очередь поручителя',async()=>{
+ await enableGuarantor();sendFailure=true;const before=await records(),r=await create({sendWhatsApp:true});
+ assert.equal(r.delivery.status,'enqueue_failed');assert.equal(sendCalls.length,2);assert.equal(r.parties.find(p=>p.signerRole==='guarantor').delivery.status,'queued');
+ assert.deepEqual(await records(),before);assert.equal((await service.publicInfo(token(forRole(r,'buyer')))).status,'pending');
 });
 test('неверная ссылка, чужой владелец, неверный nonce и сумма отклоняются',async()=>{
  const request=await create();await assert.rejects(service.publicInfo(crypto.randomBytes(32).toString('base64url')),e=>e.status===404);
@@ -252,4 +359,13 @@ test('изменённые во время обработки PDF условия
  await started;await pool.query(`UPDATE data_items SET data=jsonb_set(data,'{totalAmount}','130000') WHERE user_id='owner' AND id='sale'`);release();
  await assert.rejects(signing,error=>error.status===409);assert.equal((await service.status('owner','sale')).items[0].status,'outdated');
  assert.equal((await pool.query("SELECT status FROM contract_signing_requests WHERE id=$1",[request.id])).rows[0].status,'pending');
+});
+
+test('замена подписи продавца в настройках сохраняет ссылки, исходный и подписанный PDF',async()=>{
+ const request=await create(),beforeSource=source();await service.sign(token(request),await proof(request),{});
+ const originalBefore=await service.document(token(request)),signedBefore=await service.document(token(request),true);
+ fixture.settings.sellerSignature={strokes:drawn,aspectRatio:3,enabled:true};fixture.settings.sellerSignatureRevision=1;fixture.settings.sellerSignatureOwnerId='owner';await save('settings',fixture.settings);
+ assert.deepEqual(source(),beforeSource,'Графическая подпись не меняет условия уже созданной ссылки');
+ assert.equal((await service.status('owner','sale')).items[0]?.status,'signed');
+ assert.deepEqual(await service.document(token(request)),originalBefore);assert.deepEqual(await service.document(token(request),true),signedBefore);
 });

@@ -92,12 +92,30 @@ export const normalizeBlock = (b) => {
     return { ...base, columns, rows: clampInt(b.rows, 0, 40, 8) };
   }
   if (b.type === "signatures") {
-    const items = (Array.isArray(b.items) ? b.items : []).slice(0, 4).map((x) => cleanText(x, 80)).filter((x) => x.trim());
-    return items.length ? { ...base, items } : null;
+    const entries = (Array.isArray(b.items) ? b.items : []).slice(0, 4).map((x,index) => ({text:cleanText(x,80),index})).filter(x=>x.text.trim());
+    const items = entries.map(x=>x.text);
+    // null — явно не размещать, отсутствие — определить по подписи поля.
+    const roles={};
+    for(const field of ['buyerIndex','guarantorIndex','sellerIndex'])if(b[field]!==undefined){
+      const mapped=Number.isInteger(b[field])?entries.findIndex(x=>x.index===b[field]):-1;
+      roles[field]=mapped>=0?mapped:null;
+    }
+    return items.length ? { ...base, items, ...roles } : null;
   }
+
   if (b.type === "gap") return { ...base, size: clampInt(b.size, 1, 6, 1) };
   return base;
 };
+
+export const signatureIndex = (block,role='buyer') => {
+  const field=role==='seller'?'sellerIndex':role==='guarantor'?'guarantorIndex':'buyerIndex';
+  if(block?.type!=='signatures'||!Array.isArray(block.items)||block[field]===null)return -1;
+  if(Number.isInteger(block[field])&&block[field]>=0&&block[field]<block.items.length)return block[field];
+  const patterns={seller:/продав[её]ц|продавц|поставщик|исполнител|\{\{companyName\}\}/iu,guarantor:/поручител|\{\{guarantorName\}\}/iu,buyer:/покупател|за[её]мщик|клиент|\{\{customerName\}\}/iu};
+  const candidates=block.items.map((text,index)=>({text,index})).filter(({text})=>patterns[role]?.test(text)&&Object.keys(patterns).every(other=>other===role||!patterns[other].test(text)));
+  return candidates.length===1?candidates[0].index:-1;
+};
+export const buyerSignatureIndex = block => signatureIndex(block,'buyer');
 
 export const normalizeLayout = (layout) => {
   const blocks = (Array.isArray(layout?.blocks) ? layout.blocks : []).slice(0, MAX_BLOCKS).map(normalizeBlock).filter(Boolean);
@@ -166,6 +184,7 @@ export const templateErrors = (value) => {
   if (value.layout !== undefined && (!Array.isArray(value.layout?.blocks) || value.layout.blocks.length > MAX_BLOCKS))
     errors.push(`В шаблоне может быть до ${MAX_BLOCKS} блоков.`);
   const layout = layoutOf(value);
+  for(const block of layout.blocks)if(block.type==='signatures'){const indices=['buyer','guarantor','seller'].map(role=>signatureIndex(block,role)).filter(i=>i>=0);if(new Set(indices).size!==indices.length)errors.push('Для продавца, покупателя и поручителя выберите разные поля подписи.');}
   if (!layout.blocks.length) errors.push("Добавьте в шаблон хотя бы один блок.");
   if (JSON.stringify(layout).length > 120000) errors.push("Шаблон слишком большой.");
   if (!["serif", "sans"].includes(value.fontFamily)) errors.push("Выберите шрифт шаблона.");

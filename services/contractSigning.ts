@@ -1,4 +1,4 @@
-import { API_URL } from './api';
+import { API_URL,api } from './api';
 import { offlineStorage, sessionOwnerId } from './offlineStorage';
 import { saveContractPdf } from '../src/contractPdf';
 import type { SigningRequest, SigningChatShare } from '../src/contractSigning';
@@ -12,7 +12,16 @@ const request=async(path:string,body?:BodyInit)=>{
   const renewed=response.headers.get('x-renewed-token');if(renewed)localStorage.setItem('token',renewed);
   return response;
 };
+export type SellerSignatureResult={signature:import('../types').AppSettings['sellerSignature'];revision:number;ownerId:string};
+const sellerRequest=async(body?:string):Promise<SellerSignatureResult>=>{
+  const owner=sessionOwnerId();
+  const result=await(await request('/seller-signature',body)).json();
+  if(!owner||owner!==sessionOwnerId()||result.ownerId!==owner)throw new Error('Аккаунт изменился. Откройте настройки подписи заново.');
+  await api.noteSellerSignature(result).catch(()=>{console.warn('Подпись сохранена на сервере; локальный кэш временно недоступен.');});return result;
+};
 export const contractSigningApi={
+  sellerSignature:()=>sellerRequest(),
+  saveSellerSignature:(signature:import('../types').AppSettings['sellerSignature'],expectedRevision:number)=>sellerRequest(JSON.stringify({signature,expectedRevision})),
   summaries:async(saleIds:string[]):Promise<{items:Pick<SigningRequest,'saleId'|'status'|'current'|'version'|'signedAt'>[]}> =>
     (await request('/statuses',JSON.stringify({saleIds}))).json(),
   status:async(saleId:string):Promise<{items:SigningRequest[]}> => (await request('/sales/'+encodeURIComponent(saleId))).json(),
@@ -24,7 +33,7 @@ export const contractSigningApi={
     return (await request('/sales/'+encodeURIComponent(saleId),form)).json();
   },
   async download(id:string,signed:boolean){const blob=await(await request('/requests/'+encodeURIComponent(id)+'/'+(signed?'signed':'original'))).blob();await saveContractPdf(blob,signed?'Договор с подтверждением подписи.pdf':'Договор.pdf');},
-  revoke:async(id:string)=>(await request('/requests/'+encodeURIComponent(id)+'/revoke',new FormData())).json(),
-  send:async(id:string)=>(await request('/requests/'+encodeURIComponent(id)+'/send',new FormData())).json(),
-  share:async(id:string):Promise<SigningChatShare>=>(await request('/requests/'+encodeURIComponent(id)+'/share',new FormData())).json(),
+  revoke:async(id:string,signerRole='buyer')=>(await request('/requests/'+encodeURIComponent(id)+'/revoke',JSON.stringify({signerRole}))).json(),
+  send:async(id:string,signerRole='buyer')=>(await request('/requests/'+encodeURIComponent(id)+'/send',JSON.stringify({signerRole}))).json(),
+  share:async(id:string,signerRole='buyer'):Promise<SigningChatShare>=>(await request('/requests/'+encodeURIComponent(id)+'/share',JSON.stringify({signerRole}))).json(),
 };

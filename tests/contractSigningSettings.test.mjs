@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {shouldAutoSendSigningLink,signingSource,stableSigningJson,signingSendMode,isContractSigningEnabled} from '../shared/contractSigning.js';
+import {shouldAutoSendSigningLink,signingSource,stableSigningJson,signingSendMode,isContractSigningEnabled,guarantorSigningEnabled} from '../shared/contractSigning.js';
 const settings={companyName:'Синтетическая компания',whatsapp:{enabled:true,provider:'builtin',idInstance:'test',apiTokenInstance:'test',reminderDays:[0]},contractSigning:{autoSendWhatsApp:true}};
 test('общий переключатель включает отправку всех новых рассрочек и выключает её без изменения подключения',()=>{
  const before=structuredClone(settings);
@@ -33,4 +33,14 @@ test('ручной режим доступен без подключения и 
  assert.equal(signingSendMode(settings),'auto');
  const sale={id:'s',customerId:'c',totalAmount:100,paymentPlan:[]},customer={id:'c'};
  assert.equal(stableSigningJson(signingSource(sale,customer,manual)),stableSigningJson(signingSource(sale,customer,settings)));
+});
+test('поручитель включается отдельно и только вместе с автоматическим режимом',()=>{
+ assert.equal(guarantorSigningEnabled(settings),false);
+ const both={...settings,contractSigning:{autoSendWhatsApp:true,autoSendGuarantorWhatsApp:true}};
+ assert.equal(guarantorSigningEnabled(both),true);
+ assert.equal(guarantorSigningEnabled({...both,contractSigning:{...both.contractSigning,autoSendWhatsApp:false}}),false);
+ assert.equal(guarantorSigningEnabled({...both,contractSigning:{...both.contractSigning,manualShareWhatsApp:true}}),false);
+ assert.equal(guarantorSigningEnabled(undefined),false);
+ const sale={id:'s',guarantorName:'Учебный Поручитель',totalAmount:120000,paymentPlan:[]},customer={id:'c'};
+ assert.equal(stableSigningJson(signingSource(sale,customer,both)),stableSigningJson(signingSource(sale,customer,settings)));
 });
