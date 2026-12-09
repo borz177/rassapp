@@ -44,6 +44,44 @@ test('сохраняется точный PDF, а договор, суммы, п
  const row=(await pool.query('SELECT * FROM contract_signing_requests')).rows[0];assert(!JSON.stringify(row).includes(fixture.customer.name));assert(!row.box.includes(token(request)));assert(!row.token_hash.includes(token(request)));
  const stored=await fs.readFile(path.join(dir,request.id+'.original.enc'));assert(!stored.includes(Buffer.from('%PDF-')));assert(!stored.includes(Buffer.from(fixture.customer.name)));
 });
+test('покупатель и поручитель получают независимые короткие ключи в статусе и отправке',async()=>{
+ await enableGuarantor();const r=await create({sendWhatsApp:true});
+ for(const p of r.parties){assert.match(p.url,/^https:\/\/synthetic\.test\/s#[A-Za-z0-9_-]{22}$/);assert.equal(Buffer.from(token(p),'base64url').length,16);}
+ assert.notEqual(token(r.parties[0]),token(r.parties[1]));
+ assert.equal((await service.status('owner','sale')).items[0].url,r.url);
+ for(const p of r.parties){const prepared=await service.prepareDelivery('owner',r.id+(p.signerRole==='guarantor'?':guarantor':''));assert(prepared.message.includes(p.url));}
+});
+
+async function legacyRequest(){
+ await enableGuarantor();const r=await create();
+ // Состояние записей предыдущей версии: исходные 32 случайных байта в зашифрованных метаданных.
+ const row=(await pool.query('SELECT * FROM contract_signing_requests WHERE id=$1',[r.id])).rows[0];
+ const buyer=crypto.randomBytes(32).toString('base64url'),meta=await service.storage.unbox(r.id,'metadata',row.box);
+ const box=await service.storage.box(r.id,'metadata',{...meta,token:buyer});
+ await pool.query('UPDATE contract_signing_requests SET box=$1,token_hash=$2 WHERE id=$3',[box,service.storage.hash(buyer),r.id]);
+ const g=(await pool.query('SELECT * FROM contract_signing_guarantors WHERE request_id=$1',[r.id])).rows[0];
+ const guarantor=crypto.randomBytes(32).toString('base64url'),gm=await service.storage.unbox(r.id,'guarantor',g.box);
+ await pool.query('UPDATE contract_signing_guarantors SET box=$1,token_hash=$2 WHERE request_id=$3',[await service.storage.box(r.id,'guarantor',{...gm,token:guarantor}),service.storage.hash(guarantor),r.id]);
+ return {buyer:{...r,url:'https://synthetic.test/sign#'+buyer},guarantor:{...r,url:'https://synthetic.test/sign#'+guarantor}};
+}
+test('старые 43-символьные ссылки обоих подписантов открывают и подписывают исходный PDF',async()=>{
+ const {buyer,guarantor}=await legacyRequest(),before=await records();
+ for(const request of [buyer,guarantor]){
+   assert.equal((await service.publicInfo(token(request))).status,'pending');
+   assert.deepEqual(await service.document(token(request)),original);
+   await service.sign(token(request),await proof(request),{});
+ }
+ const status=(await service.status('owner','sale')).items[0];assert.equal(status.status,'signed');assert.equal(status.url,buyer.url);assert.equal(status.parties.find(p=>p.signerRole==='guarantor').url,guarantor.url);
+ assert.deepEqual(await records(),before);
+});
+test('старые ссылки сохраняют ограничения срока действия и отзыва',async()=>{
+ const {buyer,guarantor}=await legacyRequest();
+ await pool.query("UPDATE contract_signing_requests SET expires_at=NOW()-INTERVAL '1 second' WHERE id=$1",[buyer.id]);
+ for(const r of [buyer,guarantor])await assert.rejects(service.publicInfo(token(r)),e=>e.status===410);
+ await pool.query("UPDATE contract_signing_requests SET expires_at=NOW()+INTERVAL '1 day' WHERE id=$1",[buyer.id]);
+ await service.revoke('owner',buyer.id);
+ for(const r of [buyer,guarantor])await assert.rejects(service.publicInfo(token(r)),e=>e.status===404);
+});
 test('подпись сохраняется отдельно, исходная страница не перерисовывается',async()=>{
  const before=await records(),request=await create(),input=await proof(request),signed=await service.sign(token(request),input,{ip:'192.0.2.1',userAgent:'SYNTHETIC'});
  assert.equal(signed.status,'signed');assert.equal(signed.phoneVerified,false);assert(signed.signedAt);assert.deepEqual(await records(),before);assert.deepEqual(await service.document(token(request)),original);

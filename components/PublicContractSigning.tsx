@@ -4,6 +4,7 @@ import SignaturePad from './SignaturePad';
 import { createPublicSigningApi } from '../src/publicSigningApi';
 import type { SigningRequest, SignatureStrokes } from '../src/contractSigning';
 import { signingConsent } from '../shared/contractSigning.js';
+import { isSigningToken } from '../shared/signingLink.js';
 const PdfViewer=lazy(()=>import('./PublicSigningPdfViewer'));
 const primaryColor=' bg-[#2563eb] text-white hover:bg-[#1d4ed8]';
 const button='inline-flex min-h-12 items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold disabled:opacity-45';
@@ -41,7 +42,7 @@ export default function PublicContractSigning(){
   useEffect(()=>{
     let live=true,created='';
     const load=async()=>{
-      if(!/^[A-Za-z0-9_-]{43}$/.test(token))throw new Error('В ссылке нет доступа к договору. Откройте полное сообщение продавца.');
+      if(!isSigningToken(token))throw new Error('В ссылке нет доступа к договору. Откройте полное сообщение продавца.');
       const initial=await api.info(),{data,pdf}=await verifiedPdf(initial,initial.status==='signed');
       created=URL.createObjectURL(pdf.blob);if(live){setPdfBlob(pdf.blob);setInfo(data);replaceUrl(created);if(data.status==='signed')setStage('done');}else URL.revokeObjectURL(created);
     };

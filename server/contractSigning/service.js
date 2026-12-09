@@ -6,6 +6,7 @@ const {signatureStrokes}=require('./pdf');
 const {validatePdfTask,signedPdfTask}=require('./pdfTasks');
 const {signingMessage}=require('./message');
 const {normalizePhone}=require('../phone-utils');
+const {SIGNING_TOKEN_BYTES,isSigningToken,signingUrl}=require('../../shared/signingLink.js');
 const problem=(status,message)=>Object.assign(new Error(message),{status});
 const shared=()=>import(pathToFileURL(path.resolve(__dirname,'../../shared/contractSigning.js')).href);
 function createSigningService({pool,directory=path.resolve(__dirname,'../.private/contract-signing-files'),keyFile=process.env.CONTRACT_SIGNING_KEY_FILE||path.resolve(__dirname,'../.private/contract-signing.key'),key,publicOrigin='https://rassrochka.pro',waTransport,buildSignedPdf=signedPdfTask}) {
@@ -74,13 +75,13 @@ function createSigningService({pool,directory=path.resolve(__dirname,'../.privat
       createdAt:row.created_at,number:meta.number,customerName:meta.customerName,companyName:meta.companyName,
       signerRole:selected?.role||'buyer',signerName:selected?.name||meta.customerName,otherPartyStatus:guarantor?state(row,row.signer_role==='guarantor'?buyer:guarantor,current):undefined,completed,hasSignatures:!!row.signed_sha,
       originalSha256:row.original_sha,signedSha256:row.signed_sha,method:'personal_link_drawn',phoneVerified:false,
-      ...(owner?{url:`${publicOrigin.replace(/\/$/,'')}/sign#${meta.token}`,hasGuarantor:!!meta.source.sale.guarantorName,
+      ...(owner?{url:signingUrl(publicOrigin,meta.token),hasGuarantor:!!meta.source.sale.guarantorName,
         parties:await Promise.all(parts.map(async p=>({signerRole:p.role,signerName:p.name,status:state(row,p,current),signedAt:p.signed_at,
-          url:`${publicOrigin.replace(/\/$/,'')}/sign#${p.token}`,delivery:await delivery(row,p.role)})))}:{}),
+          url:signingUrl(publicOrigin,p.token),delivery:await delivery(row,p.role)})))}:{}),
     };
   }
   async function rowForToken(db,token,lock=false) {
-    if(typeof token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(token))throw problem(404,'Ссылка недоступна.');
+    if(!isSigningToken(token))throw problem(404,'Ссылка недоступна.');
     let row=(await db.query(`SELECT * FROM contract_signing_requests WHERE token_hash=$1 ${lock?'FOR UPDATE':''}`,[storage.hash(token)])).rows[0];
     let role='buyer';
     if(!row){
@@ -140,7 +141,7 @@ function createSigningService({pool,directory=path.resolve(__dirname,'../.privat
       let row=(await db.query('SELECT * FROM contract_signing_requests WHERE owner_id=$1 AND operation_key=$2',[owner,operationKey])).rows[0];
       if(row){if(row.sale_id!==saleId||row.original_sha!==storage.hash(pdf)||row.source_hash!==await fingerprint(expected))throw problem(409,'Эта отправка относится к другому документу. Начните новую отправку.');}
       else{
-        const id=crypto.randomUUID(),token=crypto.randomBytes(32).toString('base64url');
+        const id=crypto.randomUUID(),token=crypto.randomBytes(SIGNING_TOKEN_BYTES).toString('base64url');
         const version=Number((await db.query('SELECT COALESCE(MAX(version),0)+1 AS version FROM contract_signing_requests WHERE owner_id=$1 AND sale_id=$2',[owner,saleId])).rows[0].version);
         await storage.write(id,'original',pdf);
         const box=await storage.box(id,'metadata',{token,number:number.trim(),customerName:current.customer.name,companyName:current.settings.companyName||'Компания',source:current.value});
@@ -150,7 +151,7 @@ function createSigningService({pool,directory=path.resolve(__dirname,'../.privat
         row=(await db.query(`INSERT INTO contract_signing_requests(id,owner_id,sale_id,version,operation_key,source_hash,original_sha,box,token_hash,expires_at)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW()+INTERVAL '72 hours') RETURNING *`,[id,owner,saleId,version,operationKey,await fingerprint(current.value),storage.hash(pdf),box,storage.hash(token)])).rows[0];
         if(guarantorSigningEnabled(current.settings)&&String(current.sale.guarantorName||'').trim()){
-          const token=crypto.randomBytes(32).toString('base64url');
+          const token=crypto.randomBytes(SIGNING_TOKEN_BYTES).toString('base64url');
           const box=await storage.box(id,'guarantor',{token,name:String(current.sale.guarantorName).trim(),phone:current.sale.guarantorPhone||''});
           await db.query('INSERT INTO contract_signing_guarantors(request_id,token_hash,box)VALUES($1,$2,$3)',[id,storage.hash(token),box]);
         }

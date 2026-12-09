@@ -1,4 +1,5 @@
 /** Один текст для серверной отправки и ручного перехода в чат. */
+const {signingUrl}=require('../../shared/signingLink.js');
 function signingMessage(meta,publicOrigin) {
   const line=value=>String(value??'').replace(/[\r\n\t]+/g,' ').replace(/\*/g,'').trim();
   const rawDate=meta.source?.sale?.startDate,date=rawDate?new Date(rawDate):null;
@@ -10,7 +11,7 @@ function signingMessage(meta,publicOrigin) {
     `Договор № *${line(meta.number)}*${dateLabel?' от *'+dateLabel+'*':''}`,
     ...(customer?['👤 Клиент: '+customer]:[]),...(meta.signerRole==='guarantor'?['👥 Поручитель: '+line(meta.signerName)]:[]),...(product?['📦 Товар: '+product]:[]),'',
     meta.signerRole==='guarantor'?'✍️ Ознакомьтесь с договором и условиями поручительства. Если всё верно, подпишите договор как поручитель:':'✍️ Откройте документ, проверьте условия и график платежей. Если всё верно, поставьте подпись:',
-    `${publicOrigin.replace(/\/$/,'')}/sign#${meta.token}`,'',
+    signingUrl(publicOrigin,meta.token),'',
     'После подписания вы сможете скачать PDF с подтверждением подписи.','',
     '🔒 Ссылка персональная. Не пересылайте её другим.',
   ].join('\n');

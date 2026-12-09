@@ -1,4 +1,5 @@
 import './src/index.css';
+import {isSigningPath} from './shared/signingLink.js';
 
 /**
  * Точка входа. Публичный калькулятор (/calc/Компания?cfg=…, ?view=public_calc)
@@ -27,6 +28,6 @@ const load = (p: Promise<unknown>) => p.catch((e) => {
 
 // /help — открытые инструкции, тоже без приложения
 const isHelp = /^\/help\/?$/.test(path);
-const isSigning = /^\/sign\/?$/.test(path);
+const isSigning = isSigningPath(path);
 
 load(isSigning ? import('./signingEntry') : isPublicCalc ? import('./publicCalcEntry') : isHelp ? import('./helpEntry') : import('./appEntry'));
