@@ -11,11 +11,12 @@ import {api} from '../services/api';
 import {checkGreenApiConnection} from '../services/whatsapp';
 import {formatRuPhone,getSellerPhone} from '../src/utils';
 import {signingSendMode} from '../shared/contractSigning.js';
+import {toast} from '../src/toast';
 
 export default function ContractSettings({appSettings,user,contractTemplatesAllowed=true,whatsappAllowed=false,onUpdateSettings,onBack,onOpenIntegrations,onSellerSignatureSaved}:{appSettings:AppSettings;user?:User|null;contractTemplatesAllowed?:boolean;whatsappAllowed?:boolean;onUpdateSettings:(settings:AppSettings,persistFirst?:boolean)=>void|Promise<void>;onBack:()=>void;onOpenIntegrations:()=>void;onSellerSignatureSaved:(result:SellerSignatureResult)=>void}){
   const savingRef=useRef(false);
   const [connection,setConnection]=useState<'checking'|'connected'|'disconnected'>('checking');
-  const [saving,setSaving]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [saving,setSaving]=useState(false),[error,setError]=useState('');
   const canManage=user?.role==='manager'||user?.role==='admin';
   const mode=signingSendMode(appSettings),wa=appSettings.whatsapp;
   const templateId=resolveContractTemplate(appSettings.contractTemplate,contractTemplatesAllowed);
@@ -32,8 +33,8 @@ export default function ContractSettings({appSettings,user,contractTemplatesAllo
     return()=>{live=false;};
   },[canManage,whatsappAllowed,wa?.enabled,wa?.provider,wa?.idInstance,wa?.apiTokenInstance]);
   const save=async(next:AppSettings,propagate=false)=>{
-    if(savingRef.current){if(propagate)throw new Error('Дождитесь сохранения настройки.');return;}savingRef.current=true;setSaving(true);setError('');setNotice('');
-    try{await onUpdateSettings(next,true);setNotice('Настройки договора сохранены.');}catch(e:any){setError(e.message||'Не удалось сохранить настройку.');if(propagate)throw e;}finally{savingRef.current=false;setSaving(false);}
+    if(savingRef.current){if(propagate)throw new Error('Дождитесь сохранения настройки.');return;}savingRef.current=true;setSaving(true);setError('');
+    try{await onUpdateSettings(next,true);toast.success('Настройки сохранены');}catch(e:any){setError(e.message||'Не удалось сохранить настройку.');if(propagate)throw e;}finally{savingRef.current=false;setSaving(false);}
   };
   const toggle=(kind:'auto'|'manual'|'guarantor',enabled:boolean)=>{
     if(!canManage)return;
@@ -47,7 +48,6 @@ export default function ContractSettings({appSettings,user,contractTemplatesAllo
   return <div className="mx-auto max-w-4xl space-y-5 pb-8">
     <header className="flex items-center gap-3"><button type="button" aria-label="Назад к настройкам" onClick={onBack} className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"><ChevronLeft/></button><div><h1 className="text-2xl font-bold text-slate-900 dark:text-white">Договоры</h1><p className="text-sm text-slate-500 dark:text-slate-400">Форма, подпись и отправка</p></div></header>
     {error&&<p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700 dark:bg-rose-950 dark:text-rose-300">{error}</p>}
-    {notice&&<p role="status" className="text-sm text-emerald-700 dark:text-emerald-300">{notice}</p>}
     {saving&&<p role="status" className="text-sm text-slate-500 dark:text-slate-400">Сохраняем настройки договора…</p>}
     <SettingsDisclosure title="Печатная форма" summary={templateName} icon={<FileText size={18}/>} tone="bg-sky-50 text-sky-600 dark:bg-sky-900/30 dark:text-sky-300">
       <fieldset disabled={saving} className="min-w-0"><ContractTemplatePicker sellerSignature={appSettings.sellerSignature} allowPaid={contractTemplatesAllowed} value={appSettings.contractTemplate||'MODERN'} companyName={appSettings.companyName||''} sellerPhone={formatRuPhone(getSellerPhone(user,appSettings))} customTemplates={appSettings.customContractTemplates||[]} canManage={user?.role==='manager'||user?.role==='admin'}
