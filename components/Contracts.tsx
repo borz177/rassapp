@@ -1062,7 +1062,7 @@ useEffect(() => {
 }, [activeMenuId]);
 
   return (
-    <div className="space-y-4 pb-20 w-full max-w-5xl mx-auto px-3 sm:px-4" onClick={() => closeActionMenu()}>
+    <div className="space-y-4 pb-20 w-full max-w-5xl mx-auto px-0 md:px-4" onClick={() => closeActionMenu()}>
 
       {/* Заголовок — он же выбор: все, активные, просроченные, архив. Вкладок нет —
           по умолчанию все договоры, остальное в одно нажатие на заголовок, а к

@@ -768,7 +768,8 @@ const Reports: React.FC<ReportsProps> = ({
 
     return (
         <div className="reports-root min-h-screen bg-gradient-to-br from-slate-50 to-blue-50/30 dark:from-slate-900 dark:to-slate-900 pb-24 w-full">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6 animate-in fade-in slide-in-from-top-4 duration-500">
+            {/* На телефоне боковые поля уже заданы PagePush, как на странице клиентов. */}
+            <div className="max-w-7xl mx-auto px-0 md:px-6 lg:px-8 py-6 space-y-6 animate-in fade-in slide-in-from-top-4 duration-500">
 
                 {/* Header */}
                 <header className="flex items-start justify-between flex-wrap gap-3">
