@@ -55,7 +55,7 @@ const DialogCard: React.FC<{ item: DialogItem }> = ({ item }) => {
         role={isConfirm ? 'alertdialog' : 'dialog'}
         aria-modal="true"
         onClick={e => e.stopPropagation()}
-        className={`w-full max-w-[300px] rounded-[22px] overflow-hidden bg-white/95 dark:bg-slate-800/95 backdrop-blur-xl shadow-2xl ring-1 ring-black/5 dark:ring-white/10 ${
+        className={`w-full max-w-[300px] md:max-w-[28rem] rounded-[22px] overflow-hidden bg-white/95 dark:bg-slate-800/95 backdrop-blur-xl shadow-2xl ring-1 ring-black/5 dark:ring-white/10 ${
           leaving ? 'animate-dialog-out' : 'animate-dialog-in'
         }`}
       >

@@ -70,7 +70,7 @@ const ModalPortal: React.FC<ModalPortalProps> = ({ children, onClose }) => {
   // прокрутка со всем состоянием пропали бы. Листы поверх visibility: hidden
   // ставят себе visible — им положено быть видными под страницей.
   return createPortal(
-    <div style={{ display: 'contents', pointerEvents: parked ? 'none' : undefined, visibility: parked ? 'hidden' : undefined }}
+    <div className="app-modal-portal" style={{ display: 'contents', pointerEvents: parked ? 'none' : undefined, visibility: parked ? 'hidden' : undefined }}
          aria-hidden={parked || undefined} inert={parked || undefined}>
       {children}
     </div>,

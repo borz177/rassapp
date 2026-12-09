@@ -1266,7 +1266,7 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
 
       {/* 🆕 МОДАЛКА ОБНОВЛЕНИЯ ПРИЛОЖЕНИЯ */}
       {isUpdating && (
-          <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-fade-in">
+          <div className="app-modal-portal fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-fade-in">
               <div className="bg-white dark:bg-slate-800 w-full max-w-sm rounded-3xl shadow-2xl p-8 text-center animate-scale-in">
                   {/* Анимированная иконка */}
                   <div className="relative w-24 h-24 mx-auto mb-6">

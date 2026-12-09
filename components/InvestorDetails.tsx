@@ -1198,7 +1198,7 @@ const InvestorDetails: React.FC<InvestorDetailsProps> = ({
 
       {/* Delete confirmation modal — через портал по той же причине */}
       {showDeleteConfirm && createPortal(
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm animate-fade-in" onClick={() => setShowDeleteConfirm(false)}>
+        <div className="app-modal-portal fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm animate-fade-in" onClick={() => setShowDeleteConfirm(false)}>
           <div className="bg-white dark:bg-slate-800 w-full max-w-sm rounded-2xl shadow-2xl overflow-hidden animate-fade-in" onClick={e => e.stopPropagation()}>
             <div className="bg-red-50 dark:bg-red-900/20 p-6 text-center">
               <div className="w-16 h-16 bg-red-100 dark:bg-red-900/40 rounded-full flex items-center justify-center mx-auto mb-4 text-red-500 dark:text-red-400">

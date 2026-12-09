@@ -99,7 +99,7 @@ const NotificationsPanel: React.FC<NotificationsPanelProps> = ({ onClose, onUnre
   };
 
   return (
-    <><Sheet onClose={onClose} closeRef={closeRef} className="sm:w-[440px] sm:max-w-none h-[85vh] sm:h-[640px] flex flex-col">
+    <><Sheet onClose={onClose} closeRef={closeRef} className="sm:w-[440px] md:w-[var(--container-md)] sm:max-w-none h-[85vh] sm:h-[640px] flex flex-col">
         {/* Header */}
         <div className="p-4 border-b border-slate-100 dark:border-slate-700 flex items-center justify-between">
           <div className="flex items-center gap-2.5">

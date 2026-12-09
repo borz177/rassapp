@@ -182,7 +182,7 @@ const SupportChat: React.FC<SupportChatProps> = ({ user, onClose, onUnreadChange
   };
 
   return (
-    <Sheet onClose={onClose} className="sm:w-[600px] sm:max-w-none h-[90vh] sm:h-[700px] flex flex-col overflow-hidden">
+    <Sheet onClose={onClose} className="sm:w-[600px] md:w-[var(--container-lg)] sm:max-w-none h-[90vh] sm:h-[700px] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="p-4 border-b flex items-center justify-between bg-blue-500 text-white rounded-t-2xl">
           <div className="flex items-center gap-3">

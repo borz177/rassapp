@@ -1786,6 +1786,24 @@ html.dark:not(.shell-floating) :is(.rounded-xl, .rounded-2xl, .rounded-3xl)[clas
 @keyframes cart-pop { 0% { transform: scale(.96); } 60% { transform: scale(1.02); } 100% { transform: scale(1); } }
 @media (prefers-reduced-motion: reduce) { .cart-pop { animation: none; } }
 
+/* Ширина настольных модальных окон. Tailwind max-w-* использует --container-*:
+   меняем шкалу только внутри порталов и старых модальных слоёв, не у страниц.
+   До 768 px сохраняются прежние размеры листов, камера и полноэкранные окна
+   со своими размерами продолжают определять их самостоятельно. */
+@media (min-width: 768px) {
+  .app-modal-portal,
+  .z-modal,
+  .z-modal-top {
+    --container-xs: 28rem;
+    --container-sm: 40rem;
+    --container-md: 44rem;
+    --container-lg: 48rem;
+    --container-xl: 52rem;
+    --container-2xl: 56rem;
+    --container-3xl: 64rem;
+  }
+}
+
 /* Плашки уведомлений (components/Toaster.tsx): выезжают сверху с лёгкой пружиной */
 @keyframes toast-in { 0% { opacity: 0; transform: translateY(-24px) scale(.96); } 70% { opacity: 1; transform: translateY(3px) scale(1.01); } 100% { opacity: 1; transform: none; } }
 @keyframes toast-out { to { opacity: 0; transform: translateY(-18px) scale(.97); } }

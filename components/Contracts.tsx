@@ -1015,7 +1015,7 @@ const handleActionClick = (e: React.MouseEvent, sale: Sale) => {
         ) : (
           // Компьютер: по центру экрана, независимо от того, где в списке нажали
           <div
-            className="fixed inset-0 z-[9999] flex items-center justify-center p-4"
+            className="app-modal-portal fixed inset-0 z-[9999] flex items-center justify-center p-4"
             onClick={() => closeActionMenu()}
           >
             <div

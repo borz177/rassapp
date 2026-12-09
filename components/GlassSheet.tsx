@@ -279,7 +279,8 @@ const GlassSheet: React.FC<GlassSheetProps> = ({
 
   return (
     <ModalPortal onClose={requestClose}>
-      <div ref={rootRef} className="fixed inset-0 flex justify-center items-end sm:items-center sm:p-6" style={parked ? parkedSheetStyle() : { zIndex }}>
+      {/* Размеры нужны и слою: его копия при закрытии переносится из портала в body. */}
+      <div ref={rootRef} className="app-modal-portal fixed inset-0 flex justify-center items-end sm:items-center sm:p-6" style={parked ? parkedSheetStyle() : { zIndex }}>
         <div ref={backdropRef} className="absolute inset-0 bg-slate-900/50 backdrop-blur-[2px] search-backdrop-in" style={backdropStyle} onClick={requestClose} />
 
         <Panel
@@ -310,7 +311,7 @@ const GlassSheet: React.FC<GlassSheetProps> = ({
                   {cancelLabel}
                 </button>
               ) : <span />}
-              <div className="max-w-[56vw] sm:max-w-[260px] text-center min-w-0">
+              <div className="max-w-[56vw] sm:max-w-[260px] md:max-w-[420px] text-center min-w-0">
                 <h2 className="truncate text-[18px] leading-tight font-bold tracking-tight text-slate-900 dark:text-white">{title}</h2>
                 {subtitle && <div className="mt-0.5 truncate text-[13px] text-slate-500 dark:text-slate-400">{subtitle}</div>}
               </div>
