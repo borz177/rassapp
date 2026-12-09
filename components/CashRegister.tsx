@@ -1,6 +1,7 @@
 import {poolInvestorRate,expectedManagerOriginShares} from '../shared/profit.js';
 import { investorPalette, POOL_PARTICIPANT_PALETTE, POOL_PANEL_CLASS, POOL_COUNT_CLASS } from '../src/investorPalette';
 import PoolAccountingSheet from './PoolAccountingSheet';
+import type {MoneyActionContext} from '../src/poolMoneyForms';
 import React, { useMemo, useState } from 'react';
 import Sheet from './Sheet';
 import CashProfitSheet, { type CashProfitView } from './CashProfitSheet';
@@ -55,7 +56,7 @@ interface CashRegisterProps {
   /** Розничные чеки: их выручка и платежи по долгу тоже лежат на счетах */
   retailSales?: RetailSale[];
   onAddAccount: (name: string, type: Account['type'], partners?: string[]) => void;
-  onAction: (action: string) => void;
+  onAction: (action: string,context?:MoneyActionContext) => void;
   onSelectAccount: (accountId: string) => void;
   onSetMainAccount: (accountId: string) => void;
   onUpdateAccount?: (account: Account) => void;
@@ -994,7 +995,7 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
       </div>
 
       {/* Modals */}
-      {poolAccount && <PoolAccountingSheet account={poolAccount} onClose={()=>setPoolAccount(null)} onChanged={onPoolChanged || (()=>{})} />}
+      {poolAccount && <PoolAccountingSheet account={poolAccount} onClose={()=>setPoolAccount(null)} onChanged={onPoolChanged || (()=>{})} onMoneyAction={(action,context)=>{setPoolAccount(null);onAction(action==='deposit'?'INCOME':'EXPENSE',{...context,...(action==='withdraw'?{payoutType:'INVESTMENT' as const}:{})});}} />}
       {isAdding && <CreateAccountModal onClose={() => setIsAdding(false)} onSubmit={handleCreateAccount} />}
       {editingAccount && onUpdateAccount && (
         <EditAccountModal account={editingAccount} onClose={() => setEditingAccount(null)} onUpdate={onUpdateAccount} />

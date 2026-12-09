@@ -20,6 +20,7 @@ import { isIOSApp } from '../src/platform';
 import { appConfirm } from '../src/dialogs';
 import { dateFromInput, toInputDate } from '../src/saleMath';
 import { investorMoneyAccounts, resolveInvestorMoneyAccount, allowsOtherIncome, moneyOperationIssue } from '../src/moneyAccountPolicy';
+import {poolCapitalRequest} from '../src/poolMoneyForms';
 
 interface NewIncomeProps {
   initialData?: any;
@@ -46,7 +47,7 @@ const NewIncome: React.FC<NewIncomeProps> = ({
   initialData, customers, investors, accounts, sales, retailSales = [], onClose, onSubmit, onSelectCustomer, user, appSettings, contractTemplatesAllowed = true,
   categories = [], onAddCategory,
 }) => {
-  const [sourceType, setSourceType] = useState<'CUSTOMER' | 'INVESTOR' | 'OTHER'>('CUSTOMER');
+  const [sourceType, setSourceType] = useState<'CUSTOMER' | 'INVESTOR' | 'OTHER'>(initialData?.investorId?'INVESTOR':'CUSTOMER');
   // Категория прочего прихода: по ней операция потом находится в фильтрах.
   // Пусто — «без категории»: заставлять выбирать ради разовой записи незачем.
   const [category, setCategory] = useState('');
@@ -56,7 +57,7 @@ const NewIncome: React.FC<NewIncomeProps> = ({
   const [categoryError, setCategoryError] = useState<string | null>(null);
   const [selectedCustomerId, setSelectedCustomerId] = useState(initialData?.customerId || '');
   const [selectedSaleId, setSelectedSaleId] = useState('');
-  const [selectedInvestorId, setSelectedInvestorId] = useState('');
+  const [selectedInvestorId, setSelectedInvestorId] = useState(initialData?.investorId||'');
   const [targetAccountId, setTargetAccountId] = useState(initialData?.accountId || '');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
@@ -168,7 +169,7 @@ const isConfirmingRef = useRef(false);
     setTargetAccountId(selectedRetail.accountId);
   }, [selectedRetail, showCents, sourceType]);
 
-  const investorAccounts = investorMoneyAccounts(accounts, selectedInvestor?.id || '');
+  const investorAccounts = investorMoneyAccounts(accounts, selectedInvestor?.id || '',initialData?.investorId===selectedInvestorId?initialData?.accountId:undefined);
   const otherAccounts = accounts.filter(a => !a.isArchived && allowsOtherIncome(a));
   useEffect(() => {
     if (sourceType === 'INVESTOR') {
@@ -418,7 +419,7 @@ const isConfirmingRef = useRef(false);
       if(result.state==='error')await new Promise<void>(resolve=>{acknowledgeReceipt.current=resolve;});
       else await new Promise(r=>setTimeout(r,1100));
     };
-    if(payload.type==='CUSTOMER_PAYMENT'){
+    if(payload.type==='CUSTOMER_PAYMENT'||poolCapitalRequest(payload,accounts)?.body.kind==='DEPOSIT'){
       setSendStage('saving');
       await onSubmit(payload,async result=>showResult(result.offline));
     }else{
@@ -589,11 +590,11 @@ const commonData = {
 
   const formRoot = useRef<HTMLDivElement>(null);
   useKeyboardAvoidance(formRoot);
-  const initialForm = useRef({ date, account: initialData?.accountId || '', customer: initialData?.customerId || '' });
+  const initialForm = useRef({ date, account: initialData?.accountId || '', customer: initialData?.customerId || '',investor:initialData?.investorId||'' });
   const leaving = useRef(false);
   const dirty = !!amount || !!note || !!discountValue || !!category || !!newCategory
     || date !== initialForm.current.date || selectedCustomerId !== initialForm.current.customer
-    || selectedInvestorId !== '' || targetAccountId !== initialForm.current.account;
+    || selectedInvestorId !== initialForm.current.investor || targetAccountId !== initialForm.current.account;
   const requestLeave = async () => {
     if (leaving.current || isConfirming || isSubmitting || paymentDone) return;
     leaving.current = true;

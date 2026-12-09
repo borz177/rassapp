@@ -395,7 +395,7 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
         const entryDateCorrection = options.entryDateCorrection
             ? (await entryDatePlan(data, account, options.entryDateCorrection, now())).entryDateCorrection
             : undefined;
-        return { account, investors: data.investors.filter(i => account.poolMemberIds?.includes(i.id)), balances: account.poolAccounting ? await balances(data, account) : undefined, confirmation, entryDateCorrection,
+        return { account, investors: data.investors.filter(i => account.poolMemberIds?.includes(i.id)), balances: account.poolAccounting ? await balances(data, account) : undefined, cash: account.poolAccounting ? await cashAvailable(data,account) : undefined, confirmation, entryDateCorrection,
             historicalContracts, comparison,
             reports: account.poolAccounting ? (await reports(data, account)).map(r => ({ ...r, fingerprint: hash(r) })) : [] };
     };

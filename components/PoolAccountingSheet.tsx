@@ -53,10 +53,11 @@ type EntryDateCorrection = {
     fingerprint: string;
     rows: { id: string; name: string; before: number; after: number; closedDelta: number; availableAfter: number }[];
 };
-export default function PoolAccountingSheet({ account, onClose, onChanged }: {
+export default function PoolAccountingSheet({ account, onClose, onChanged,onMoneyAction }: {
     account: Account;
     onClose: () => void;
     onChanged: (data: any) => void;
+    onMoneyAction?:(action:'deposit'|'withdraw',context:{accountId:string;investorId:string})=>void;
 }) {
     const [data, setData] = useState<State | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false);
     const [month, setMonth] = useState(poolMonth(Date.now())), [startMonth, setStartMonth] = useState(nextPoolMonth(poolMonth(Date.now())));
@@ -300,6 +301,7 @@ export default function PoolAccountingSheet({ account, onClose, onChanged }: {
             </dl>}
             {(['deposit', 'withdraw', 'reinvest', 'terms', ...(!isPoolMemberActiveAt(activeInvestor || {}, Date.now()) ? ['reentry'] : [])] as Operation[]).map(action =>
               <button type="button" key={action} disabled={busy} onClick={() => {
+                  if((action==='deposit'||action==='withdraw')&&onMoneyAction){onMoneyAction(action,{accountId:data.account.id,investorId});return;}
                   if (action === 'terms') {
                       const terms = poolTermsAt(data.account, poolMonthStart(nextMonth));
                       setRate(String(terms?.members[investorId]?.rate ?? activeInvestor?.profitPercentage ?? 50));

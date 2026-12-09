@@ -1,5 +1,6 @@
 import type { AccountingAuditRequest } from './src/accountingAudit';
 import {passportPatchForDraft} from './src/assistantPassport';
+import {poolCapitalRequest,type MoneyActionContext} from './src/poolMoneyForms';
 import { buildReportData } from './src/reportData';
 
 import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react';
@@ -1169,6 +1170,7 @@ const viewChain: ViewState[] = (() => {
       : view === 'AI_ASSISTANT' ? aiBackRef.current
       : view === 'CUSTOMER_DETAILS' ? previousView
       : view === 'CREATE_INCOME' ? formReturnView
+      : view === 'CREATE_EXPENSE'&&formReturnView==='CASH_REGISTER'&&draftExpenseData?.investorId ? formReturnView
       : BACK_TRACKED_VIEWS.includes(view) ? backOfView.current[view]
       : undefined;
     if (!next || chain.includes(next)) break;
@@ -1781,7 +1783,7 @@ const dashboardStats = useMemo(() => {
     }
   };
 
-  const handleAction = (action: string, ctx?: { accountId?: string | null }) => {
+  const handleAction = (action: string, ctx?: MoneyActionContext) => {
       switch (action) {
         case 'VIEW_CONTRACTS':
             setActiveContractTab('ALL');
@@ -1793,8 +1795,8 @@ const dashboardStats = useMemo(() => {
             setCurrentView('CONTRACTS');
             break;
           case 'CREATE_SALE': setDraftSaleData({}); setEditingSale(null); rememberFormReturn(); setCurrentView('CREATE_SALE'); break;
-          case 'INCOME': setDraftSaleData(ctx?.accountId ? { accountId: ctx.accountId } : {}); rememberFormReturn(); setCurrentView('CREATE_INCOME'); break;
-          case 'EXPENSE': setDraftExpenseData(ctx?.accountId ? { accountId: ctx.accountId } : null); rememberFormReturn(); setCurrentView('CREATE_EXPENSE'); break;
+          case 'INCOME': setDraftSaleData(ctx?.accountId ? { accountId:ctx.accountId,...(ctx.investorId?{investorId:ctx.investorId,type:'INVESTOR_DEPOSIT'}:{}) } : {}); rememberFormReturn(); setCurrentView('CREATE_INCOME'); break;
+          case 'EXPENSE': setDraftExpenseData(ctx?.accountId ? { accountId:ctx.accountId,...(ctx.investorId?{investorId:ctx.investorId,payoutType:ctx.payoutType}:{} ) } : null); rememberFormReturn(); setCurrentView('CREATE_EXPENSE'); break;
           case 'OPERATIONS': setOperationsAccountId(ctx?.accountId ?? null); setCurrentView('OPERATIONS'); break;
           case 'CALCULATOR': setCurrentView('CALCULATOR'); break;
           case 'PARTNER': setPreviousView(currentView); setCurrentView('PARTNER'); break;
@@ -2462,6 +2464,14 @@ const handleIncomeSubmit = async (data: any, onSaved?: (result: { offline: boole
     if (!user) return;
     const issue = moneyOperationIssue(data, accounts, investors);
     if (issue) throw new Error(issue);
+    const poolCapital=poolCapitalRequest(data,accounts);
+    if(poolCapital){
+        const result=await api.poolRequest(poolCapital.accountId,'capital',poolCapital.body);
+        handlePoolChanged(result.changed||{accounts:[result.account],investors:result.investors});
+        if(onSaved)await onSaved({offline:false});
+        setCurrentView(formReturnView);return;
+    }
+
 
     if (data.type === 'RETAIL_PAYMENT') {
         await handleRetailPayment(data.retailSaleId, {
@@ -2613,7 +2623,7 @@ const handleIncomeSubmit = async (data: any, onSaved?: (result: { offline: boole
             }
         }
     }
-};  const handleExpenseSubmit = async (data: any) => { if (!user) return; const issue = moneyOperationIssue(data, accounts, investors); if (issue) throw new Error(issue); const ownerId = isEmployee && user.managerId ? user.managerId : user.id; const newExpense: Expense = { id: crypto.randomUUID(), userId: ownerId, createdByUserId: user.id, accountId: data.accountId, title: data.title, amount: data.amount, category: data.category, date: data.date, payoutType: data.payoutType, managerPayoutSource: data.managerPayoutSource, fromProfit: data.fromProfit, investorId: data.investorId, supplierId: data.supplierId, saleId: data.saleId, supplyDocId: data.supplyDocId, employeeId: data.employeeId, profitSource: data.profitSource, description: data.description || undefined }; const savedExpense = await api.saveItem('expenses', newExpense); updateList(setExpenses, savedExpense); if(data.payoutType === 'INVESTMENT' && data.investorId) { const inv = investors.find(i => i.id === data.investorId); if (inv) { const updatedInv = applyInvestmentDelta(inv, -Number(data.amount), data.date, newExpense.id); const savedInv = await api.saveItem('investors', updatedInv); updateList(setInvestors, savedInv); } } if (data.category === 'Оплата партнёру' && data.saleId) { const sale = sales.find(s => s.id === data.saleId); if (sale) { const newPaid = (sale.partnerDebtPaidAmount || 0) + Number(data.amount); const updatedSale = { ...sale, partnerDebtPaidAmount: newPaid, isPartnerDebtPaid: newPaid >= sale.buyPrice }; const savedSale = await api.saveItem('sales', updatedSale); updateList(setSales, savedSale); } } setDraftExpenseData(null); setCurrentView('OPERATIONS'); };
+};  const handleExpenseSubmit = async (data: any) => { if (!user) return; const issue = moneyOperationIssue(data, accounts, investors); if (issue) throw new Error(issue); const poolCapital=poolCapitalRequest(data,accounts); if(poolCapital){const result=await api.poolRequest(poolCapital.accountId,'capital',poolCapital.body);handlePoolChanged(result.changed||{accounts:[result.account],investors:result.investors});return;} const ownerId = isEmployee && user.managerId ? user.managerId : user.id; const newExpense: Expense = { id: crypto.randomUUID(), userId: ownerId, createdByUserId: user.id, accountId: data.accountId, title: data.title, amount: data.amount, category: data.category, date: data.date, payoutType: data.payoutType, managerPayoutSource: data.managerPayoutSource, fromProfit: data.fromProfit, investorId: data.investorId, supplierId: data.supplierId, saleId: data.saleId, supplyDocId: data.supplyDocId, employeeId: data.employeeId, profitSource: data.profitSource, description: data.description || undefined }; const savedExpense = await api.saveItem('expenses', newExpense); updateList(setExpenses, savedExpense); if(data.payoutType === 'INVESTMENT' && data.investorId) { const inv = investors.find(i => i.id === data.investorId); if (inv) { const updatedInv = applyInvestmentDelta(inv, -Number(data.amount), data.date, newExpense.id); const savedInv = await api.saveItem('investors', updatedInv); updateList(setInvestors, savedInv); } } if (data.category === 'Оплата партнёру' && data.saleId) { const sale = sales.find(s => s.id === data.saleId); if (sale) { const newPaid = (sale.partnerDebtPaidAmount || 0) + Number(data.amount); const updatedSale = { ...sale, partnerDebtPaidAmount: newPaid, isPartnerDebtPaid: newPaid >= sale.buyPrice }; const savedSale = await api.saveItem('sales', updatedSale); updateList(setSales, savedSale); } } setDraftExpenseData(null); setCurrentView('OPERATIONS'); };
  const handleAddEmployee = async (data: any) => {
   if (!user || !isManager) return;
 
@@ -5454,7 +5464,7 @@ if (!user && !showSplash) {
                       <NewExpense investors={investors} accounts={accounts} expenses={expenses} suppliers={suppliers} sales={moneySales} retailSales={retailSales} userId={user?.id}
                               movements={stockMovements} products={products}
                               showSupplierCategory={checkAccess('SUPPLIERS')} categories={appSettings.customCategories || []} initialData={draftExpenseData} onClose={requestClose}
-                              onSubmit={handleExpenseSubmit} appSettings={appSettings} employees={employees} />
+                              onSubmit={handleExpenseSubmit} onPoolChanged={handlePoolChanged} appSettings={appSettings} employees={employees} />
                     )}
                   </PagePush>
               )}

@@ -48,6 +48,19 @@ async function previewEntryDate(f, entryDate) {
     return { input: { ...input, confirmed: true, fingerprint: entryDateCorrection.fingerprint }, review: entryDateCorrection };
 }
 
+test('остаток для формы выплаты совпадает с проверкой пула и исключает будущие операции', async () => {
+    const f=await fixture();
+    const first=await f.svc.preview(f.owner,f.id);
+    assert.equal(first.cash,2200000);
+    await save(f.owner,'sales',{...f.sale,id:`future_income_${f.owner}`,paymentPlan:[{id:'future',amount:50000,isPaid:true,isRealPayment:true,date:'2027-01-01'}]});
+    await save(f.owner,'expenses',{id:`future_expense_${f.owner}`,accountId:f.id,amount:20000,category:'Аренда',date:'2027-01-01'});
+    const future=await f.svc.preview(f.owner,f.id);
+    assert.equal(future.cash,first.cash);
+    assert.deepEqual(future.balances,first.balances);
+    await f.call('capital',{investorId:f.iid,amount:1000,kind:'WITHDRAW'});
+    assert.equal((await f.svc.preview(f.owner,f.id)).cash,first.cash-1000);
+});
+
 test('профиль участника месячного пула защищён при удалении через управление пользователями', async () => {
     const monthly = await fixture();
     const legacy = await fixture({ monthly: false });

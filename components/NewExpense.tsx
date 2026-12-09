@@ -4,13 +4,17 @@ import TopBarBack from './TopBarBack';
 import { Account, Investor, Expense, User, Supplier, Sale, StockMovement, Product, RetailSale } from '../types';
 import { supplierSupplyBalances } from '../src/supplierLedger';
 import { ICONS } from '../constants';
-import { formatCurrency, accountInvestment } from '../src/utils';
+import { formatCurrency } from '../src/utils';
 import { SuccessCheck, hapticSuccess } from './feedback';
 import { appConfirm } from '../src/dialogs';
 import { dateFromInput, toInputDate } from '../src/saleMath';
 import { expensePreview, expenseChoiceKey, canReturnOwnCapital, type ExpenseChoice } from '../src/expensePreview';
 import ExpenseBeforeAfter from './ExpenseBeforeAfter';
 import { investorMoneyAccounts, resolveInvestorMoneyAccount, moneyOperationIssue } from '../src/moneyAccountPolicy';
+import PayoutAvailabilityCard from './PayoutAvailabilityCard';
+import {payoutAvailability,poolPayoutPreview} from '../src/payoutAvailability';
+import {usePoolPayoutSnapshot} from '../src/hooks/usePoolPayoutSnapshot';
+import {moneyOperationTime} from '../src/poolMoneyForms';
 
 interface NewExpenseProps {
   investors: Investor[];
@@ -26,6 +30,7 @@ interface NewExpenseProps {
   appSettings?: any;
   retailSales?: RetailSale[];
   userId?: string;
+  onPoolChanged?:(data:any)=>void;
   initialData?: {
     accountId?: string;
     supplierId?: string;
@@ -80,7 +85,7 @@ const checkDuplicateExpense = (
 
 const NewExpense: React.FC<NewExpenseProps> = ({
   investors, accounts, expenses, employees, suppliers, sales, movements = [], products = [], showSupplierCategory, initialData, onClose, onSubmit
-, categories = [], appSettings, retailSales = [], userId}) => {
+, categories = [], appSettings, retailSales = [], userId,onPoolChanged}) => {
   const employeeList: User[] = employees || [];
   const supplierList: Supplier[] = suppliers || [];
   const saleList: Sale[] = sales || [];
@@ -127,31 +132,40 @@ const NewExpense: React.FC<NewExpenseProps> = ({
 
   const selectedInvestor = investors.find(i => i.id === selectedInvestorId);
   const selectedAccount = accounts.find(a => a.id === sourceAccountId);
-  // Сколько своих денег осталось вложено в этот счёт — та же цифра, что на
-  // карточке «Инвестировано» в кассе. Без неё «Из инвестиций» пришлось бы
-  // выбирать вслепую, не зная, есть ли что возвращать.
-  const investment = accountInvestment(selectedAccount, saleList, expenses || []);
+  const payoutContext=!isSupplierPayment&&(sourceType==='INVESTOR'&&!!selectedInvestor||sourceType==='OTHER'&&category==='Моя выплата');
+  const poolSnapshot=usePoolPayoutSnapshot(selectedAccount,payoutContext,onPoolChanged);
+  const payout=useMemo(()=>{
+    if(!payoutContext||!selectedAccount||poolSnapshot.monthly&&!poolSnapshot.data)return {value:null,error:''};
+    try{return {value:payoutAvailability({account:selectedAccount,investor:sourceType==='INVESTOR'?selectedInvestor:undefined,accounts,sales:saleList,expenses:expenses||[],investors,retailSales,profitFromPaymentsOnly:!!appSettings?.profitFromPaymentsOnly,pool:poolSnapshot.data||undefined,date:moneyOperationTime(date)}),error:''};}
+    catch(error:any){return {value:null,error:error.message||'Не удалось проверить доступную сумму.'};}
+  },[payoutContext,selectedAccount,selectedInvestor,sourceType,accounts,sales,expenses,investors,retailSales,date,appSettings?.profitFromPaymentsOnly,poolSnapshot.data,poolSnapshot.monthly]);
+  const availabilityCard=<PayoutAvailabilityCard showCents={appSettings?.showCents} value={payout.value} source={sourceType==='INVESTOR'?(payoutType==='INVESTMENT'?'CAPITAL':payoutType):managerPayoutSource} loading={poolSnapshot.loading} error={poolSnapshot.error||payout.error} onReload={poolSnapshot.reload} onFill={value=>setAmount(String(value))}/>;
 
-  const previewOf = (data: any) => expensePreview({
+  const previewOf = (data: any) => {
+    const snapshot=poolSnapshot.data;
+    const preview=expensePreview({
     expense: { ...data, id: '__expense_preview__', userId: userId || '' },
-    accounts, sales: saleList, expenses: expenses || [], investors, retailSales,
+    accounts:snapshot?accounts.map(a=>a.id===snapshot.account.id?snapshot.account:a):accounts, sales: saleList, expenses: expenses || [],
+    investors:snapshot?investors.map(i=>snapshot.investors.find(member=>member.id===i.id)||i):investors, retailSales,
     profitFromPaymentsOnly: !!appSettings?.profitFromPaymentsOnly,
   });
+    return snapshot?poolPayoutPreview(preview,data,payout.value):preview;
+  };
   const readyForPreview = isSupplierPayment ? true
     : sourceType === 'INVESTOR' ? !!payoutType
     : category === 'Моя выплата' ? !!managerPayoutSource
     : category === 'Оплата партнёру' || !!profitSource;
   const formPreview = useMemo(() => {
     if (!readyForPreview || !sourceAccountId || !Number.isFinite(Number(amount)) || Number(amount) <= 0 || !date) return null;
-    return previewOf({ amount:Number(amount), accountId:sourceAccountId, date:dateFromInput(date).toISOString(),
+    return previewOf({ amount:Number(amount), accountId:sourceAccountId, date:new Date(payoutContext?moneyOperationTime(date):dateFromInput(date).getTime()).toISOString(),
       category:isSupplierPayment?'Оплата партнёру':sourceType==='INVESTOR'?'Выплата инвестора':category,
       fromProfit:fromProfit || undefined, profitSource:fromProfit ? profitSource : undefined,
       managerPayoutSource:sourceType==='OTHER'&&category==='Моя выплата'?managerPayoutSource:undefined,
       investorId:sourceType==='INVESTOR'?selectedInvestorId:undefined, payoutType:sourceType==='INVESTOR'?payoutType:undefined,
     });
-  },[readyForPreview,sourceAccountId,amount,date,category,fromProfit,profitSource,managerPayoutSource,sourceType,selectedInvestorId,payoutType,accounts,sales,expenses,investors,retailSales,appSettings?.profitFromPaymentsOnly]);
+  },[readyForPreview,sourceAccountId,amount,date,category,fromProfit,profitSource,managerPayoutSource,sourceType,selectedInvestorId,payoutType,accounts,sales,expenses,investors,retailSales,appSettings?.profitFromPaymentsOnly,poolSnapshot.data,payout.value]);
   const confirmPreview = useMemo(() => pendingExpenseData ? previewOf(pendingExpenseData) : null,
-    [pendingExpenseData,accounts,sales,expenses,investors,retailSales,appSettings?.profitFromPaymentsOnly]);
+    [pendingExpenseData,accounts,sales,expenses,investors,retailSales,appSettings?.profitFromPaymentsOnly,poolSnapshot.data,payout.value]);
   const needsNegativeConsent = !!(confirmPreview || formPreview)?.warnings.length;
   useEffect(()=>setAcceptNegative(false),[formPreview?.signature]);
 
@@ -236,6 +250,7 @@ const NewExpense: React.FC<NewExpenseProps> = ({
   },[sourceAccountId,accounts,managerPayoutSource]);
 
   const prepareConfirmation = (data: any) => {
+    if(payoutContext&&poolSnapshot.monthly&&!poolSnapshot.data){alert(poolSnapshot.error||'Дождитесь проверки остатков пула.');return;}
     const issue = moneyOperationIssue(data, accounts, investors);
     if (issue) { alert(issue); return; }
     const preview=previewOf(data);
@@ -593,6 +608,7 @@ const NewExpense: React.FC<NewExpenseProps> = ({
                           </button>
                       </div>
                  </div>
+                 {selectedInvestor&&selectedAccount&&availabilityCard}
             </div>
         )}
 
@@ -774,17 +790,7 @@ const NewExpense: React.FC<NewExpenseProps> = ({
                                   <span className="text-xs text-slate-500 dark:text-slate-400 block">Заработанные</span>
                               </button>
                           </div>
-                          {/* Сколько ещё можно вернуть: выплата «Из инвестиций»
-                              уменьшает именно эту сумму, и видеть её надо до
-                              нажатия, а не идти потом сверять в кассу. */}
-                          {managerPayoutSource === 'CAPITAL' && (
-                              <p className={`text-xs mt-2 ${Number(amount) > investment.left ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500 dark:text-slate-400'}`}>
-                                  {investment.left > 0
-                                      ? `Вложено в счёт: ${formatCurrency(investment.left, false)} ₽`
-                                      : 'По этому счёту вложенного не числится'}
-                                  {Number(amount) > investment.left && ' — сумма больше вложенного'}
-                              </p>
-                          )}
+                          {selectedAccount&&availabilityCard}
                      </div>
                  )}
             </div>
