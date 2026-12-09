@@ -7,9 +7,6 @@ const { pathToFileURL } = require("url")
 const APP_URL = process.env.FINUCHET_URL || "https://rassrochka.pro/app"
 const isMac = process.platform === "darwin"
 const isWin = process.platform === "win32"
-// Акрил (полупрозрачное окно) есть только в Windows 11 22H2+ (сборка 22621).
-// На старых — то же оформление панелей, но над сплошным тёмным фоном окна.
-const winAcrylic = isWin && Number(require("os").release().split(".")[2] || 0) >= 22621
 
 // ── Интерфейс внутри приложения (как в iOS-сборке) ─────────────────────────────
 // Страницы, стили и скрипты берутся из сборки (dist/ внутри приложения), а не
@@ -59,10 +56,10 @@ ipcMain.handle("watchlist-content-protection", (event, enabled) => {
   }
   win.setContentProtection(enabled)
 })
-// Кнопки окна на Windows рисует система — их цвет тоже по теме
+// Windows использует обычную системную рамку и оформление настольного сайта.
 nativeTheme.on("updated", () => {
   if (isWin && win && !win.isDestroyed()) {
-    win.setTitleBarOverlay({ color: "#00000000", symbolColor: nativeTheme.shouldUseDarkColors ? "#e2e8f0" : "#334155", height: 40 })
+    win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#0f172a" : "#f8fafc")
   }
 })
 
@@ -88,15 +85,10 @@ function createWindow() {
     visualEffectState: "active",
     backgroundColor: "#00000000",
   } : isWin ? {
-    // Windows: без системной рамки заголовка — панели висят отдельно, как на Mac.
-    // Кнопки «свернуть/развернуть/закрыть» система рисует поверх, справа сверху.
+    // Windows: стандартные рамка и кнопки окна; содержимое выглядит как веб-версия.
     minWidth: 960,
     minHeight: 600,
-    titleBarStyle: "hidden",
-    titleBarOverlay: { color: "#00000000", symbolColor: nativeTheme.shouldUseDarkColors ? "#e2e8f0" : "#334155", height: 40 },
-    ...(winAcrylic
-      ? { backgroundMaterial: "acrylic", backgroundColor: "#00000000" }
-      : { backgroundColor: "#1e293b" }),
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#0f172a" : "#f8fafc",
   } : { minWidth: 380 }),
 
   webPreferences: {

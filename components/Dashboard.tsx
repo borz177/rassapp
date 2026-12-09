@@ -975,7 +975,7 @@ const Dashboard: React.FC<DashboardProps> = ({
   // Главная открывается на первом.
   const [modeOrder, swapModeOrder] = useModeOrder();
   const [overviewMode, setOverviewMode] = useState<'installments' | 'cash'>(() => modeOrder[0]);
-  // Mac и Windows: «Рассрочка / Наличные» — не отдельной строкой, а справа в
+  // Mac: «Рассрочка / Наличные» — не отдельной строкой, а справа в
   // ленте счетов. Оба выбора отвечают на один вопрос — что показывать, и
   // лишняя строка над графиком уходит. Подписи словами: мышью значки не угадать.
   const modeSegment = macShell && showShopTab ? (

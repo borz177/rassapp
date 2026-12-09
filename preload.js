@@ -11,7 +11,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 // рабочим столом отдельными карточками. См. .shell-floating в src/index.css.
 contextBridge.exposeInMainWorld('finuchetShell', {
   platform: process.platform,
-  floating: process.platform === 'darwin' || process.platform === 'win32',
+  floating: process.platform === 'darwin',
   // Светлая/тёмная/как в системе — для стекла под окном (см. electron.cjs)
   setTheme: (mode) => ipcRenderer.send('shell-theme', mode),
   ...(['darwin', 'win32'].includes(process.platform) ? {
