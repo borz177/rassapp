@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import Sheet from './Sheet';
 import { createPortal } from 'react-dom';
-import { Edit3, Printer, Trash2, X, MoreVertical, UserX } from 'lucide-react';
+import { Edit3, Printer, Trash2, X, MoreVertical, UserX, MessageSquarePlus } from 'lucide-react';
 import { Sale, Customer, User, AppSettings } from '../types';
 import { printContract } from './contractPrint';
 
@@ -31,10 +31,11 @@ interface SaleActionsMenuProps {
   onDeleteSale?: (saleId: string) => void | Promise<void>;
   onEditSale?: (sale: Sale) => void;
   onAddToWatchlist?: () => void;
+  onAddCustomerRecord?: () => void;
 }
 
 const SaleActionsMenu: React.FC<SaleActionsMenuProps> = ({
-  sale, sales, customer, customers, appSettings, user, contractTemplatesAllowed, onDeleteSale, onEditSale, onAddToWatchlist,
+  sale, sales, customer, customers, appSettings, user, contractTemplatesAllowed, onDeleteSale, onEditSale, onAddToWatchlist, onAddCustomerRecord,
 }) => {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -44,6 +45,7 @@ const SaleActionsMenu: React.FC<SaleActionsMenuProps> = ({
   const isEmployee = user?.role === 'employee';
   const canDelete = !!onDeleteSale && user?.role !== 'investor' && (!isEmployee || !!user?.permissions?.canDelete);
   const canEdit = !!onEditSale && user?.role !== 'investor' && (!isEmployee || !!user?.permissions?.canEdit);
+  const canAddRecord = !!onAddCustomerRecord && user?.role !== 'investor' && (!isEmployee || !!user?.permissions?.canCreate);
 
   const print = () => {
     setOpen(false);
@@ -96,6 +98,10 @@ const SaleActionsMenu: React.FC<SaleActionsMenuProps> = ({
             </div>
 
             <div className="py-2">
+              {canAddRecord&&<button type="button" onClick={event=>{stop(event);setOpen(false);onAddCustomerRecord();}}
+                className="w-full text-left px-4 py-3.5 text-sm text-slate-700 dark:text-slate-300 flex items-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors">
+                <span className="text-indigo-500 dark:text-indigo-300"><MessageSquarePlus size={18} aria-hidden="true"/></span><span>Добавить запись</span>
+              </button>}
               {canEdit && <button type="button"
                 onClick={() => { setOpen(false); onEditSale?.(sale); }}
                 className="w-full text-left px-4 py-3.5 text-sm text-slate-700 dark:text-slate-300 flex items-center gap-3 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors">

@@ -236,6 +236,11 @@ const Customers: React.FC<CustomersProps> = ({
                   onAction: () => { window.location.href = `tel:+${digits.startsWith('8') && digits.length === 11 ? '7' + digits.slice(1) : digits}`; },
                   icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2Z" /></svg>,
                 }] : []),
+                ...(onAddCustomerRecord ? [{
+                  key:'record',label:'Запись',tone:'indigo' as const,
+                  onAction:()=>onAddCustomerRecord(c.id),
+                  icon:<MessageSquarePlus size={20} aria-hidden="true"/>,
+                }] : []),
               ];
             })()}
           >
@@ -256,7 +261,7 @@ const Customers: React.FC<CustomersProps> = ({
               <h3 className="font-bold text-slate-800 dark:text-white">{c.name}</h3>
               <CopyablePhone phone={c.phone} className="text-slate-500 dark:text-slate-400 text-sm" />
             </div>
-            {onAddCustomerRecord&&<button type="button" aria-label={`Добавить запись: ${c.name}`} title="Добавить запись" onClick={event=>{event.stopPropagation();onAddCustomerRecord(c.id);}} className="shrink-0 rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-indigo-600 dark:hover:bg-slate-700 dark:hover:text-indigo-300"><MessageSquarePlus size={19}/></button>}
+            {onAddCustomerRecord&&<button type="button" aria-label={`Добавить запись: ${c.name}`} title="Добавить запись" onClick={event=>{event.stopPropagation();onAddCustomerRecord(c.id);}} className="hidden shrink-0 rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-indigo-600 sm:inline-flex dark:hover:bg-slate-700 dark:hover:text-indigo-300"><MessageSquarePlus size={19}/></button>}
             <div className="shrink-0 text-slate-300 dark:text-slate-600">
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
             </div>

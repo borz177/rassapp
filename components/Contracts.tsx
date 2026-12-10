@@ -275,7 +275,7 @@ const handleSendReminder = async () => {
             </button>
           )}
           {isContractSigningEnabled(appSettings) && signingContext?.user && signingContext.user.role !== 'investor' && <Suspense fallback={null}>
-            <ContractSigningPanel context={{ ...signingContext, sale }} readOnly={readOnly}/>
+            <ContractSigningPanel key={sale.id} context={{ ...signingContext, sale }} readOnly={readOnly} collapsible/>
           </Suspense>}
           {customer&&onAddCustomerRecord&&<button type="button" onClick={onAddCustomerRecord} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"><MessageSquarePlus size={18} aria-hidden="true"/>Добавить запись</button>}
           <div className="bg-slate-50 dark:bg-slate-700/50 p-3 rounded-xl">

@@ -630,7 +630,6 @@ ${customer.name}!
                         <MessageCircle size={18} className="shrink-0"/><span>WhatsApp</span>
                     </button>
                 </div>
-                {onAddCustomerRecord&&<button type="button" onClick={()=>onAddCustomerRecord(customer.id,selectedSale.id)} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"><MessageSquarePlus size={18} aria-hidden="true"/>Добавить запись</button>}
                 {editingGuarantor && canEditGuarantor && onSaveGuarantor && <Suspense fallback={null}><GuarantorFormSheet key={`${selectedSale.id}:${editingGuarantor}`} sale={selectedSale} second={editingGuarantor==='second'} onClose={() => setEditingGuarantor(null)} onSave={fields => onSaveGuarantor(selectedSale.id, fields)}/></Suspense>}
                 {printError && <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">{printError}</p>}
 
@@ -1061,6 +1060,7 @@ ${customer.name}!
                                             onAddToWatchlist={canWatchlist ? () => setWatchlistOpen(true) : undefined}
                                             onDeleteSale={onDeleteSale}
                                             onEditSale={onEditSale}
+                                            onAddCustomerRecord={onAddCustomerRecord?()=>onAddCustomerRecord(customer.id,sale.id):undefined}
                                         />
                                     </div>
                                 </div>
