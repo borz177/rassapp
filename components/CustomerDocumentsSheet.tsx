@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import GlassSheet, { SheetSection } from './GlassSheet';
 import DocumentViewer from './DocumentViewer';
+import { ModalParkContext } from './ModalPortal';
 import { Customer, CustomerDocument } from '../types';
 import {
   DOC_CATEGORIES, DocCategory, docCategoryLabel, docObjectUrl, formatFileSize,
@@ -22,6 +23,11 @@ interface Props {
   onClose: () => void;
   onUpdate: (c: Customer) => void;
   isOnline?: boolean;
+  /** Черновик нового клиента: подготовка локально, загрузка при сохранении формы. */
+  onAddFile?: (file: File, category: DocCategory) => Promise<CustomerDocument>;
+  onRemoveFile?: (doc: CustomerDocument) => void | Promise<void>;
+  onBusyChange?: (busy: boolean) => void;
+  zIndex?: number;
 }
 
 type Upload = { key: string; name: string; error?: string };
@@ -74,37 +80,50 @@ const Thumb: React.FC<{ doc: CustomerDocument }> = ({ doc }) => {
   );
 };
 
-const CustomerDocumentsSheet: React.FC<Props> = ({ customer, onClose, onUpdate, isOnline = navigator.onLine }) => {
+const CustomerDocumentsSheet: React.FC<Props> = ({ customer, onClose, onUpdate, isOnline = navigator.onLine, onAddFile, onRemoveFile, onBusyChange, zIndex }) => {
+  const parentParked = React.useContext(ModalParkContext);
   const docs = customer.documents || [];
   const [category, setCategory] = useState<DocCategory>('passport');
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [viewAt, setViewAt] = useState<number | null>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const filesRef = useRef<HTMLInputElement>(null);
+  const docsRef = useRef(docs), customerRef = useRef(customer), updateRef = useRef(onUpdate), alive = useRef(true);
+  docsRef.current = docs; customerRef.current = customer; updateRef.current = onUpdate;
+  const busy = uploads.some(upload => !upload.error);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
 
   const addFiles = async (list: FileList | null) => {
     const files = Array.from(list || []);
     if (!files.length) return;
-    const pending = files.map((f, i) => ({ key: `${Date.now()}_${i}`, name: f.name }));
+    const pending = files.map(f => ({ key: crypto.randomUUID(), name: f.name }));
     setUploads(u => [...u, ...pending]);
 
-    const added: CustomerDocument[] = [];
     for (let i = 0; i < files.length; i++) {
       try {
-        added.push(await uploadCustomerDocument(files[i], category, isOnline));
+        const doc = await (onAddFile ? onAddFile(files[i], category) : uploadCustomerDocument(files[i], category, isOnline));
+        if (!alive.current) return;
+        const next = [...docsRef.current, doc];
+        docsRef.current = next;
+        updateRef.current({ ...customerRef.current, documents: next });
         setUploads(u => u.filter(x => x.key !== pending[i].key));
       } catch (e: any) {
+        if (!alive.current) return;
         const message = e?.message || 'Не удалось загрузить';
         setUploads(u => u.map(x => x.key === pending[i].key ? { ...x, error: message } : x));
-        setTimeout(() => setUploads(u => u.filter(x => x.key !== pending[i].key)), 4000);
+        setTimeout(() => { if (alive.current) setUploads(u => u.filter(x => x.key !== pending[i].key)); }, 4000);
       }
     }
-    if (added.length) onUpdate({ ...customer, documents: [...docs, ...added] });
   };
 
   const removeDoc = async (doc: CustomerDocument) => {
-    await deleteDocumentFile(doc);
-    onUpdate({ ...customer, documents: docs.filter(d => d.id !== doc.id) });
+    if (onRemoveFile) await onRemoveFile(doc);
+    else await deleteDocumentFile(doc);
+    if (!alive.current) return;
+    const next = docsRef.current.filter(d => d.id !== doc.id);
+    docsRef.current = next;
+    updateRef.current({ ...customerRef.current, documents: next });
   };
 
   // Без сети не добавляем: временные файлы (temp_doc_*) сейчас никто не
@@ -114,12 +133,15 @@ const CustomerDocumentsSheet: React.FC<Props> = ({ customer, onClose, onUpdate, 
 
   return (
     <>
+      <ModalParkContext.Provider value={parentParked || viewAt !== null}>
       <GlassSheet
         title="Документы"
+        zIndex={zIndex}
+        confirmClose={() => !busy}
         subtitle={`${customer.name || 'Клиент'} · ${docs.length ? `${docs.length} ${docs.length === 1 ? 'файл' : docs.length < 5 ? 'файла' : 'файлов'}` : 'пока пусто'}`}
         onClose={onClose}
         cancelLabel={null}
-        action={{ label: 'Готово', onClick: close => close() }}
+        action={{ label: busy ? 'Добавляем…' : 'Готово', disabled: busy, onClick: close => close() }}
         footer={
           <div className="space-y-3">
             {/* Категория — для всех файлов, которые добавят сейчас */}
@@ -216,6 +238,7 @@ const CustomerDocumentsSheet: React.FC<Props> = ({ customer, onClose, onUpdate, 
           )}
         </div>
       </GlassSheet>
+      </ModalParkContext.Provider>
 
       {viewAt !== null && docs.length > 0 && (
         <DocumentViewer
@@ -223,6 +246,7 @@ const CustomerDocumentsSheet: React.FC<Props> = ({ customer, onClose, onUpdate, 
           startIndex={viewAt}
           onClose={() => setViewAt(null)}
           onDelete={removeDoc}
+          zIndex={(zIndex ?? 200) + 30}
         />
       )}
     </>

@@ -27,6 +27,7 @@ import { useKeyboardAvoidance } from '../src/keyboard';
 
 import CustomerWatchlistHint, { type WatchlistCheckAccess } from './CustomerWatchlistHint';
 import { shouldAutoSendSigningLink, isContractSigningEnabled, signingSendMode } from '../shared/contractSigning.js';
+import ContractSigningPanel from './ContractSigningPanel';
 const ContractSigningSheet = React.lazy(() => import('./ContractSigningSheet'));
 
 interface NewSaleProps {
@@ -205,6 +206,23 @@ const NewSale: React.FC<NewSaleProps> = ({
   const [stockPickerOpen, setStockPickerOpen] = useState(false);
   const [suggestions, setSuggestions] = useState<Product[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [activeSuggestion, setActiveSuggestion] = useState(-1);
+  const productSearchRef = useRef<HTMLDivElement>(null);
+  const suggestionsId = React.useId();
+  const suggestionsVisible = showSuggestions && suggestions.length > 0;
+  useEffect(() => {
+    if (!suggestionsVisible) return;
+    const dismissOutside = (event: PointerEvent) => {
+      if (!productSearchRef.current?.contains(event.target as Node)) setShowSuggestions(false);
+    };
+    document.addEventListener('pointerdown', dismissOutside, true);
+    return () => document.removeEventListener('pointerdown', dismissOutside, true);
+  }, [suggestionsVisible]);
+  useEffect(() => {
+    if (suggestionsVisible && activeSuggestion >= 0) {
+      document.getElementById(`${suggestionsId}-${activeSuggestion}`)?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [suggestionsVisible, activeSuggestion, suggestionsId]);
   const [downPaymentFromMarkup, setDownPaymentFromMarkup] = useState(false);
 
   // 🔥 НОВЫЕ СТЕЙТЫ для защиты от дублей и двойных кликов
@@ -459,11 +477,13 @@ const impliedOriginalPaymentDate = useMemo(() => {
 
   const handleProductChange = (val: string) => {
     setFormData(prev => ({ ...prev, productName: val, productId: '' }));
+    setActiveSuggestion(-1);
     if (val.length > 0) {
       const matched = products.filter(p => p.name.toLowerCase().includes(val.toLowerCase()));
       setSuggestions(matched);
       setShowSuggestions(true);
     } else {
+      setSuggestions([]);
       setShowSuggestions(false);
     }
   };
@@ -528,6 +548,28 @@ const impliedOriginalPaymentDate = useMemo(() => {
       buyPrice: 0
     }));
     setShowSuggestions(false);
+  };
+
+  const handleProductKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === 'Tab') { setShowSuggestions(false); return; }
+    if (event.key === 'Escape' && suggestionsVisible) {
+      event.preventDefault();
+      event.stopPropagation();
+      setShowSuggestions(false);
+    } else if (['ArrowDown', 'ArrowUp'].includes(event.key) && suggestions.length > 0) {
+      event.preventDefault();
+      setShowSuggestions(true);
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      setActiveSuggestion(index => !suggestionsVisible || index < 0
+        ? (step > 0 ? 0 : suggestions.length - 1)
+        : (index + step + suggestions.length) % suggestions.length);
+    } else if (event.key === 'Enter' && suggestionsVisible) {
+      // Enter без выбранной строки оставляет своё название и не отправляет форму.
+      event.preventDefault();
+      if (activeSuggestion >= 0) handleSuggestionClick(suggestions[activeSuggestion]);
+      else setShowSuggestions(false);
+    }
   };
 
   const handlePaymentDateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -791,8 +833,7 @@ if (mode === 'CASH') {
       const autoSign = shouldAutoSendSigningLink(appSettings, { isNew: !formData.id, kind: mode });
       setAutomaticSignature(autoSign);
       setOpenManualSignature(false);
-      setShowSuccessModal(!autoSign);
-      if (autoSign) setShowSigningSheet(true);
+      setShowSuccessModal(true);
       newSaleIdRef.current = null; // следующий договор — уже новый
       hapticSuccess(); // короткий двойной отклик — операция завершена
 
@@ -1093,12 +1134,19 @@ if (mode === 'CASH') {
         </div>
 
         <div className="bg-white dark:bg-slate-800 p-4 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm relative">
-          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Товар</label>
+          <label htmlFor="sale-product-name" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Товар</label>
           {/* autoComplete/autoCorrect выключены намеренно: у поля своя подсказка
               по каталогу, а системное автозаполнение Android на переходе фокуса
               подставляет собственное значение поверх набранного. */}
+          <div ref={productSearchRef} className="relative"
+            onBlur={event => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setShowSuggestions(false);
+            }}>
           <div className="flex items-stretch gap-2">
-            <input type="text"
+            <input id="sale-product-name" type="text"
+                   role="combobox" aria-autocomplete="list" aria-expanded={suggestionsVisible}
+                   aria-controls={suggestionsVisible ? suggestionsId : undefined}
+                   aria-activedescendant={suggestionsVisible && activeSuggestion >= 0 ? `${suggestionsId}-${activeSuggestion}` : undefined}
                    autoComplete="off"
                    autoCorrect="off"
                    autoCapitalize="off"
@@ -1106,17 +1154,47 @@ if (mode === 'CASH') {
                    className="flex-1 min-w-0 p-3 border rounded-lg outline-none text-slate-900 dark:text-white placeholder:text-slate-400 bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600"
                    placeholder="Введите название товара..."
                    value={formData.productName}
+                   onFocus={() => { if (!formData.productId) { setActiveSuggestion(-1); setShowSuggestions(suggestions.length > 0); } }}
+                   onKeyDown={handleProductKeyDown}
                    onChange={(e) => handleProductChange(e.target.value)}/>
             {/* Товар со склада. Кнопка только при включённом магазине: без склада
                 выбирать не из чего. При уже внесённых платежах состав не трогаем —
                 он определяет закуп, а закуп в этот момент заблокирован. */}
             {showShop && !isFinancialLocked && (
-              <button type="button" onClick={() => setStockPickerOpen(true)}
+              <button type="button" onClick={() => { setShowSuggestions(false); setStockPickerOpen(true); }}
                       title="Выбрать со склада"
                       className="shrink-0 w-12 rounded-lg bg-indigo-600 text-white text-xl font-bold active:scale-95 transition-transform">
                 +
               </button>
             )}
+          </div>
+          {suggestionsVisible && (
+            <div className="absolute inset-x-0 top-full mt-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg z-20 overflow-hidden">
+              <div className="flex items-center justify-between gap-2 pl-3 pr-1 py-1 border-b border-slate-100 dark:border-slate-700">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Товары из каталога</span>
+                <button type="button" tabIndex={-1} aria-label="Закрыть подсказки товаров"
+                  onMouseDown={event => event.preventDefault()} onClick={() => setShowSuggestions(false)}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-white">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+                </button>
+              </div>
+              <div id={suggestionsId} role="listbox" aria-label="Товары из каталога" className="max-h-40 overflow-y-auto overscroll-contain">
+                {suggestions.map((product, index) => (
+                  <button key={product.id} id={`${suggestionsId}-${index}`} type="button" tabIndex={-1}
+                    role="option" aria-selected={activeSuggestion === index}
+                    // Сохраняем фокус до click: иначе blur уберёт список раньше выбора.
+                    onMouseDown={event => event.preventDefault()} onClick={() => handleSuggestionClick(product)}
+                    className={`block w-full p-3 text-left hover:bg-slate-50 dark:hover:bg-slate-700 border-b border-slate-50 dark:border-slate-700 last:border-0 text-slate-800 dark:text-white ${activeSuggestion === index ? 'bg-slate-100 dark:bg-slate-700' : ''}`}>
+                    <p className="font-medium text-slate-800 dark:text-white">{product.name}</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Цена: {product.price} ₽
+                      {showShop && ` · остаток ${stockOnWarehouse(product, warehouseId, warehouses)} ${product.unit || 'шт'}`}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           </div>
 
           {/* Состав со склада. Показываем строками, а не одной суммой: человек
@@ -1167,25 +1245,6 @@ if (mode === 'CASH') {
                 />
               )}
             </SubPage>
-          )}
-          {showSuggestions && suggestions.length > 0 && (
-              <div
-                  className="absolute left-4 right-4 top-[72px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg z-20 max-h-40 overflow-y-auto">
-                {suggestions.map(s => (
-                    <div key={s.id}
-                         className="p-3 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer border-b border-slate-50 dark:border-slate-700 last:border-0 text-slate-800 dark:text-white"
-                         onClick={() => handleSuggestionClick(s)}>
-                      <p className="font-medium text-slate-800 dark:text-white">{s.name}</p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Цена: {s.price} ₽
-                        {/* Остаток по складу отгрузки: выбирая товар из подсказки,
-                            человек списывает его со склада, и знать, сколько там
-                            лежит, нужно до нажатия, а не после. */}
-                        {showShop && ` · остаток ${stockOnWarehouse(s, warehouseId, warehouses)} ${s.unit || 'шт'}`}
-                      </p>
-                    </div>
-                ))}
-              </div>
           )}
         </div>
 
@@ -1626,8 +1685,12 @@ if (mode === 'CASH') {
           </div>
       )}
 
-      {showSuccessModal && (
+      {/* Сохраняем кнопку и её отправку при открытии деталей: повторный монтаж
+          заново запустил бы автоматическую отправку и анимацию успеха. */}
+      {createdSale && (
           <div
+              style={!showSuccessModal ? {visibility:'hidden',pointerEvents:'none'} : undefined}
+              aria-hidden={!showSuccessModal || undefined} inert={!showSuccessModal || undefined}
               className="fixed inset-0 z-modal flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in">
             <div className="bg-white dark:bg-slate-800 w-full max-w-sm rounded-2xl shadow-2xl p-6 text-center space-y-5 animate-dialog-in"
                  onClick={e => e.stopPropagation()}>
@@ -1638,15 +1701,21 @@ if (mode === 'CASH') {
                 <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">Сделка оформлена и сохранена.</p>
               </div>
               <div className="flex flex-col gap-3 animate-stage-in" style={{ animationDelay: '0.7s' }}>
-                {createdSale?.type === 'INSTALLMENT' && isContractSigningEnabled(appSettings) && <button type="button" onClick={() => { setShowSuccessModal(false); setOpenManualSignature(signingSendMode(appSettings)==='manual'); setShowSigningSheet(true); }}
-                        className="btn-press w-full rounded-xl bg-blue-600 py-3 font-bold text-white">Отправить на подпись</button>}
+                {createdSale?.type === 'INSTALLMENT' && isContractSigningEnabled(appSettings) &&
+                  <ContractSigningPanel context={{sale:createdSale,sales,customers,appSettings,user,contractTemplatesAllowed}}
+                    autoCreate={automaticSignature}
+                    prepare={async()=>{
+                      if(selectedCustomer?.id!==createdSale.customerId)throw new Error('Клиент формы изменился. Откройте сохранённый договор из списка для отправки на подпись.');
+                      return {blob:await generatePDFBlob(),number:contractNumberFor(sales,createdSale,customers)||''};
+                    }}
+                    onOpenDetails={hasRequest=>{setShowSuccessModal(false);setOpenManualSignature(!hasRequest&&signingSendMode(appSettings)==='manual');setShowSigningSheet(true);}} />}
                 <button onClick={handlePrintContract}
                         className="btn-press w-full py-3 bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-xl hover:bg-slate-200 dark:hover:bg-slate-600 flex items-center justify-center gap-2">{ICONS.File} Печать
                   договора
                 </button>
                 {appSettings.whatsapp?.enabled && (
                     <button onClick={handleSendContract}
-                            className="btn-press w-full py-3 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 font-bold rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/50 flex items-center justify-center gap-2">{ICONS.Send} Отправить
+                            className="btn-press w-full py-3 bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-xl hover:bg-slate-200 dark:hover:bg-slate-600 flex items-center justify-center gap-2">{ICONS.Send} Отправить
                       договор (PDF)</button>
                 )}
               </div>
@@ -1663,7 +1732,7 @@ if (mode === 'CASH') {
 
       {showSigningSheet && createdSale && selectedCustomer && <React.Suspense fallback={<div className="fixed inset-0 z-modal bg-slate-900/40" />}>
         <ContractSigningSheet context={{ sale: createdSale, sales, customers, appSettings, user, contractTemplatesAllowed }}
-          autoCreate={automaticSignature} autoOpenChat={openManualSignature}
+          autoOpenChat={openManualSignature}
           prepare={async () => {
             if (selectedCustomer.id !== createdSale.customerId) throw new Error('Клиент формы изменился. Откройте сохранённый договор из списка для отправки на подпись.');
             return { blob: await generatePDFBlob(), number: contractNumberFor(sales, createdSale, customers) || '' };

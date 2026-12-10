@@ -1,8 +1,11 @@
-import React, { useId, useMemo, useRef, useState } from 'react';
-import { Loader2, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ChevronRight, FileText, Loader2, ShieldCheck } from 'lucide-react';
 import GlassSheet, { SheetSection, SheetField, SheetToggle, SheetDateInput, sheetInputClass } from './GlassSheet';
 import PassportScan, { type PassportFields } from './PassportScan';
-import { Customer, CustomerPhone } from '../types';
+import { Customer, CustomerDocument, CustomerPhone } from '../types';
+import CustomerDocumentsSheet from './CustomerDocumentsSheet';
+import { ModalParkContext } from './ModalPortal';
+import { createCustomerDocumentDraft } from '../src/customerDocs';
 import { cleanExtraPhones, MAX_EXTRA_PHONES, PHONE_LABELS } from '../src/customerPhones';
 import { appAlert, appConfirm } from '../src/dialogs';
 import { fileToJpeg } from '../src/jpeg';
@@ -29,6 +32,7 @@ export interface NewCustomerData {
   passportNumber?: string;
   passportIssuedBy?: string;
   birthDate?: string;
+  documents?: CustomerDocument[];
 }
 
 interface Props {
@@ -59,6 +63,7 @@ const initials = (name: string) =>
   name.trim().split(/\s+/).slice(0, 2).map(w => w[0]?.toUpperCase() || '').join('') || '?';
 
 const CustomerFormSheet: React.FC<Props> = ({ customer, onClose, onCreate, onUpdate, canScanPassport = false, watchlistCheck }) => {
+  const parentParked = React.useContext(ModalParkContext);
   const nameInputId = useId();
   const editing = !!customer;
   const initial = useMemo(() => ({
@@ -76,6 +81,15 @@ const CustomerFormSheet: React.FC<Props> = ({ customer, onClose, onCreate, onUpd
   }), [customer]);
   const [form, setForm] = useState(initial);
   const [saving, setSaving] = useState(false);
+  const [documents, setDocuments] = useState<CustomerDocument[]>([]);
+  const [documentsOpen, setDocumentsOpen] = useState(false);
+  const [documentsBusy, setDocumentsBusy] = useState(false);
+  const [uploadingDocuments, setUploadingDocuments] = useState(false);
+  const documentDraft = useRef<ReturnType<typeof createCustomerDocumentDraft> | null>(null);
+  useEffect(() => {
+    const draft = createCustomerDocumentDraft(); documentDraft.current = draft;
+    return () => { draft.dispose(); if (documentDraft.current === draft) documentDraft.current = null; };
+  }, []);
   const showWatchlistCheck = !editing && Boolean(watchlistCheck);
   const birthYear = watchlistBirthYear(form.birthDate);
   const watchlist = useWatchlistSearch({
@@ -89,12 +103,12 @@ const CustomerFormSheet: React.FC<Props> = ({ customer, onClose, onCreate, onUpd
   };
 
   // Дополнительные номера — список: сравниваем по содержимому, а не по ссылке
-  const dirty = (Object.keys(initial) as (keyof typeof initial)[]).some(k =>
+  const dirty = documents.length > 0 || (Object.keys(initial) as (keyof typeof initial)[]).some(k =>
     k === 'extraPhones' ? JSON.stringify(form[k]) !== JSON.stringify(initial[k]) : form[k] !== initial[k]);
   const setExtra = (i: number, patch: Partial<CustomerPhone>) =>
     setForm(f => ({ ...f, extraPhones: f.extraPhones.map((p, j) => (j === i ? { ...p, ...patch } : p)) }));
   const valid = form.name.trim().length > 0 && form.phone.trim().length > 0;
-  const canSave = valid && !saving && (editing ? dirty : true);
+  const canSave = valid && !saving && !documentsBusy && (editing ? dirty : true);
 
   // Фото клиента хранится в самой карточке и показывается кружком — 512 точек
   // хватает с запасом. Снимок с телефона целиком (3–12 МБ) не проходил на сервер
@@ -149,31 +163,41 @@ const CustomerFormSheet: React.FC<Props> = ({ customer, onClose, onCreate, onUpd
     }
     setSaving(true);
     try {
-      await onCreate?.({ ...clean, photo: form.photo || undefined });
+      let uploaded: CustomerDocument[] = [];
+      if (documents.length) {
+        setUploadingDocuments(true);
+        if (!documentDraft.current) throw new Error('Черновик документов закрыт. Откройте форму заново.');
+        uploaded = await documentDraft.current.upload(documents);
+        setUploadingDocuments(false);
+      }
+      await onCreate?.({ ...clean, photo: form.photo || undefined, documents: uploaded });
       close();
     } catch (e) {
       console.error('Ошибка создания клиента:', e);
-      await appAlert({ title: 'Клиент не сохранён', message: 'Проверьте связь и попробуйте ещё раз.' });
+      await appAlert({ title: 'Клиент не сохранён', message: e instanceof Error ? e.message : 'Проверьте связь и попробуйте ещё раз.' });
     } finally {
       setSaving(false);
+      setUploadingDocuments(false);
     }
   };
 
   return (
+    <>
+    <ModalParkContext.Provider value={parentParked || documentsOpen}>
     <GlassSheet
       title={editing ? 'Клиент' : 'Новый клиент'}
       subtitle={editing ? (form.name.trim() || 'Без имени') : 'Обязательны только имя и телефон'}
       onClose={onClose}
       cancelLabel="Отмена"
-      action={{ label: saving ? 'Сохраняем…' : editing ? 'Готово' : 'Добавить', submit: true, disabled: !canSave }}
+      action={{ label: uploadingDocuments ? 'Загружаем файлы…' : saving ? 'Сохраняем…' : editing ? 'Готово' : 'Добавить', submit: true, disabled: !canSave }}
       onSubmit={save}
-      confirmClose={() => !dirty || appConfirm({
+      confirmClose={() => !saving && (!dirty || appConfirm({
         title: editing ? 'Закрыть без сохранения?' : 'Не добавлять клиента?',
         message: 'Введённые данные пропадут.',
         confirmLabel: 'Закрыть',
         cancelLabel: 'Остаться',
         destructive: true,
-      })}
+      }))}
     >
       <div className="space-y-6">
         {/* Фото и основное — как карточка контакта */}
@@ -289,6 +313,16 @@ const CustomerFormSheet: React.FC<Props> = ({ customer, onClose, onCreate, onUpd
           </SheetField>
         </SheetSection>
 
+        {!editing && <SheetSection hint="Фото и PDF сохранятся вместе с клиентом.">
+          <button type="button" disabled={saving} onClick={() => setDocumentsOpen(true)}
+            className="flex min-h-16 w-full items-center gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-700/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-400 disabled:opacity-50">
+            <FileText size={22} className="shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+            <span className="min-w-0 flex-1 text-[15px] font-semibold text-slate-800 dark:text-white">Документы</span>
+            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-500 dark:bg-slate-700 dark:text-slate-300">{documents.length || 'Добавить'}</span>
+            <ChevronRight size={18} className="shrink-0 text-slate-400" aria-hidden="true" />
+          </button>
+        </SheetSection>}
+
         {editing && (
           <>
             <SheetSection title="Заметки">
@@ -306,6 +340,18 @@ const CustomerFormSheet: React.FC<Props> = ({ customer, onClose, onCreate, onUpd
 
       </div>
     </GlassSheet>
+    </ModalParkContext.Provider>
+    {documentsOpen && <CustomerDocumentsSheet
+      customer={{ id:'new-customer-draft',name:form.name,phone:form.phone,documents } as Customer}
+      zIndex={240} onClose={() => setDocumentsOpen(false)} onBusyChange={setDocumentsBusy}
+      onUpdate={updated => setDocuments(updated.documents || [])}
+      onAddFile={(file, category) => {
+        if (!documentDraft.current) return Promise.reject(new Error('Форма закрыта.'));
+        return documentDraft.current.add(file, category);
+      }}
+      onRemoveFile={doc => documentDraft.current?.remove(doc)}
+    />}
+    </>
   );
 };
 

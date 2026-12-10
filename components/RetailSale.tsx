@@ -12,6 +12,7 @@ import BarcodeScanner, { ScanButton, type ScanOutcome } from './BarcodeScanner';
 import { findProductByCode, productMatchesQuery } from '../src/barcode';
 import { useBarcodeScanInput } from '../src/barcodeWedge';
 import { scanBeep } from '../src/scanFeedback';
+import type { NewCustomerData } from './CustomerFormSheet';
 import ProductImage from './ProductImage';
 import { buildJournalDocs, printJournalDoc } from '../src/journalDocs';
 import VariantPickSheet from './VariantPickSheet';
@@ -37,11 +38,7 @@ interface RetailSaleProps {
   /** Завести клиента прямо из выбора, не уходя из чека */
   /** Клиенты рассрочки: в выборе покупателя они ниже, находятся поиском */
   customerSecondaryIds?: ReadonlySet<string>;
-  onQuickAddCustomer?: (data: {
-    name: string; phone: string; address?: string;
-    passportSeries?: string; passportNumber?: string; passportIssuedBy?: string;
-    photo?: string; birthDate?: string;
-  }) => Promise<Customer | undefined>;
+  onQuickAddCustomer?: (data: NewCustomerData) => Promise<Customer | undefined>;
   onBack: () => void;
   showCents?: boolean;
   /** Шапка товарного чека: название и телефон магазина, кассир */
@@ -830,6 +827,7 @@ const RetailSale: React.FC<RetailSaleProps> = ({
                 // выбираем его сразу, иначе список пришлось бы листать заново.
                 if (saved) { setCustomerId(saved.id); setIsCredit(true); }
                 close();
+                return saved;
               }}
             />
           )}

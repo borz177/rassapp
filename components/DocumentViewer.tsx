@@ -23,6 +23,7 @@ interface DocumentViewerProps {
   onClose: () => void;
   /** Не задан — кнопки удаления нет */
   onDelete?: (doc: CustomerDocument) => void | Promise<void>;
+  zIndex?: number;
 }
 
 const OUT_MS = 260;
@@ -108,7 +109,7 @@ const Slide: React.FC<{
   );
 };
 
-const DocumentViewer: React.FC<DocumentViewerProps> = ({ documents, startIndex, onClose, onDelete }) => {
+const DocumentViewer: React.FC<DocumentViewerProps> = ({ documents, startIndex, onClose, onDelete, zIndex = 230 }) => {
   const [index, setIndex] = useState(() => Math.min(Math.max(0, startIndex), documents.length - 1));
   const [closing, setClosing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -297,7 +298,7 @@ const DocumentViewer: React.FC<DocumentViewerProps> = ({ documents, startIndex, 
     <ModalPortal onClose={close}>
       <div
         className="fixed inset-0 z-[230] select-none touch-none animate-modal-fade-in"
-        style={{ backgroundColor: `rgba(0,0,0,${fade})`, transition: closing ? `background-color ${OUT_MS}ms ease` : undefined }}
+        style={{ zIndex, backgroundColor: `rgba(0,0,0,${fade})`, transition: closing ? `background-color ${OUT_MS}ms ease` : undefined }}
       >
         {/* Сцена: лента документов, двигается свайпом */}
         <div

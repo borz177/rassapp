@@ -11,6 +11,25 @@ export interface SigningRequest {
   delivery?: {status: string; message?: string|null}|null;
   signerRole?:SignerRole; signerName?:string; otherPartyStatus?:SigningParty['status']; completed?:boolean; hasSignatures?:boolean; parties?:SigningParty[];
 }
+/** Подтверждение очереди ещё не означает, что WhatsApp отправил сообщение. */
+export function signingSendState(request: SigningRequest | undefined, manualMode = false, includeGuarantor = false) {
+  if (!request) return 'idle';
+  if (!request.current || !['pending', 'signed'].includes(request.status)) return 'check';
+  if (request.status === 'signed') return 'signed';
+  if (manualMode) return 'ready';
+  const parties = request.parties?.length
+    ? request.parties.filter(p => p.signerRole === 'buyer' || includeGuarantor)
+    : [{ signerRole: 'buyer', status: request.status, delivery: request.delivery }];
+  const states = parties.map(p => p.status === 'signed' ? 'sent'
+    : p.delivery?.status || (p.signerRole === 'buyer' ? request.delivery?.status : undefined) || 'ready');
+  if (states.length && states.every(state => state === 'sent')) return 'sent';
+  if (states.some(state => ['failed', 'skipped', 'enqueue_failed', 'not_connected', 'missing_phone'].includes(state))) {
+    return states.includes('sent') ? 'partial' : 'failed';
+  }
+  if (states.includes('unknown')) return 'check';
+  if (states.some(state => ['queued', 'sending'].includes(state))) return 'sending';
+  return 'ready';
+}
 export type SignatureStrokes = number[][][];
 export interface SigningChatShare {
   message: string; phone: string; customerName: string; number: string; warning: string; chatUrl: string;

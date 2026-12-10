@@ -9,21 +9,12 @@ import SwipeRow from './SwipeRow';
 import { Customer, Sale } from '../types';
 import { ICONS } from '../constants';
 import { useScrollRestoration } from '../src/hooks/useScrollRestoration';
-import CustomerFormSheet from './CustomerFormSheet';
+import CustomerFormSheet, { type NewCustomerData } from './CustomerFormSheet';
 import type { WatchlistCheckAccess } from './CustomerWatchlistHint';
 
 interface CustomersProps {
   customers: Customer[];
-  onAddCustomer: (data: {
-    name: string;
-    phone: string;
-    photo?: string;
-    address?: string;
-    passportSeries?: string;
-    passportNumber?: string;
-    passportIssuedBy?: string;
-    birthDate?: string;
-  }) => Promise<Customer>;
+  onAddCustomer: (data: NewCustomerData) => Promise<Customer>;
   onSelectCustomer: (id: string) => void;
   /** Распознавание паспорта — только там, где его разрешает тариф */
   canScanPassport?: boolean;
@@ -182,6 +173,7 @@ const Customers: React.FC<CustomersProps> = ({
             const created = await onAddCustomer(data);
             // Сразу в карточку нового клиента — за ней его и заводили
             if (created?.id) onSelectCustomer(created.id);
+            return created;
           }}
         />
       )}

@@ -7,7 +7,7 @@ import { useSheetDrag } from '../src/sheetDrag';
 import { friendlyError } from '../src/friendlyError';
 import { Sale, Customer, Account, User, AppSettings, Task, Payment } from '../types';
 import { ICONS } from '../constants';
-import { Phone, Search, Wallet, MoreVertical, FileText, Calendar, Edit3, Printer, Trash2, X, UserX, User as UserIcon } from 'lucide-react';
+import { Phone, Search, Wallet, MoreVertical, FileText, Calendar, Edit3, Printer, Trash2, X, UserX, ChevronRight, User as UserIcon } from 'lucide-react';
 import { contractNumbers, formatCurrency, formatDate, calculateSaleOverdue, normalizePhoneForWhatsApp, pluralRu } from '../src/utils';
 import { allPhones } from '../src/customerPhones';
 import { saleTouchesAccount } from '../src/funding';
@@ -17,6 +17,7 @@ import UnsyncedMark from './UnsyncedMark';
 import SwipeRow from './SwipeRow';
 import { createPortal } from 'react-dom';
 import { useBackInterceptor } from './transitions/PagePush';
+import ModalPortal, { ModalParkContext, parkedSheetStyle } from './ModalPortal';
 import { api } from '../services/api';
 import GlassSheet, { SheetSection, SheetChoice, sheetInputClass } from './GlassSheet';
 import { FilterChip, ChipGroup } from './FilterChips';
@@ -38,6 +39,7 @@ interface ContractsProps {
   activeTab: 'ALL' | 'ACTIVE' | 'OVERDUE' | 'ARCHIVE';
   onTabChange: (tab: 'ALL' | 'ACTIVE' | 'OVERDUE' | 'ARCHIVE') => void;
   onViewSchedule: (sale: Sale) => void;
+  onSelectCustomer: (customerId: string) => void;
   onEditSale: (sale: Sale) => void;
   onDeleteSale: (saleId: string) => void | Promise<void>;
   readOnly?: boolean;
@@ -58,6 +60,7 @@ const ContractInfoModal = ({
   sale,
   customer,
   onClose,
+  onSelectCustomer,
   appSettings,
   contractTemplatesAllowed = true,
   activeTab,
@@ -67,6 +70,7 @@ const ContractInfoModal = ({
   sale: Sale,
   customer?: Customer,
   onClose: () => void,
+  onSelectCustomer?: () => void,
   appSettings?: AppSettings,
   contractTemplatesAllowed?: boolean,
   activeTab?: 'ALL' | 'ACTIVE' | 'OVERDUE' | 'ARCHIVE',
@@ -258,6 +262,17 @@ const handleSendReminder = async () => {
         </div>
 
         <div className="p-4 space-y-3 overflow-y-auto flex-1">
+          {customer && onSelectCustomer && (
+            <button type="button" onClick={onSelectCustomer}
+              aria-label={`Открыть информацию о клиенте: ${customer.name}`}
+              className="group flex w-full items-center justify-between gap-3 rounded-xl p-3 text-left bg-slate-50 dark:bg-slate-700/50 hover:bg-slate-100 dark:hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 transition-colors">
+              <span className="min-w-0">
+                <span className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Клиент</span>
+                <span className="block text-sm font-semibold text-slate-800 dark:text-white break-words">{customer.name}</span>
+              </span>
+              <ChevronRight size={17} className="shrink-0 text-slate-400 group-hover:text-blue-500" aria-hidden="true" />
+            </button>
+          )}
           {isContractSigningEnabled(appSettings) && signingContext?.user && signingContext.user.role !== 'investor' && <Suspense fallback={null}>
             <ContractSigningPanel context={{ ...signingContext, sale }} readOnly={readOnly}/>
           </Suspense>}
@@ -492,9 +507,10 @@ const time = (d?: string | null) => (d ? new Date(d).getTime() : 0);
 // ─────────────────────────────────────────────────────────────
 const Contracts: React.FC<ContractsProps> = ({
   sales, customers, accounts, activeTab, onTabChange,
-  onViewSchedule, onEditSale, onDeleteSale, readOnly = false,
+  onViewSchedule, onSelectCustomer, onEditSale, onDeleteSale, readOnly = false,
   user, watchlistStatus, employees = [], appSettings, contractTemplatesAllowed = true, onCreateTask
 }) => {
+  const parked = React.useContext(ModalParkContext);
   const isEmployee = user?.role === 'employee';
   const watchlistAllowed = watchlistCanRequestAccess(user) && watchlistCanSubmit(watchlistStatus);
   const [watchlistCustomerId, setWatchlistCustomerId] = useState<string | null>(null);
@@ -526,7 +542,7 @@ const Contracts: React.FC<ContractsProps> = ({
   const [isMenuClosing, setIsMenuClosing] = useState(false);
   // Меню на телефоне смахивается вниз за любое место. Затемнение не гасим за
   // пальцем: оно гаснет своей анимацией, когда меню закроется.
-  const menuSheetRef = useSheetDrag({ onDismiss: () => closeActionMenu() });
+  const menuSheetRef = useSheetDrag({ enabled: !parked, onDismiss: () => closeActionMenu() });
   const [deletingSale, setDeletingSale] = useState<Sale | null>(null);
   const [deleteStage, setDeleteStage] = useState<'idle' | 'working' | 'done'>('idle');
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -877,9 +893,11 @@ const handleActionClick = (e: React.MouseEvent, sale: Sale) => {
   // На телефоне это лист снизу, на компьютере — окно по центру экрана. Раньше на
   // компьютере меню выпадало у кнопки: на длинном списке оно оказывалось то внизу,
   // то сбоку, и половины действий там не было — «Создать задачу» была только на телефоне.
-  const ActionMenu = () => {
+  // Это разметка, а не вложенный React-компонент: новый тип компонента на каждом
+  // обновлении списка пересоздавал портал и заново запускал анимацию открытия.
+  const renderActionMenu = () => {
     if (!currentMenuSale) return null;
-    const sale = currentMenuSale;
+    const sale = sales.find(s => s.id === currentMenuSale.id) || currentMenuSale;
     const customer = customerById.get(sale.customerId);
     const isMobile = window.innerWidth < 640;
 
@@ -956,7 +974,14 @@ const handleActionClick = (e: React.MouseEvent, sale: Sale) => {
         </div>
 
         <div className="px-4 py-3 bg-slate-50 dark:bg-slate-700/50 border-b border-slate-100 dark:border-slate-700">
-          <p className="text-sm font-semibold text-slate-800 dark:text-white truncate">{customer?.name}</p>
+          {customer && (
+            <button type="button" onClick={() => onSelectCustomer(customer.id)}
+              aria-label={`Открыть информацию о клиенте: ${customer.name}`}
+              className="group flex w-full min-h-9 items-center justify-between gap-2 rounded-lg text-left text-sm font-semibold text-slate-800 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 transition-colors">
+              <span className="min-w-0 break-words">{customer.name}</span>
+              <ChevronRight size={17} className="shrink-0 text-slate-400 group-hover:text-blue-500" aria-hidden="true" />
+            </button>
+          )}
           <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{sale.productName}</p>
         </div>
 
@@ -996,8 +1021,10 @@ const handleActionClick = (e: React.MouseEvent, sale: Sale) => {
       </>
     );
 
-    return createPortal(
-      <>
+    return (
+      <ModalPortal>
+      <div className="fixed inset-0 z-[9998]" style={parked ? parkedSheetStyle() : undefined}
+        onClick={e => e.stopPropagation()}>
         <div
           className={`fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9998] ${isMenuClosing ? 'animate-fade-out' : 'animate-fade-in'}`}
           onClick={() => closeActionMenu()}
@@ -1005,7 +1032,7 @@ const handleActionClick = (e: React.MouseEvent, sale: Sale) => {
 
         {isMobile ? (
           <div className={`fixed left-0 right-0 bottom-0 z-[9999] ${isMenuClosing ? 'animate-slide-down-sheet' : 'animate-slide-up-sheet'}`}>
-            <div ref={menuSheetRef} className="bg-white dark:bg-slate-800 rounded-t-[38px] shadow-2xl w-full mx-auto overflow-hidden relative">
+            <div ref={menuSheetRef} role="dialog" aria-modal={!parked || undefined} aria-label="Действия по договору" className="bg-white dark:bg-slate-800 rounded-t-[38px] shadow-2xl w-full mx-auto max-h-[calc(100dvh-env(safe-area-inset-top,0px)-10px)] overflow-y-auto overscroll-contain relative">
               <div aria-hidden className="absolute inset-x-0 top-0 flex justify-center pt-2 pointer-events-none">
                 <span className="h-[5px] w-9 rounded-full bg-slate-300 dark:bg-slate-600" />
               </div>
@@ -1019,6 +1046,7 @@ const handleActionClick = (e: React.MouseEvent, sale: Sale) => {
             onClick={() => closeActionMenu()}
           >
             <div
+              role="dialog" aria-modal={!parked || undefined} aria-label="Действия по договору"
               className={`w-full max-w-sm bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-slate-100 dark:border-slate-700 overflow-hidden max-h-[85vh] overflow-y-auto ${isMenuClosing ? 'animate-fade-out' : 'animate-dialog-in'}`}
               onClick={e => e.stopPropagation()}
             >
@@ -1026,8 +1054,8 @@ const handleActionClick = (e: React.MouseEvent, sale: Sale) => {
             </div>
           </div>
         )}
-      </>,
-    document.body
+      </div>
+      </ModalPortal>
   );
 };
 
@@ -1036,30 +1064,22 @@ const handleActionClick = (e: React.MouseEvent, sale: Sale) => {
 useBackInterceptor(!!activeMenuId, () => closeActionMenu());
 
 useEffect(() => {
+  if (!activeMenuId || parked) return;
   const handleEscape = (e: KeyboardEvent) => {
     if (e.key === 'Escape' && activeMenuId) {
       closeActionMenu();
     }
   };
 
-  const handleClickOutside = (e: MouseEvent) => {
-    if (activeMenuId && !(e.target as HTMLElement).closest('[aria-label="Меню"]')) {
-      closeActionMenu();
-    }
-  };
-
-  if (activeMenuId) {
-    document.addEventListener('keydown', handleEscape);
-    document.addEventListener('click', handleClickOutside);
-    document.body.style.overflow = 'hidden';
-  }
+  document.addEventListener('keydown', handleEscape);
+  const previousOverflow = document.body.style.overflow;
+  document.body.style.overflow = 'hidden';
 
   return () => {
     document.removeEventListener('keydown', handleEscape);
-    document.removeEventListener('click', handleClickOutside);
-    document.body.style.overflow = '';
+    document.body.style.overflow = previousOverflow;
   };
-}, [activeMenuId]);
+}, [activeMenuId, parked]);
 
   return (
     <div className="space-y-4 pb-20 w-full max-w-5xl mx-auto px-0 md:px-4" onClick={() => closeActionMenu()}>
@@ -1376,7 +1396,7 @@ useEffect(() => {
       </div>
 
       {/* Меню действий */}
-      {activeMenuId && <ActionMenu />}
+      {activeMenuId && renderActionMenu()}
 
       {/* Какие договоры показать */}
       {statusOpen && (
@@ -1681,6 +1701,8 @@ useEffect(() => {
           sale={sales.find(s => s.id === selectedSaleForInfo.id) || selectedSaleForInfo}
           customer={customers.find(c => c.id === selectedSaleForInfo.customerId)}
           onClose={() => setSelectedSaleForInfo(null)}
+          onSelectCustomer={customers.some(c => c.id === selectedSaleForInfo.customerId)
+            ? () => onSelectCustomer(selectedSaleForInfo.customerId) : undefined}
           contractTemplatesAllowed={contractTemplatesAllowed}
           appSettings={appSettings}
           activeTab={activeTab}

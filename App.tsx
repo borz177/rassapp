@@ -15,6 +15,7 @@ import Dashboard from './components/Dashboard';
 import CashRegister from './components/CashRegister';
 import Investors from './components/Investors';
 import Contracts from './components/Contracts';
+import type { NewCustomerData } from './components/CustomerFormSheet';
 import { WATCHLIST_CUSTOMER_SAVED, watchlistCanRequestAccess, watchlistCanSearch, watchlistUiVisible } from './src/watchlist';
 import { useWatchlistStatus } from './src/hooks/useWatchlistSubmitAccess';
 import NewSale from './components/NewSale';
@@ -3871,21 +3872,11 @@ ${e?.message || ''}`);
     console.warn('⚠️ Product delete failed:', e);
   }
 };
-const handleAddCustomer = async (data: {
-  name: string;
-  phone: string;
-  extraPhones?: CustomerPhone[];
-  photo?: string;
-  address?: string;
-  passportSeries?: string;
-  passportNumber?: string;
-  passportIssuedBy?: string;
-  birthDate?: string;
-}) => {
+const handleAddCustomer = async (data: NewCustomerData) => {
   // 🔹 Проверка доступа
   if (!checkAccess('WRITE')) {
     showUpgradeAlert("Срок подписки истек.");
-    return;
+    throw new Error('Срок подписки истёк. Клиент не добавлен.');
   }
 
   if (!user) throw new Error("No user");
@@ -3920,7 +3911,7 @@ const handleAddCustomer = async (data: {
     // Поля по умолчанию
     trustScore: 50,
     allowWhatsappNotification: true,
-    documents: [],
+    documents: data.documents || [],
     createdAt: new Date().toISOString(),
   };
 
@@ -4158,21 +4149,11 @@ const handleAddAccount = async (name: string, type: Account['type'] = 'CUSTOM', 
  * месте с уже набранной корзиной. Поэтому запись отделена от навигации: кто
  * позвал, тот и решает, куда идти дальше.
  */
-const createCustomerQuick = async (data: {
-  name: string;
-  phone: string;
-  address?: string;
-  passportSeries?: string;
-  passportNumber?: string;
-  passportIssuedBy?: string;
-  photo?: string;
-  birthDate?: string;
-  segment?: 'INSTALLMENT' | 'RETAIL';
-}) => {
-  if (!user) return;
+const createCustomerQuick = async (data: NewCustomerData & {segment?: 'INSTALLMENT' | 'RETAIL'}) => {
+  if (!user) throw new Error('Войдите в аккаунт заново.');
   if (!checkAccess('WRITE')) {
     showUpgradeAlert("Срок подписки истек.");
-    return;
+    throw new Error('Срок подписки истёк. Клиент не добавлен.');
   }
   const ownerId = isEmployee && user.managerId ? user.managerId : user.id;
   const newCustomer: any = {
@@ -4190,7 +4171,7 @@ const createCustomerQuick = async (data: {
     passportIssuedBy: data.passportIssuedBy?.trim() || undefined,
     birthDate: data.birthDate || undefined,
     allowWhatsappNotification: true,
-    documents: [],
+    documents: data.documents || [],
     createdAt: new Date().toISOString(),
     ...(data.segment ? { segment: data.segment } : {}),
   };
@@ -4199,23 +4180,14 @@ const createCustomerQuick = async (data: {
   return saved;
 };
 
-const handleQuickAddCustomer = async (data: {
-  name: string;
-  phone: string;
-  address?: string;
-  passportSeries?: string;
-  passportNumber?: string;
-  passportIssuedBy?: string;
-  photo?: string;
-  birthDate?: string;
-}) => {
+const handleQuickAddCustomer = async (data: NewCustomerData) => {
   // 🔹 Проверка пользователя
-  if (!user) return;
+  if (!user) throw new Error('Войдите в аккаунт заново.');
 
   // 🔹 Проверка доступа
   if (!checkAccess('WRITE')) {
     showUpgradeAlert("Срок подписки истек.");
-    return;
+    throw new Error('Срок подписки истёк. Клиент не добавлен.');
   }
 
   const saved = await createCustomerQuick(data);
@@ -5233,6 +5205,7 @@ if (!user && !showSplash) {
                       activeTab={activeContractTab}
                       onTabChange={setActiveContractTab}
                       onViewSchedule={handleViewSaleSchedule}
+                      onSelectCustomer={handleSelectCustomer}
                       onEditSale={handleStartEditSale}
                       onDeleteSale={handleDeleteSale}
                       readOnly={isInvestor}

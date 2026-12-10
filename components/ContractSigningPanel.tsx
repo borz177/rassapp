@@ -3,18 +3,19 @@ import { CheckCircle2, ChevronDown, Copy, Download, FileSignature, LoaderCircle,
 import { contractSigningApi } from '../services/contractSigning';
 import { contractDocument,contractPdfFile,type PrintContractContext } from './contractPrint';
 import { signingSource,stableSigningJson,signingSendMode,guarantorSigningEnabled } from '../shared/contractSigning.js';
-import { signingLabel,type SigningRequest,type SigningChatShare } from '../src/contractSigning';
+import { signingLabel,signingSendState,type SigningRequest,type SigningChatShare } from '../src/contractSigning';
 import { appConfirm } from '../src/dialogs';
 import SigningChatConfirmation from './SigningChatConfirmation';
 import {useContractSigningStatus} from '../src/hooks/useContractSigningStatus';
+import {sessionOwnerId} from '../services/offlineStorage';
 const button='inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold disabled:opacity-45';
-export default function ContractSigningPanel({context,prepare,readOnly=false,autoCreate=false,autoOpenChat=false,collapsible=false,onBusyChange}:{context:PrintContractContext;prepare?:()=>Promise<{blob:Blob;number:string}>;readOnly?:boolean;autoCreate?:boolean;autoOpenChat?:boolean;collapsible?:boolean;onBusyChange?:(pending:boolean)=>void}){
+export default function ContractSigningPanel({context,prepare,readOnly=false,autoCreate=false,autoOpenChat=false,collapsible=false,onBusyChange,onOpenDetails}:{context:PrintContractContext;prepare?:()=>Promise<{blob:Blob;number:string}>;readOnly?:boolean;autoCreate?:boolean;autoOpenChat?:boolean;collapsible?:boolean;onBusyChange?:(pending:boolean)=>void;onOpenDetails?:(hasRequest:boolean)=>void}){
   const {sale,user,appSettings}=context,customer=context.customers.find(c=>c.id===sale.customerId);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const [expanded,setExpanded]=useState(false),detailsId=useId();
   const [chatShare,setChatShare]=useState<(SigningChatShare&{requestId:string;signerRole?:'buyer'|'guarantor'})|null>(null);
   const prepared=useRef<{blob:Blob;number:string;source:unknown;operationKey:string}|null>(null);
-  const createButton=useRef<HTMLButtonElement>(null),autoStarted=useRef(false),actionBusy=useRef(false);
+  const automaticAction=useRef<(()=>void)|null>(null),autoStarted=useRef(false),actionBusy=useRef(false);
   const sourceKey=stableSigningJson(signingSource(sale,customer,appSettings));
   const status=useContractSigningStatus(sale.id,sourceKey,user?.id||'',user?.role!=='investor');
   const items=status.items||[],loading=status.loading,loadError=status.error,setItems=status.setItems,refresh=status.refresh;
@@ -28,12 +29,14 @@ export default function ContractSigningPanel({context,prepare,readOnly=false,aut
   const pending=busy||(automaticStart&&!autoStarted.current&&!loadError&&!error);
   useEffect(()=>{onBusyChange?.(pending);},[pending,onBusyChange]);
   useEffect(()=>{
-    if(automaticStart&&!loading&&!loadError&&!autoStarted.current&&createButton.current){autoStarted.current=true;createButton.current.click();}
+    if(automaticStart&&!loading&&!loadError&&!autoStarted.current&&automaticAction.current){autoStarted.current=true;automaticAction.current();}
   },[automaticStart,loading,loadError]);
   useEffect(()=>{prepared.current=null;},[sourceKey,sale.id]);
   if(user?.role==='investor')return null;
   const action=async(fn:()=>Promise<void>)=>{if(actionBusy.current)return;actionBusy.current=true;setBusy(true);setError('');setNotice('');try{await fn();}catch(e:any){setError(e.message||'Не удалось выполнить действие.');}finally{actionBusy.current=false;setBusy(false);}};
   const createRequest=async(sendWhatsApp:boolean)=>{
+    const session=sessionOwnerId();
+    if(!session||session!==user?.id)throw new Error('Аккаунт изменился. Откройте сохранённый договор заново.');
     if(!prepared.current){
       const source=JSON.parse(stableSigningJson(signingSource(sale,customer,appSettings)));
       const frozenContext:PrintContractContext={...context,sale:structuredClone(sale),
@@ -42,7 +45,9 @@ export default function ContractSigningPanel({context,prepare,readOnly=false,aut
       let file;if(prepare)file=await prepare();else{const number=contractDocument(frozenContext).number;if(!number)throw new Error('Номер договора пока недоступен. Дождитесь синхронизации.');file={...await contractPdfFile(frozenContext,'contract'),number};}
       prepared.current={blob:file.blob,number:file.number,source,operationKey:crypto.randomUUID()};
     }
+    if(sessionOwnerId()!==session)throw new Error('Аккаунт изменился. Откройте сохранённый договор заново.');
     const request=await contractSigningApi.create(sale.id,{...prepared.current,sendWhatsApp});
+    if(sessionOwnerId()!==session)throw new Error('Аккаунт изменился. Откройте сохранённый договор заново.');
     setItems([request,...items.filter(i=>i.id!==request.id).map(i=>i.status==='pending'?{...i,status:'revoked' as const}:i)]);
     window.dispatchEvent(new Event('contract-signing-changed'));
     prepared.current=null;setNotice(request.parties&&request.parties.length>1?'Ссылки для покупателя и поручителя созданы.':request.delivery?.status==='queued'?'Ссылка сохранена в очереди WhatsApp.':'Персональная ссылка создана.');
@@ -60,10 +65,23 @@ export default function ContractSigningPanel({context,prepare,readOnly=false,aut
     const share=await contractSigningApi.share(request.id,role);
     setChatShare({...share,requestId:request.id,signerRole:role});setNotice('Текст и ссылка подготовлены. Сообщение нужно отправить в WhatsApp.');
   });
+  const startCreate=()=>manualMode&&!(latest?.parties&&latest.parties.length>1)?openChat():create();
+  automaticAction.current=()=>{void startCreate();};
   const copy=()=>action(async()=>{if(!latest?.url)return;await navigator.clipboard.writeText(latest.url);setNotice('Ссылка скопирована.');});
   const delivery=latest?.delivery;
   const deliveryText=delivery?.status==='sent'?'Ссылка передана в WhatsApp.':delivery?.status==='queued'||delivery?.status==='sending'?'Ссылка в очереди WhatsApp.':delivery?.status==='unknown'?'Результат отправки не подтверждён. Проверьте чат перед повтором.':delivery?.message||'';
   const unavailable=!!loadError&&status.items===null;
+  if(onOpenDetails){
+    const deliveryState=signingSendState(latest,manualMode,guarantorSigningEnabled(appSettings));
+    const state=pending?'sending':deliveryState==='idle'&&(error||loadError)?'check':deliveryState;
+    const label={idle:'Отправить на подпись',sending:'Отправляется…',sent:'Отправлено',signed:'Подписано',ready:'Ссылка готова',check:'Проверить отправку',failed:'Не удалось отправить',partial:'Отправлено частично'}[state];
+    return <button type="button" onClick={()=>onOpenDetails(!!latest)} disabled={pending||!customer||!canWrite}
+      aria-busy={state==='sending'} aria-label={'Подпись клиента: '+label}
+      className="btn-press flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-3 font-bold text-white disabled:cursor-progress disabled:opacity-70">
+      {state==='sending'?<LoaderCircle size={18} className="animate-spin" aria-hidden="true"/>:['sent','signed'].includes(state)?<CheckCircle2 size={18} aria-hidden="true"/>:<FileSignature size={18} aria-hidden="true"/>}
+      <span role="status" aria-live="polite">{label}</span>
+    </button>;
+  }
   const badge=(latest||collapsible)&&<span className={'rounded-full px-2.5 py-1 text-xs font-semibold '+(unavailable?'bg-rose-50 text-rose-700 dark:bg-rose-950 dark:text-rose-300':latest?.status==='signed'&&latest.current?'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300':'bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-200')}>{loading?'Проверяем…':unavailable?'Не удалось проверить':<>{latest?.status==='signed'&&latest.current&&<CheckCircle2 size={12} className="mr-1 inline"/>}{latest?signingLabel(latest):'Не отправлен'}</>}</span>;
   return <section aria-label="Электронное подписание договора" className={'rounded-2xl border border-slate-200 bg-white text-left dark:border-slate-700 dark:bg-slate-800'+(collapsible?'':' space-y-3 p-4')}>
     {collapsible?<button type="button" aria-expanded={expanded} aria-controls={detailsId} disabled={busy} onClick={()=>setExpanded(value=>!value)} className="flex min-h-14 w-full items-center gap-3 rounded-2xl p-4 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500">
@@ -89,7 +107,7 @@ export default function ContractSigningPanel({context,prepare,readOnly=false,aut
       </div>}
     </div>)}</div>}
     <div className="flex flex-wrap gap-2">
-      {canWrite&&!loading&&canCreate&&<button ref={createButton} type="button" className={button+' bg-blue-600 text-white'} disabled={busy||!customer} onClick={()=>manualMode&&!(latest?.parties&&latest.parties.length>1)?openChat():create()}>{busy?<LoaderCircle size={16} className="animate-spin"/>:<FileSignature size={16}/>} {manualMode&&latest?.status==='pending'&&!(latest?.parties&&latest.parties.length>1)?'Открыть чат WhatsApp':!manualMode&&latest?'Создать новую ссылку':'Отправить на подпись'}</button>}
+      {canWrite&&!loading&&canCreate&&<button type="button" className={button+' bg-blue-600 text-white'} disabled={busy||!customer} onClick={startCreate}>{busy?<LoaderCircle size={16} className="animate-spin"/>:<FileSignature size={16}/>} {manualMode&&latest?.status==='pending'&&!(latest?.parties&&latest.parties.length>1)?'Открыть чат WhatsApp':!manualMode&&latest?'Создать новую ссылку':'Отправить на подпись'}</button>}
       {manualMode&&canWrite&&latest?.status==='pending'&&<button type="button" className={button+' bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200'} disabled={busy} onClick={create}>Создать новую ссылку</button>}
       {latest?.status==='pending'&&latest.url&&!(latest.parties&&latest.parties.length>1)&&<><button type="button" className={button+' bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200'} disabled={busy} onClick={copy}><Copy size={15}/>Ссылка</button>{canWrite&&!manualMode&&appSettings?.whatsapp?.enabled&&(!delivery||['failed','skipped','enqueue_failed','not_connected'].includes(delivery.status))&&<button type="button" className={button+' bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200'} disabled={busy} onClick={()=>action(async()=>{const result=await contractSigningApi.send(latest.id);setItems(items.map(item=>item.id===latest.id?{...item,delivery:result.delivery}:item));await refresh();})}><Send size={15}/>{delivery?'Повторить отправку':'WhatsApp'}</button>}{canWrite&&<button type="button" className={button+' text-slate-500'} disabled={busy} onClick={()=>action(async()=>{if(await appConfirm('Отозвать ссылку? Клиент больше не сможет подписать по ней договор.')){await contractSigningApi.revoke(latest.id);setItems(items.map(item=>item.id===latest.id?{...item,status:'revoked'}:item));await refresh();}})}><XCircle size={15}/>Отозвать</button>}</>}
       {(latest?.status==='signed'||latest?.hasSignatures)&&<button type="button" className={button+' bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200'} disabled={busy} onClick={()=>action(()=>contractSigningApi.download(latest.id,true))}><Download size={15}/>{latest.parties&&latest.parties.length>1?'Договор с подписями':'Договор с подписью'}</button>}

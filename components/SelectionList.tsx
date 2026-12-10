@@ -1,7 +1,7 @@
 import CopyablePhone from './CopyablePhone';
 import React, { useState } from 'react';
 import { ICONS } from '../constants';
-import CustomerFormSheet from './CustomerFormSheet';
+import CustomerFormSheet, { type NewCustomerData } from './CustomerFormSheet';
 import type { WatchlistCheckAccess } from './CustomerWatchlistHint';
 
 interface SelectionItem {
@@ -17,16 +17,7 @@ interface SelectionListProps {
   onSelect: (id: string) => void;
   onCancel: () => void;
   // 🔹 Обновляем тип: добавляем паспортные данные (все необязательные)
-  onAddNew: (customerData: {
-    name: string;
-    phone: string;
-    address?: string;
-    passportSeries?: string;
-    passportNumber?: string;
-    passportIssuedBy?: string;
-    photo?: string;
-    birthDate?: string;
-  }) => unknown;
+  onAddNew: (customerData: NewCustomerData) => unknown;
   /** Распознавание паспорта — только там, где его разрешает тариф */
   canScanPassport?: boolean;
   watchlistCheck?: WatchlistCheckAccess;
