@@ -1,9 +1,13 @@
 import type { AccountingAuditRequest } from './src/accountingAudit';
+import type {CustomerRecord} from './types';
+import {customerRecordContent,filterCustomerRecords} from './shared/customerRecords.js';
+import {toast} from './src/toast';
 import {passportPatchForDraft} from './src/assistantPassport';
 import {poolCapitalRequest,type MoneyActionContext} from './src/poolMoneyForms';
 import { buildReportData } from './src/reportData';
 
 import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react';
+const CustomerRecordSheet=lazy(()=>import('./components/CustomerRecordSheet'));
 import { friendlyError } from './src/friendlyError';
 import { moneyOperationIssue } from './src/moneyAccountPolicy';
 import RetailSale from './components/RetailSale';
@@ -102,7 +106,7 @@ const ClientWatchlist = lazy(() => import('./components/ClientWatchlist'));
 import { NotificationModal } from './components/NotificationModal';
 import { withTimeout } from './src/timeout';
 import { isNetworkError } from './src/authRequest';
-import { offlineStorage } from "./services/offlineStorage";
+import { offlineStorage, sessionOwnerId } from "./services/offlineStorage";
 import { StatusBar, Style } from '@capacitor/status-bar';
 import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
@@ -211,6 +215,8 @@ const isApiDocs = path === "/api" || path === "/api/"
   const [partnerships, setPartnerships] = useState<Partnership[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [customerRecords,setCustomerRecords]=useState<CustomerRecord[]>([]);
+  const [customerRecordDraft,setCustomerRecordDraft]=useState<{id:string;customerId:string;saleId?:string;session:string;createdAt:string}|null>(null);
   // Движения склада: остаток товара — их сумма, а не отдельное число.
   const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
   const [retailSales, setRetailSales] = useState<RetailSaleType[]>([]);
@@ -664,6 +670,7 @@ const handleSync = async () => {
         if (freshData.partnerships) setPartnerships(prev => mergeServerData(prev, freshData.partnerships, 'partnerships', !!freshData.__fromCache));
         if (freshData.suppliers) setSuppliers(prev => mergeServerData(prev, freshData.suppliers, 'suppliers', !!freshData.__fromCache));
         if (freshData.tasks) setTasks(prev => mergeServerData(prev, freshData.tasks, 'tasks', !!freshData.__fromCache));
+        if (freshData.customerRecords) setCustomerRecords(prev => mergeServerData(prev, freshData.customerRecords, 'customerRecords', !!freshData.__fromCache));
         if (freshData.stockMovements) setStockMovements(prev => mergeServerData(prev, freshData.stockMovements, 'stockMovements', !!freshData.__fromCache));
         if (freshData.retailSales) setRetailSales(prev => mergeServerData(prev, freshData.retailSales, 'retailSales', !!freshData.__fromCache));
         if (freshData.warehouses) setWarehouses(prev => mergeServerData(prev, freshData.warehouses, 'warehouses', !!freshData.__fromCache));
@@ -894,6 +901,7 @@ useEffect(() => {
             // 🔥 ОБЕРТЫВАЕМ IndexedDB В ТАЙМАУТ (3 секунды)
             const cachedData = await withTimeout(offlineStorage.getCache('all_data'), 3000);
             if (cachedData) {
+                if(!Array.isArray(cachedData.customerRecords))cachedData.customerRecords=[];
                 
 
                 // 🔥 НОВОЕ: Применяем офлайн-очередь к кэшу ПЕРЕД показом!
@@ -950,6 +958,7 @@ useEffect(() => {
                 if (cachedData.partnerships) setPartnerships(cachedData.partnerships);
                 if (cachedData.suppliers) setSuppliers(cachedData.suppliers);
                 if (cachedData.tasks) setTasks(cachedData.tasks);
+                if (cachedData.customerRecords) setCustomerRecords(cachedData.customerRecords);
                 if (cachedData.stockMovements) setStockMovements(cachedData.stockMovements);
                 if (cachedData.retailSales) setRetailSales(cachedData.retailSales);
                 if (cachedData.warehouses) setWarehouses(cachedData.warehouses);
@@ -1001,6 +1010,7 @@ useEffect(() => {
               if (freshData.partnerships) setPartnerships(prev => mergeServerData(prev, freshData.partnerships, 'partnerships', !!freshData.__fromCache));
               if (freshData.suppliers) setSuppliers(prev => mergeServerData(prev, freshData.suppliers, 'suppliers', !!freshData.__fromCache));
               if (freshData.tasks) setTasks(prev => mergeServerData(prev, freshData.tasks, 'tasks', !!freshData.__fromCache));
+              if (freshData.customerRecords) setCustomerRecords(prev => mergeServerData(prev, freshData.customerRecords, 'customerRecords', !!freshData.__fromCache));
 
               // То же, что и в handleSync: за секунды между входом и ответом
               // человек мог успеть что-то переключить.
@@ -1422,6 +1432,7 @@ const loadData = async (currentUser?: User, skipLoadingState = true) => {
     if (data.partnerships) setPartnerships(prev => mergeServerData(prev, data.partnerships, 'partnerships', !!data.__fromCache));
     if (data.suppliers) setSuppliers(prev => mergeServerData(prev, data.suppliers, 'suppliers', !!data.__fromCache));
     if (data.tasks) setTasks(prev => mergeServerData(prev, data.tasks, 'tasks', !!data.__fromCache));
+    if (data.customerRecords) setCustomerRecords(prev => mergeServerData(prev, data.customerRecords, 'customerRecords', !!data.__fromCache));
     if (data.employees?.length > 0 || employees.length === 0) setEmployees(data.employees || []);
 
     let loadedSettings = data.settings || getAppSettings();
@@ -3923,6 +3934,54 @@ const handleAddCustomer = async (data: NewCustomerData) => {
 
   return saved;
 };
+const handleSaveSaleGuarantor = async (saleId: string, fields: import('./src/saleGuarantor').SaleGuarantorData) => {
+    if (!user || !checkAccess('WRITE') || isInvestor || (isEmployee && !user.permissions?.canEdit)) throw new Error('Нет доступа к изменению договора.');
+    const session = sessionOwnerId();
+    if (!session || !sales.some(sale => sale.id === saleId)) throw new Error('Откройте договор заново.');
+    const saved = await api.updateSaleGuarantor(saleId, fields);
+    if (sessionOwnerId() !== session) throw new Error('Аккаунт изменился. Откройте договор заново.');
+    updateList(setSales, saved, undefined, 'sales');
+    window.dispatchEvent(new Event('contract-signing-changed'));
+};
+const canAddCustomerRecord=!!user&&!isInvestor&&checkAccess('WRITE')&&(!isEmployee||!!user.permissions?.canCreate);
+const recordOwnerId=isEmployee&&user?.managerId?user.managerId:user?.id;
+const visibleCustomerRecords=useMemo(()=>filterCustomerRecords(customerRecords.filter(r=>r.userId===recordOwnerId),customers,sales,isEmployee),[customerRecords,recordOwnerId,customers,sales,isEmployee]);
+const handleAddCustomerRecord=(customerId:string,saleId?:string)=>{
+    const session=sessionOwnerId();
+    if(!canAddCustomerRecord||!session||session!==user?.id||!customers.some(c=>c.id===customerId))return;
+    if(saleId&&!sales.some(s=>s.id===saleId&&s.customerId===customerId))return;
+    setCustomerRecordDraft({id:crypto.randomUUID(),customerId,saleId,session,createdAt:new Date().toISOString()});
+};
+const handleSaveCustomerRecord=async(content:Pick<CustomerRecord,'kind'|'text'>)=>{
+    const draft=customerRecordDraft;
+    if(!draft||!canAddCustomerRecord||sessionOwnerId()!==draft.session)throw new Error('Откройте запись заново.');
+    const record:CustomerRecord={id:draft.id,userId:recordOwnerId,customerId:draft.customerId,saleId:draft.saleId,saleTitle:sales.find(s=>s.id===draft.saleId)?.productName,...customerRecordContent(content),createdAt:draft.createdAt,createdByUserId:user.id,createdByName:user.name||'Пользователь'};
+    const saved=await api.saveItem('customerRecords',record);
+    if(sessionOwnerId()!==draft.session)throw new Error('Аккаунт изменился. Откройте запись заново.');
+    updateList(setCustomerRecords,saved);
+    toast.success(saved?._isOffline?'Запись сохранена на устройстве':'Запись добавлена');
+};
+const handleDeleteCustomerRecord=async(id:string)=>{
+    const record=visibleCustomerRecords.find(r=>r.id===id),session=sessionOwnerId();
+    if(!user||!session||session!==user.id||!record||isInvestor||!checkAccess('WRITE')||(isEmployee&&(!user.permissions?.canDelete||record.createdByUserId!==user.id)))throw new Error('Нет прав на удаление записи.');
+    await api.deleteItem('customerRecords',id);
+    if(sessionOwnerId()!==session)throw new Error('Аккаунт изменился.');
+    removeFromList(setCustomerRecords,id);
+};
+const handleChangeCustomerReminders = async (customerId: string, enabled: boolean) => {
+    if (!user || !checkAccess('WRITE') || isInvestor || (isEmployee && !user.permissions?.canEdit)) {
+        throw new Error('Нет доступа к изменению клиента.');
+    }
+    const current = customers.find(c => c.id === customerId);
+    const session = sessionOwnerId();
+    if (!current || !session) throw new Error('Откройте карточку клиента заново.');
+    const updated = { ...current, allowWhatsappNotification: enabled };
+    // saveItem сохраняет запись в очередь при отсутствии связи. При отказе
+    // сервера (например, 403) флажок на экране остаётся в прежнем состоянии.
+    const saved = await api.saveItem('customers', updated);
+    if (sessionOwnerId() !== session) return;
+    updateList(setCustomers, saved?.id === updated.id ? saved : updated, undefined, 'customers');
+};
 const handleUpdateCustomer = async (updated: Customer) => {
     try {
         // 🔹 1. Оптимистичное обновление локального стейта (сразу видим изменения)
@@ -5208,6 +5267,7 @@ if (!user && !showSplash) {
                       onSelectCustomer={handleSelectCustomer}
                       onEditSale={handleStartEditSale}
                       onDeleteSale={handleDeleteSale}
+                      onAddCustomerRecord={canAddCustomerRecord?handleAddCustomerRecord:undefined}
                       readOnly={isInvestor}
                       user={user}
                       watchlistStatus={watchlistStatus}
@@ -5327,6 +5387,7 @@ if (!user && !showSplash) {
                       segmentOf={shopAvailable ? customerSegments.of : undefined}
                       canScanPassport={checkAccess('PASSPORT_SCAN')}
                       onAddCustomer={handleAddCustomer}
+                      onAddCustomerRecord={canAddCustomerRecord?handleAddCustomerRecord:undefined}
                       onSelectCustomer={handleSelectCustomer}
                       isActive={currentView === 'CUSTOMERS'}
                   />
@@ -5337,7 +5398,8 @@ if (!user && !showSplash) {
                       <CustomerDetails customer={customers.find((c: Customer) => c.id === selectedCustomerId)!} customers={customers} sales={sales}
                                        accounts={accounts} investors={investors} onBack={requestClose}
                                        onInitiatePayment={handleInitiateCustomerPayment} onUndoPayment={handleUndoPayment}
-                                       onEditPayment={handleEditPayment} onUpdateCustomer={handleUpdateCustomer}
+                                       onEditPayment={handleEditPayment} onUpdateCustomer={handleUpdateCustomer} onChangeReminders={handleChangeCustomerReminders} onSaveGuarantor={handleSaveSaleGuarantor}
+                                       customerRecords={visibleCustomerRecords} onAddCustomerRecord={canAddCustomerRecord?handleAddCustomerRecord:undefined} onDeleteCustomerRecord={handleDeleteCustomerRecord}
                                        onDeleteCustomer={handleDeleteCustomer}
                                        suppliers={suppliers} onPaySupplier={handlePaySupplier}
                                        initialSaleId={initialSaleIdForDetails} initialSaleDirect={initialSaleDirect} appSettings={appSettings} user={user}
@@ -6469,11 +6531,7 @@ if (!user && !showSplash) {
 
 
 
-{showReleaseNotes && <ReleaseNotesSheet onClose={dismissReleaseNotes} onOpenSettings={()=>{
-  if(!['SETTINGS','CONTRACT_SETTINGS','INTEGRATIONS'].includes(currentView))settingsBack.current=currentView;
-  settingsParents.current.CONTRACT_SETTINGS='SETTINGS';
-  setPreviousView('SETTINGS');setCurrentView('CONTRACT_SETTINGS');
-}} />}
+{showReleaseNotes && <ReleaseNotesSheet onClose={dismissReleaseNotes} onOpenCustomers={()=>{setCustomersSubView('LIST');setCurrentView('CUSTOMERS');}} />}
 
 
 
@@ -6484,6 +6542,7 @@ if (!user && !showSplash) {
 
 
 
+    {customerRecordDraft&&customerRecordDraft.session===sessionOwnerId()&&customers.some(c=>c.id===customerRecordDraft.customerId)&&<Suspense fallback={null}><CustomerRecordSheet key={customerRecordDraft.id} customer={customers.find(c=>c.id===customerRecordDraft.customerId)!} sale={sales.find(s=>s.id===customerRecordDraft.saleId)} onClose={()=>setCustomerRecordDraft(null)} onSave={handleSaveCustomerRecord}/></Suspense>}
   </Layout>
 );
 

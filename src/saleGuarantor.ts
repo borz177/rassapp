@@ -1,0 +1,2 @@
+import type {Sale} from '../types';
+export type SaleGuarantorData = Pick<Sale, 'guarantorName'|'guarantorPhone'|'guarantorPhone2'|'guarantorAddress'|'guarantorPassportSeries'|'guarantorPassportNumber'|'guarantorPassportIssuedBy'|'secondGuarantorName'|'secondGuarantorPhone'|'secondGuarantorPhone2'|'secondGuarantorAddress'|'secondGuarantorPassportSeries'|'secondGuarantorPassportNumber'|'secondGuarantorPassportIssuedBy'>;

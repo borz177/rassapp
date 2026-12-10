@@ -1,3 +1,5 @@
+import SaleGuarantorsFields from './SalePeopleFields';
+import {customerPassportForSale,customerPassportSnapshot,secondGuarantorPrintData,passportEntryError} from '../src/salePeople';
 import CopyablePhone from './CopyablePhone';
 import React, {useState, useMemo, useEffect, useRef} from 'react';
 import { useModeOrder } from '../src/modeOrder';
@@ -16,13 +18,13 @@ import { contractScheduleRows } from '../src/contractSchedule';
 import { checkDuplicateSale, isLegacyPaidSlot, regeneratePaymentPlan, markupPrice, parseInputDate, toInputDate, dateFromInput, inputDateOf } from '../src/saleMath';
 import { buildContractHtml, resolveContractTemplate, type ContractData } from '../src/contractTemplates';
 import { contractDocumentTitle, contractFileName, contractPdfBlob } from '../src/contractPdf';
-import { templateForSale, TEMPLATE_FIELDS, layoutOf, layoutTokens } from '../shared/contractTemplate.js';
+import { templateForSale, layoutOf, layoutTokens } from '../shared/contractTemplate.js';
 import type { ContractTemplateId } from '../src/contractTemplates';
 import { isStaleBundleError, reloadForNewBuild } from '../src/staleBundle';
 import { SuccessCheck, SendStageView, hapticSuccess, haptic, type SendStage } from './feedback';
 import { openPrintPreview, openPdfPrintPreview } from './PrintPreview';
 import { isIOSApp } from '../src/platform';
-import { appConfirm } from '../src/dialogs';
+import { appConfirm, appAlert } from '../src/dialogs';
 import { useKeyboardAvoidance } from '../src/keyboard';
 
 import CustomerWatchlistHint, { type WatchlistCheckAccess } from './CustomerWatchlistHint';
@@ -586,6 +588,8 @@ const impliedOriginalPaymentDate = useMemo(() => {
 
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const passportError=passportEntryError(formData);
+    if(passportError){await appAlert({title:'Проверьте паспортные данные',message:passportError});return;}
 
     if (isSubscriptionExpired) {
       if (onShowNotification) {
@@ -724,6 +728,7 @@ const impliedOriginalPaymentDate = useMemo(() => {
 
       const submissionData = {
         ...formData,
+        customerPassport: customerPassportSnapshot(formData,selectedCustomer),
         // Совместное финансирование: основному счёту — остаток закупа
         funding: buildFunding(),
         fundingExtra: undefined,
@@ -873,6 +878,7 @@ if (mode === 'CASH') {
    */
   const contractDataFor = (sale: any): ContractData => ({
     saleId: sale.id,
+    ...secondGuarantorPrintData(sale),
     customTemplate: templateForSale(sale,appSettings,contractTemplatesAllowed).snapshot,
     customerBirthDate: selectedCustomer?.birthDate,
     customerPhone2: formatRuPhone(sale.customerPhone2),
@@ -887,10 +893,10 @@ if (mode === 'CASH') {
     contractNumber: contractNumberFor(sales, sale, customers),
     customerName: selectedCustomer?.name,
     customerPhone: formatRuPhone(selectedCustomer?.phone),
-    passportSeries: selectedCustomer?.passportSeries,
-    passportNumber: selectedCustomer?.passportNumber,
-    passportIssuedBy: selectedCustomer?.passportIssuedBy,
-    customerAddress: selectedCustomer?.address,
+    passportSeries: customerPassportForSale(sale,selectedCustomer)?.passportSeries,
+    passportNumber: customerPassportForSale(sale,selectedCustomer)?.passportNumber,
+    passportIssuedBy: customerPassportForSale(sale,selectedCustomer)?.passportIssuedBy,
+    customerAddress: customerPassportForSale(sale,selectedCustomer)?.address,
     guarantorName: sale.guarantorName,
     guarantorPhone: formatRuPhone(sale.guarantorPhone),
     productName: sale.productName,
@@ -1019,11 +1025,8 @@ if (mode === 'CASH') {
     openPrintPreview(htmlContent, { title, preparePdf: () => contractPdfBlob(template, data, title) });
   };
 
-  const selectedPrintTemplate = initialData.contractTemplateSnapshot || appSettings?.customContractTemplates?.find(t=>`CUSTOM:${t.id}` === (formData.contractTemplateId || defaultContractTemplate));
-  const extraPrintFields = [
-    'customerPhone2', 'guarantorPhone2', 'guarantorPassportSeries',
-    'guarantorPassportNumber', 'guarantorPassportIssuedBy', 'guarantorAddress',
-  ].filter(key => selectedPrintTemplate && layoutTokens(layoutOf(selectedPrintTemplate)).includes(key));
+  const selectedPrintTemplate = formData.contractTemplateSnapshot || appSettings?.customContractTemplates?.find(t=>`CUSTOM:${t.id}` === (formData.contractTemplateId || defaultContractTemplate));
+  const needsCustomerPhone2 = !!selectedPrintTemplate && layoutTokens(layoutOf(selectedPrintTemplate)).includes('customerPhone2');
 
   return (
     <div ref={formRootRef} className="space-y-4 animate-fade-in pb-20">
@@ -1131,6 +1134,11 @@ if (mode === 'CASH') {
           {!formData.id && selectedCustomer && watchlistCheck && (
             <CustomerWatchlistHint key={selectedCustomer.id} access={watchlistCheck} name={selectedCustomer.name} birthDate={selectedCustomer.birthDate} />
           )}
+          {needsCustomerPhone2 && <label className="mt-3 block text-xs font-medium text-slate-500 dark:text-slate-400">Доп. телефон клиента
+            <input aria-label="Доп. телефон клиента" type="tel" autoComplete="off" maxLength={64}
+              value={formData.customerPhone2 || ''} onChange={event=>setFormData(prev=>({...prev,customerPhone2:event.target.value}))}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-3 text-sm text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-600 dark:bg-slate-900 dark:text-white"/>
+          </label>}
         </div>
 
         <div className="bg-white dark:bg-slate-800 p-4 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm relative">
@@ -1523,44 +1531,7 @@ if (mode === 'CASH') {
           )}
         </div>
 
-        <div className="bg-white dark:bg-slate-800 p-4 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm space-y-4">
-          <h3 className="text-sm font-semibold text-slate-600 dark:text-slate-300">Поручитель (необязательно)</h3>
-          <div className="grid grid-cols-2 gap-4">
-            <div><label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">ФИО Поручителя</label><input
-                type="text" autoComplete="off" autoCorrect="off" spellCheck={false}
-                className="w-full p-3 border rounded-lg outline-none bg-white dark:bg-slate-900 text-slate-900 dark:text-white border-slate-300 dark:border-slate-600"
-                value={formData.guarantorName}
-                onChange={e => setFormData(prev => ({ ...prev, guarantorName: e.target.value }))}/></div>
-            <div><label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">Телефон поручителя</label><input
-                type="text" autoComplete="off" autoCorrect="off" spellCheck={false}
-                className="w-full p-3 border rounded-lg outline-none bg-white dark:bg-slate-900 text-slate-900 dark:text-white border-slate-300 dark:border-slate-600"
-                value={formData.guarantorPhone}
-                onChange={e => setFormData(prev => ({ ...prev, guarantorPhone: e.target.value }))}/></div>
-          </div>
-          {extraPrintFields.length > 0 && (
-            <details className="pt-3 border-t border-slate-100 dark:border-slate-700">
-              <summary className="cursor-pointer text-sm font-medium text-indigo-600 dark:text-indigo-300">
-                Дополнительные данные для вашего бланка
-              </summary>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">
-                {extraPrintFields.map(key => (
-                  <label key={key} className="block text-xs text-slate-500">
-                    {TEMPLATE_FIELDS[key]}
-                    <input
-                      aria-label={TEMPLATE_FIELDS[key]}
-                      type={key.includes('Phone') ? 'tel' : 'text'}
-                      maxLength={500}
-                      autoComplete="off"
-                      value={formData[key] || ''}
-                      onChange={e => setFormData(prev => ({ ...prev, [key]: e.target.value }))}
-                      className="mt-1 w-full p-3 border rounded-lg bg-white dark:bg-slate-900 text-slate-900 dark:text-white border-slate-300 dark:border-slate-600"
-                    />
-                  </label>
-                ))}
-              </div>
-            </details>
-          )}
-        </div>
+        <SaleGuarantorsFields data={formData} onChange={patch=>setFormData(prev=>({...prev,...(typeof patch==='function'?patch(prev):patch)}))}/>
 
         <div
             className={`${mode === 'INSTALLMENT' ? 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-100 dark:border-indigo-900/50' : 'bg-emerald-50 dark:bg-emerald-900/30 border-emerald-100 dark:border-emerald-900/50'} p-5 rounded-xl space-y-3 border`}>

@@ -2293,7 +2293,7 @@ useEffect(() => {
         <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
           {hideBalance ? 'Платежи за период' : `${periodSummary.contracts} ${periodSummary.contracts === 1 ? 'платёж' : periodSummary.contracts < 5 ? 'платежа' : 'платежей'} · ${paymentGroups.length} ${paymentGroups.length === 1 ? 'день' : paymentGroups.length < 5 ? 'дня' : 'дней'}`}
         </span>
-        <span className="text-lg font-bold text-indigo-700 dark:text-indigo-400">
+        <span className="text-lg font-bold text-slate-900 dark:text-white">
           {cardMoney(periodSummary.amount)}
         </span>
       </div>
@@ -2320,7 +2320,7 @@ useEffect(() => {
             <span className="text-sm font-bold text-indigo-700 dark:text-indigo-400">
               {nextPaymentAfterPeriod.date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}
               {' · '}
-              {cardMoney(nextPaymentAfterPeriod.amount)}
+              <span className="text-slate-900 dark:text-white">{cardMoney(nextPaymentAfterPeriod.amount)}</span>
             </span>
           </button>
         ) : (
@@ -2350,7 +2350,7 @@ useEffect(() => {
                   {hideBalance ? '••••' : group.items.length}
                 </span>
               </div>
-              <span className="text-sm font-bold text-slate-600 dark:text-slate-300">
+              <span className="text-sm font-bold text-slate-900 dark:text-white">
                 {cardMoney(group.total)}
               </span>
             </div>
@@ -2384,7 +2384,7 @@ useEffect(() => {
                       {item.sale.productName}
                     </p>
                   </div>
-                  <p className="text-lg font-bold text-indigo-600 dark:text-indigo-400 whitespace-nowrap shrink-0">
+                  <p className="text-lg font-bold text-slate-900 dark:text-white whitespace-nowrap shrink-0">
                     {cardMoney(item.amount)}
                   </p>
                 </div>

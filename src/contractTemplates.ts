@@ -88,6 +88,13 @@ export interface ContractData {
   passportIssuedBy?: string;
   customerAddress?: string;
   deliveryAddress?: string;
+  secondGuarantorName?: string;
+  secondGuarantorPhone?: string;
+  secondGuarantorPhone2?: string;
+  secondGuarantorPassportSeries?: string;
+  secondGuarantorPassportNumber?: string;
+  secondGuarantorPassportIssuedBy?: string;
+  secondGuarantorAddress?: string;
   guarantorName?: string;
   guarantorPhone?: string;
   contractNumber?: string;
@@ -158,12 +165,20 @@ const orBlank = (value: string | number | undefined, width = '100%') => {
     : `<span class="blank" style="min-width:${width}">&nbsp;</span>`;
 };
 
+const personDetailsHtml = (series?:string,number?:string,issuedBy?:string,address?:string,extraPhone?:string):string => {
+  const passport=[series,number].filter(Boolean).join(' ');
+  return [passport||issuedBy?`Паспорт: ${passport}${issuedBy?`${passport?', ':''}выдан ${issuedBy}`:''}`:'',address?`Адрес: ${address}`:'',extraPhone?`Доп. телефон: ${extraPhone}`:''].filter(Boolean).map(text=>`<div style="font-size:10pt;line-height:1.35;overflow-wrap:anywhere;margin-top:3px">${escapeHtml(text)}</div>`).join('');
+};
+const secondGuarantorPresent = (d:ContractData)=>!!(d.secondGuarantorName||d.secondGuarantorPhone||d.secondGuarantorPhone2||d.secondGuarantorPassportSeries||d.secondGuarantorPassportNumber||d.secondGuarantorPassportIssuedBy||d.secondGuarantorAddress);
+
 // ─── Современный ────────────────────────────────────────────────────────────
 
 const modernBody = (d: ContractData): string => {
   // В пустом бланке место под поручителя есть всегда: заранее не знаешь, кому
   // из покупателей он понадобится, а дописывать строку от руки — не по-деловому.
-  const hasGuarantor = !!d.guarantorName || !!d.isBlank;
+  const hasGuarantor = !!(d.guarantorName||d.guarantorPhone||d.guarantorPhone2||d.guarantorPassportSeries||d.guarantorPassportNumber||d.guarantorPassportIssuedBy||d.guarantorAddress||d.isBlank);
+  const hasSecond=secondGuarantorPresent(d);
+  const signWidth=hasSecond?(hasGuarantor?'22%':'30%'):(hasGuarantor?'30%':'45%');
   const rows = d.rows.length > 0
     ? d.rows.map((p, i) => `
         <tr>
@@ -191,10 +206,12 @@ const modernBody = (d: ContractData): string => {
           <span><span class="field-label">Покупатель:</span> ${orBlank(d.customerName, PERSON_LINE)}</span>
           <span>Тел: ${orBlank(d.customerPhone, PHONE_LINE)}</span>
         </div>
+        ${personDetailsHtml(d.passportSeries,d.passportNumber,d.passportIssuedBy,d.customerAddress,d.customerPhone2)}
         ${hasGuarantor ? `<div class="field-row">
           <span><span class="field-label">Поручитель:</span> ${orBlank(d.guarantorName, PERSON_LINE)}</span>
           <span>Тел: ${orBlank(d.guarantorPhone, PHONE_LINE)}</span>
-        </div>` : ''}
+        </div>${personDetailsHtml(d.guarantorPassportSeries,d.guarantorPassportNumber,d.guarantorPassportIssuedBy,d.guarantorAddress,d.guarantorPhone2)}` : ''}
+        ${hasSecond?`<div class="field-row"><span><span class="field-label">Второй поручитель:</span> ${orBlank(d.secondGuarantorName,PERSON_LINE)}</span><span>Тел: ${orBlank(d.secondGuarantorPhone,PHONE_LINE)}</span></div>${personDetailsHtml(d.secondGuarantorPassportSeries,d.secondGuarantorPassportNumber,d.secondGuarantorPassportIssuedBy,d.secondGuarantorAddress,d.secondGuarantorPhone2)}`:''}
       </div>
       <div class="section">
         <div><span class="field-label">Товар:</span> ${orBlank(d.productName, '320px')}</div>
@@ -218,11 +235,12 @@ const modernBody = (d: ContractData): string => {
     </div>
     <div class="footer-container">
       <div class="footer">
-        <div class="signature-block" style="width:${hasGuarantor ? '30%' : '45%'}">
+        <div class="signature-block" style="width:${signWidth}">
           <div class="signature-line" style="position:relative">${sellerSignatureHtml(d)}</div><div class="signature-label">Продавец</div>
         </div>
-        ${hasGuarantor ? '<div class="signature-block" style="width:30%"><div class="signature-line" style="position:relative"><span data-guarantor-signature style="position:absolute;left:2px;right:2px;bottom:2px;height:32px"></span></div><div class="signature-label">Поручитель</div></div>' : ''}
-        <div class="signature-block" style="width:${hasGuarantor ? '30%' : '45%'}">
+        ${hasGuarantor ? `<div class="signature-block" style="width:${signWidth}"><div class="signature-line" style="position:relative"><span data-guarantor-signature style="position:absolute;left:2px;right:2px;bottom:2px;height:32px"></span></div><div class="signature-label">Поручитель</div></div>` : ''}
+        ${hasSecond?`<div class="signature-block" style="width:${signWidth}"><div class="signature-line"></div><div class="signature-label">Второй поручитель</div></div>`:''}
+        <div class="signature-block" style="width:${signWidth}">
           <div class="signature-line" style="position:relative"><span data-buyer-signature style="position:absolute;left:2px;right:2px;bottom:2px;height:32px"></span></div><div class="signature-label">Покупатель</div>
         </div>
       </div>
@@ -325,6 +343,8 @@ const classicBody = (d: ContractData): string => {
       d.guarantorName ? `${d.guarantorName}${d.guarantorPhone ? `, тел. ${d.guarantorPhone}` : ''}` : undefined
     )}</div>
 
+    ${personDetailsHtml(d.guarantorPassportSeries,d.guarantorPassportNumber,d.guarantorPassportIssuedBy,d.guarantorAddress,d.guarantorPhone2)}
+    ${secondGuarantorPresent(d)?`<div class="label-line fill">Второй поручитель: ${orBlank(d.secondGuarantorName)}${d.secondGuarantorPhone?`, тел. ${escapeHtml(d.secondGuarantorPhone)}`:''}</div>${personDetailsHtml(d.secondGuarantorPassportSeries,d.secondGuarantorPassportNumber,d.secondGuarantorPassportIssuedBy,d.secondGuarantorAddress,d.secondGuarantorPhone2)}`:''}
     <p class="para">с другой стороны, заключили настоящий договор о нижеследующем.</p>
 
     <div class="clause"><b>4. Наименование, стоимость товаров и порядок расчетов:</b></div>
@@ -375,7 +395,8 @@ const classicBody = (d: ContractData): string => {
     <div class="label-line sign fill">Покупатель: Подпись <span class="blank grow" style="position:relative"><span data-buyer-signature style="position:absolute;left:2px;right:2px;bottom:2px;height:16px"></span></span></div>
     <div class="label-line sign fill">Поручитель: Подпись <span class="blank grow" style="position:relative"><span data-guarantor-signature style="position:absolute;left:2px;right:2px;bottom:2px;height:16px"></span></span></div>
     <div class="label-line sign fill">Номер Покупателя: ${orBlank(d.customerPhone)}</div>
-    <div class="label-line sign fill">Номер Поручителя: ${orBlank(d.guarantorPhone)}</div>`;
+    <div class="label-line sign fill">Номер Поручителя: ${orBlank(d.guarantorPhone)}</div>
+    ${secondGuarantorPresent(d)?`<div class="label-line sign fill">Второй поручитель: Подпись <span class="blank grow"></span></div><div class="label-line sign fill">Телефон второго поручителя: ${orBlank(d.secondGuarantorPhone)}</div>`:''}`;
 };
 
 const CLASSIC_STYLES = `

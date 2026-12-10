@@ -1,4 +1,5 @@
 import CopyablePhone from './CopyablePhone';
+import {MessageSquarePlus} from 'lucide-react';
 import React, { useState, useMemo } from 'react'; // Добавили useMemo
 import { useProgressiveList } from '../src/hooks/useProgressiveList';
 import ViewModeToggle, { useViewMode } from './ViewModeToggle';
@@ -16,6 +17,7 @@ interface CustomersProps {
   customers: Customer[];
   onAddCustomer: (data: NewCustomerData) => Promise<Customer>;
   onSelectCustomer: (id: string) => void;
+  onAddCustomerRecord?:(customerId:string)=>void;
   /** Распознавание паспорта — только там, где его разрешает тариф */
   canScanPassport?: boolean;
   watchlistCheck?: WatchlistCheckAccess;
@@ -47,6 +49,7 @@ const Customers: React.FC<CustomersProps> = ({
   customers,
   onAddCustomer,
   onSelectCustomer,
+  onAddCustomerRecord,
   canScanPassport = false, watchlistCheck,
   isActive = true,
   sales = [],
@@ -191,6 +194,7 @@ const Customers: React.FC<CustomersProps> = ({
                   className="mac-tile relative bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 p-5 flex flex-col items-center text-center">
             <button type="button" onClick={() => onSelectCustomer(c.id)} aria-label={`Открыть клиента ${c.name}`}
               className="absolute inset-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500" />
+            {onAddCustomerRecord&&<button type="button" aria-label={`Добавить запись: ${c.name}`} title="Добавить запись" onClick={()=>onAddCustomerRecord(c.id)} className="absolute right-2 top-2 rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-indigo-600 dark:hover:bg-slate-700 dark:hover:text-indigo-300"><MessageSquarePlus size={18}/></button>}
             <div className="pointer-events-none w-16 h-16 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden ring-4 ring-white/70 dark:ring-white/5 shadow-sm">
               {c.photo
                 ? <img src={c.photo} alt="" className="w-full h-full object-cover" />
@@ -248,11 +252,12 @@ const Customers: React.FC<CustomersProps> = ({
                     </div>
                 )}
             </div>
-            <div>
+            <div className="min-w-0 flex-1">
               <h3 className="font-bold text-slate-800 dark:text-white">{c.name}</h3>
               <CopyablePhone phone={c.phone} className="text-slate-500 dark:text-slate-400 text-sm" />
             </div>
-            <div className="ml-auto text-slate-300 dark:text-slate-600">
+            {onAddCustomerRecord&&<button type="button" aria-label={`Добавить запись: ${c.name}`} title="Добавить запись" onClick={event=>{event.stopPropagation();onAddCustomerRecord(c.id);}} className="shrink-0 rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-indigo-600 dark:hover:bg-slate-700 dark:hover:text-indigo-300"><MessageSquarePlus size={19}/></button>}
+            <div className="shrink-0 text-slate-300 dark:text-slate-600">
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>

@@ -33,6 +33,13 @@ export const TEMPLATE_FIELDS = {
   guarantorPassportNumber: "Номер паспорта поручителя",
   guarantorPassportIssuedBy: "Кем выдан паспорт поручителя",
   guarantorAddress: "Адрес поручителя",
+  secondGuarantorName: "ФИО второго поручителя",
+  secondGuarantorPhone: "Телефон второго поручителя",
+  secondGuarantorPhone2: "Доп. телефон второго поручителя",
+  secondGuarantorPassportSeries: "Серия паспорта второго поручителя",
+  secondGuarantorPassportNumber: "Номер паспорта второго поручителя",
+  secondGuarantorPassportIssuedBy: "Кем выдан паспорт второго поручителя",
+  secondGuarantorAddress: "Адрес второго поручителя",
   productName: "Наименование товара",
   totalAmount: "Цена договора",
   downPayment: "Первый взнос",
@@ -112,7 +119,7 @@ export const signatureIndex = (block,role='buyer') => {
   if(block?.type!=='signatures'||!Array.isArray(block.items)||block[field]===null)return -1;
   if(Number.isInteger(block[field])&&block[field]>=0&&block[field]<block.items.length)return block[field];
   const patterns={seller:/продав[её]ц|продавц|поставщик|исполнител|\{\{companyName\}\}/iu,guarantor:/поручител|\{\{guarantorName\}\}/iu,buyer:/покупател|за[её]мщик|клиент|\{\{customerName\}\}/iu};
-  const candidates=block.items.map((text,index)=>({text,index})).filter(({text})=>patterns[role]?.test(text)&&Object.keys(patterns).every(other=>other===role||!patterns[other].test(text)));
+  const candidates=block.items.map((text,index)=>({text,index})).filter(({text})=>patterns[role]?.test(text)&&!(role==='guarantor'&&/втор[а-яё]*\s+поручител|поручител[а-яё]*\s*(?:№|N)?\s*2|\{\{secondGuarantorName\}\}/iu.test(text))&&Object.keys(patterns).every(other=>other===role||!patterns[other].test(text)));
   return candidates.length===1?candidates[0].index:-1;
 };
 export const buyerSignatureIndex = block => signatureIndex(block,'buyer');

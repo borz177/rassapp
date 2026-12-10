@@ -51,6 +51,7 @@ const queueSave = async (collection: string, item: any, intent?: { kind: string;
     type: 'saveItem',
     collection,
     payload: item,
+    ...(collection==='customerRecords'?{ownerId:item.createdByUserId}:{}),
     intent,
     ...(base !== undefined ? { base } : {}),
   } as any);
@@ -579,6 +580,16 @@ export const api = {
 
     const processItem = async (item: any): Promise<boolean> => {
       try {
+        if(item.collection==='customerRecords'){
+          if(item.ownerId&&item.ownerId!==sessionOwnerId())return false;
+          if(item.type==='saveItem'){
+            const waiting=await offlineStorage.getQueue();
+            if(waiting.some(q=>q.type==='saveItem'&&(!q.ownerId||q.ownerId===item.ownerId)&&((q.collection==='customers'&&q.payload?.id===item.payload?.customerId)||(q.collection==='sales'&&q.payload?.id===item.payload?.saleId)))){
+              item.error='Ожидает отправки клиента или договора';await offlineStorage.updateQueueItem(item);return false;
+            }
+          }
+          if(item.ownerId&&item.ownerId!==sessionOwnerId())return false;
+        }
         let res: Response;
         let sent: any = null;
         // Позже в очереди есть более новая версия того же объекта — эта целиком
@@ -909,7 +920,8 @@ export const api = {
       data = await res.json();
 
       // 🔹 ЗАЩИТА: проверяем, что массивы действительно массивы
-      const requiredArrays = ['customers', 'products', 'sales', 'expenses', 'accounts', 'investors'];
+      const requiredArrays = ['customers', 'products', 'sales', 'expenses', 'accounts', 'investors', 'customerRecords'];
+      if(!Array.isArray(data.customerRecords))data.customerRecords=[];
       for (const key of requiredArrays) {
         if (data[key] !== undefined && !Array.isArray(data[key])) {
           console.warn(`⚠️ Server returned non-array for "${key}". Fixing to empty array.`);
@@ -1104,6 +1116,24 @@ export const api = {
      * оба «Договором». Смысл операции знает только тот, кто её затеял, — он его и
      * передаёт.
      */
+    updateSaleGuarantor: (saleId: string, fields: import('../src/saleGuarantor').SaleGuarantorData): Promise<Sale> => {
+      const session = sessionOwnerId();
+      return serializeWrite(`sales:${saleId}`, async () => {
+        if (!session || sessionOwnerId() !== session) throw new Error('Аккаунт изменился. Откройте договор заново.');
+        if (!navigator.onLine) throw new Error('Для сохранения поручителя нужен интернет. Изменения остались в форме.');
+        if (await hasPendingFor('sales', saleId)) throw new Error('Дождитесь синхронизации договора и повторите сохранение поручителя.');
+        if (sessionOwnerId() !== session) throw new Error('Аккаунт изменился. Откройте договор заново.');
+        const res = await fetchWithAuth(`${API_URL}/data/sales/${encodeURIComponent(saleId)}/guarantor`, {method:'PATCH',body:JSON.stringify(fields)});
+        const saved = await res.json().catch(()=>({}));
+        if (!res.ok) throw new Error(saved.msg || saved.error || 'Не удалось сохранить поручителя.');
+        if (!saved.id || saved.id !== saleId) throw new Error('Ответ сервера не подтверждён. Повторите сохранение.');
+        if (sessionOwnerId() !== session) throw new Error('Аккаунт изменился. Откройте договор заново.');
+        rememberServer('sales', saved);
+        noteDelivered('sales', saved.id, saved);
+        return saved;
+      });
+    },
+
     saveItem: (type: string, item: any, options?: { skipLimitCheck?: boolean; sales?: Sale[]; intent?: { kind: string; label?: string } }): Promise<any> => {
       if (!item?.id) return api.saveItemNow(type, item, options);
       // Записи одного объекта — строго по очереди (см. writeChains выше)
@@ -1124,6 +1154,8 @@ export const api = {
     },
 
     saveItemNow: async (type: string, item: any, options?: { skipLimitCheck?: boolean; sales?: Sale[]; intent?: { kind: string; label?: string } }): Promise<any> => {
+      const recordSession=type==='customerRecords'?sessionOwnerId():undefined;
+      if(type==='customerRecords'&&(!recordSession||recordSession!==item.createdByUserId))throw new Error('Аккаунт изменился. Откройте запись заново.');
       console.log(`💾 Saving ${type}:`, { id: item.id });
 
       // Связи нет — сразу в очередь, без восьмисекундного ожидания. Результат
@@ -1170,6 +1202,7 @@ export const api = {
         // Ответ «успех», но не JSON или оборван (смена сети на середине, страница
         // провайдера) — запись, скорее всего, дошла, но наверняка не знаем: повторим.
         const savedItem = await res.json().catch(() => { throw transientError('Ответ сервера не прочитан'); });
+        if(type==='customerRecords'&&sessionOwnerId()!==recordSession)throw new Error('Аккаунт изменился. Откройте запись заново.');
         console.log(`✅ Saved ${type}: ${item.id}`);
         // Запись дошла — значит связь жива, и следующие можно пробовать сразу.
         markNetworkUp();
@@ -1339,27 +1372,34 @@ export const api = {
       return res.json();
     },
 
-    deleteItem: (type: string, id: string): Promise<{ success: boolean; isOffline?: boolean }> =>
-      serializeWrite(`${type}:${id}`, async () => {
+    deleteItem: (type: string, id: string): Promise<{ success: boolean; isOffline?: boolean }> => {
+      const recordSession=type==='customerRecords'?sessionOwnerId():undefined;
+      return serializeWrite(`${type}:${id}`, async () => {
+        if(type==='customerRecords'&&(!recordSession||recordSession!==sessionOwnerId()))throw new Error('Аккаунт изменился.');
         // Неотправленное сохранение этого объекта ещё в очереди — удаление за ним,
         // иначе очередь потом «воскресила» бы удалённое
         if (await hasPendingFor(type, id)) {
-          await offlineStorage.addToQueue({ type: 'deleteItem', collection: type, itemId: id });
+          if(type==='customerRecords'&&recordSession!==sessionOwnerId())throw new Error('Аккаунт изменился.');
+          await offlineStorage.addToQueue({ type: 'deleteItem', collection: type, itemId: id,...(type==='customerRecords'?{ownerId:recordSession}:{}) });
           kickSync();
           return { success: true };
         }
+        if(type==='customerRecords'&&recordSession!==sessionOwnerId())throw new Error('Аккаунт изменился.');
         return api.deleteItemNow(type, id);
-      }),
+      });
+    },
 
     deleteItemNow: async (type: string, id: string): Promise<{ success: boolean; isOffline?: boolean }> => {
+  const recordSession=type==='customerRecords'?sessionOwnerId():undefined;
+  if(type==='customerRecords'&&!recordSession)throw new Error('Войдите в аккаунт.');
   // Удаление обычно идёт пачкой вместе с записями — по тем же причинам не ждём
   // таймаут на каждом, если связь только что оборвалась.
   if (skipNetworkAttempt()) {
-    await offlineStorage.addToQueue({ type: 'deleteItem', collection: type, itemId: id });
+    await offlineStorage.addToQueue({ type: 'deleteItem', collection: type, itemId: id,...(type==='customerRecords'?{ownerId:recordSession}:{}) });
     return { success: true, isOffline: true };
   }
   if (!localStorage.getItem('token')) {
-    await offlineStorage.addToQueue({ type: 'deleteItem', collection: type, itemId: id });
+    await offlineStorage.addToQueue({ type: 'deleteItem', collection: type, itemId: id,...(type==='customerRecords'?{ownerId:recordSession}:{}) });
     loseSession();
     return { success: true, isOffline: true };
   }
@@ -1370,6 +1410,11 @@ export const api = {
     });
     // Сервер временно недоступен — удаление не выполнено, повторим из очереди
     if (isRetryableStatus(res.status)) throw transientError(`HTTP ${res.status}`);
+    if(type==='customerRecords'&&recordSession!==sessionOwnerId())throw new Error('Аккаунт изменился.');
+    if(!res.ok&&type==='customerRecords'){
+      const error=await res.json().catch(()=>({}));
+      throw new Error(error.msg||error.error||'Не удалось удалить запись.');
+    }
     markNetworkUp();
     if (res.ok) noteDelivered(type, id, null);
     return { success: true };
@@ -1380,7 +1425,8 @@ export const api = {
       await offlineStorage.addToQueue({
         type: 'deleteItem',
         collection: type,
-        itemId: id
+        itemId: id,
+        ...(type==='customerRecords'?{ownerId:recordSession}:{})
       });
       return { success: true, isOffline: true };
     }
@@ -1401,7 +1447,8 @@ export const api = {
     await offlineStorage.addToQueue({
       type: 'deleteItem',
       collection: type,
-      itemId: id
+      itemId: id,
+      ...(type==='customerRecords'?{ownerId:recordSession}:{})
     });
 
     // 🔑 Возвращаем статус, что удаление в офлайн-режиме

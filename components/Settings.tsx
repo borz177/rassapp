@@ -1,3 +1,4 @@
+import SmoothDisclosureBody from './SmoothDisclosureBody';
 import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { Sun, Moon, Monitor } from 'lucide-react';
 import { AppSettings, ViewState, User, NotificationSettings, NotificationEventToggles } from '../types';
@@ -116,10 +117,11 @@ const SettingsAccordion: React.FC<{
   children: React.ReactNode;
 }> = ({ title, subtitle, badge, defaultOpen = false, icon, tone = 'bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300', children }) => {
   const [isOpen, setIsOpen] = useState(defaultOpen);
+  const contentId = React.useId();
   const inGroup = React.useContext(GroupContext);
   return (
     <div className={inGroup ? '' : 'bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 overflow-hidden'}>
-      <button onClick={() => setIsOpen(o => !o)} className={ROW}>
+      <button type="button" aria-expanded={isOpen} aria-controls={contentId} onClick={() => setIsOpen(o => !o)} className={ROW}>
         {icon && <span className={`${ROW_ICON} ${tone}`}>{icon}</span>}
         <span className="min-w-0 flex-1">
           <span className={ROW_TITLE}>{title}</span>
@@ -127,14 +129,14 @@ const SettingsAccordion: React.FC<{
         </span>
         <span className="flex items-center gap-2 shrink-0">
           {badge}
-          <span className={`text-slate-400 dark:text-slate-500 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}>
+          <span className={`text-slate-400 dark:text-slate-500 transition-transform duration-300 motion-reduce:transition-none ${isOpen ? 'rotate-180' : ''}`}>
             {CHEVRON}
           </span>
         </span>
       </button>
-      {isOpen && (
-        <div className="px-4 pb-4 pt-3 border-t border-slate-100 dark:border-slate-700 animate-fade-in">{children}</div>
-      )}
+      <SmoothDisclosureBody open={isOpen} id={contentId}>
+        <div className="px-4 pb-4 pt-3 border-t border-slate-100 dark:border-slate-700">{children}</div>
+      </SmoothDisclosureBody>
     </div>
   );
 };

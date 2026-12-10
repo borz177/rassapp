@@ -115,8 +115,9 @@ export const SheetToggle: React.FC<{
   checked: boolean;
   onChange: (value: boolean) => void;
   tone?: 'indigo' | 'emerald';
+  size?: 'sm' | 'md';
   disabled?: boolean;
-}> = ({ label, description, checked, onChange, tone = 'emerald', disabled = false }) => (
+}> = ({ label, description, checked, onChange, tone = 'emerald', size = 'md', disabled = false }) => (
   <label className={`flex items-center justify-between gap-3 px-4 py-3 ${disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}>
     <span className="min-w-0">
       <span className="block text-[16px] text-slate-900 dark:text-white">{label}</span>
@@ -124,8 +125,8 @@ export const SheetToggle: React.FC<{
     </span>
     <span className="relative inline-flex shrink-0">
       <input type="checkbox" className="sr-only peer" checked={checked} disabled={disabled} onChange={e => onChange(e.target.checked)} />
-      <span className={`w-[51px] h-[31px] rounded-full bg-slate-200 dark:bg-slate-700 transition-colors ${tone === 'indigo' ? 'peer-checked:bg-indigo-600' : 'peer-checked:bg-emerald-500'}`} />
-      <span className="absolute top-[2px] left-[2px] w-[27px] h-[27px] rounded-full bg-white shadow transition-transform peer-checked:translate-x-5" />
+      <span className={`${size === 'sm' ? 'w-[45px] h-[27px]' : 'w-[51px] h-[31px]'} rounded-full bg-slate-200 dark:bg-slate-700 transition-colors ${tone === 'indigo' ? 'peer-checked:bg-indigo-600' : 'peer-checked:bg-emerald-500'}`} />
+      <span className={`absolute top-[2px] left-[2px] rounded-full bg-white shadow transition-transform ${size === 'sm' ? 'w-[23px] h-[23px] peer-checked:translate-x-[18px]' : 'w-[27px] h-[27px] peer-checked:translate-x-5'}`} />
     </span>
   </label>
 );

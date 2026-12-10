@@ -16,7 +16,7 @@ export function shouldAutoSendSigningLink(settings, { isNew, kind }) {
     && signingSendMode(settings) === 'auto' && settings?.whatsapp?.enabled === true;
 }
 export function signingSource(sale, customer, settings) {
-  return {
+  const source = {
     sale: pick(sale, ['id','customerId','type','productName','totalAmount','downPayment','installments','startDate','paymentDay',
       'contractTemplateId','contractTemplateSnapshot','guarantorName','guarantorPhone','guarantorPhone2',
       'guarantorPassportSeries','guarantorPassportNumber','guarantorPassportIssuedBy','guarantorAddress','customerPhone2']),
@@ -26,6 +26,14 @@ export function signingSource(sale, customer, settings) {
     customer: pick(customer,['id','name','phone','birthDate','passportSeries','passportNumber','passportIssuedBy','address']),
     companyName: settings?.companyName || 'Компания',
   };
+  const passport=sale?.customerPassport;
+  if(passport&&(!passport.customerId||passport.customerId===sale.customerId)){
+    source.sale.customerPassport=pick(passport,['passportSeries','passportNumber','passportIssuedBy','address']);
+    Object.assign(source.customer,source.sale.customerPassport);
+  }
+  const secondFields=['secondGuarantorName','secondGuarantorPhone','secondGuarantorPhone2','secondGuarantorPassportSeries','secondGuarantorPassportNumber','secondGuarantorPassportIssuedBy','secondGuarantorAddress'];
+  if(secondFields.some(key=>!!sale?.[key]))Object.assign(source.sale,pick(sale,secondFields));
+  return source;
 }
 export function stableSigningJson(value) {
   if (Array.isArray(value)) return '[' + value.map(stableSigningJson).join(',') + ']';

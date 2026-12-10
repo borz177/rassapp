@@ -77,7 +77,7 @@ app.use((req, res, next) => {
 
 
 // ✅ БЕЛЫЙ СПИСОК ТИПОВ ДАННЫХ (защита от инъекций)
-const VALID_DATA_TYPES = ['customers', 'products', 'sales', 'expenses', 'accounts', 'investors', 'partnerships', 'suppliers', 'settings', 'tasks', 'stockMovements', 'retailSales', 'warehouses'];
+const VALID_DATA_TYPES = ['customers', 'products', 'sales', 'expenses', 'accounts', 'investors', 'partnerships', 'suppliers', 'settings', 'tasks', 'stockMovements', 'retailSales', 'warehouses', 'customerRecords'];
 
 // ✅ ХЕЛПЕР: Определение целевого пользователя для загрузки данных
 const getTargetUserId = (user) => {
@@ -156,6 +156,7 @@ const filterDataForEmployee = (dataByType, allowedInvestorIds, fullAccessInvesto
             sales: [],
             expenses: [],
             customers: [], // Сотрудник без прав не видит никого
+            customerRecords: [],
             // Поручения приходят лично, поэтому доступны и без прав на инвесторов
             tasks: (dataByType.tasks || []).filter(t => t.assigneeId === employeeId)
         };
@@ -224,6 +225,9 @@ const filterDataForEmployee = (dataByType, allowedInvestorIds, fullAccessInvesto
     // сам добавил (иначе только что созданный клиент без договора «пропадает» из списка).
     const allowedCustomerIds = new Set(filtered.sales.map(s => s.customerId));
     filtered.customers = (filtered.customers || []).filter(cust => allowedCustomerIds.has(cust.id) || cust.createdByUserId === employeeId);
+    const visibleCustomers = new Set(filtered.customers.map(c=>c.id));
+    const visibleSales = new Set(filtered.sales.map(s=>s.id));
+    filtered.customerRecords = (filtered.customerRecords || []).filter(r=>visibleCustomers.has(r.customerId)&&(!r.saleId||visibleSales.has(r.saleId)));
 
     return filtered;
 };
@@ -3415,7 +3419,7 @@ app.get('/api/data', auth, async (req, res) => {
     const result = {
       customers: [], products: [], sales: [], expenses: [],
       accounts: [], investors: [], partnerships: [], suppliers: [], tasks: [],
-      stockMovements: [], retailSales: [], warehouses: [], settings: null
+      stockMovements: [], retailSales: [], warehouses: [], customerRecords: [], settings: null
     };
 
     itemsResult.rows.forEach(row => {
@@ -3498,6 +3502,7 @@ app.get('/api/data', auth, async (req, res) => {
     }
 
     let finalResult = { ...result, employees };
+    if(req.user.role==='investor')finalResult.customerRecords=[];
 
     // 🔥 ИСПРАВЛЕНО: allowed_investor_ids отсутствовал в JWT (там только id/role/managerId),
     // поэтому фильтрация раньше никогда не срабатывала — сотрудник видел весь датасет менеджера.
@@ -3564,6 +3569,12 @@ app.head('/api/health', (req, res) => {
   res.status(200).end();
 });
 
+
+app.patch('/api/data/sales/:id/guarantor', auth, poolTransactions.middleware, require('./saleGuarantor').createGuarantorHandler({pool,getTargetUserId,canAccessUserData,getSubscriptionState,checkEmployeeWriteAccess}));
+
+const customerRecordHandlers=require('./customerRecords').createCustomerRecordHandlers({pool,getTargetUserId,canAccessUserData,getSubscriptionState,filterDataForEmployee});
+app.post('/api/data/customerRecords',auth,customerRecordHandlers.save);
+app.delete('/api/data/customerRecords/:id',auth,customerRecordHandlers.remove);
 
 app.post('/api/data/:type', auth, poolTransactions.middleware, async (req, res) => {
   try {
@@ -4088,6 +4099,7 @@ app.delete('/api/data/:type/:id', auth, poolTransactions.middleware, async (req,
     // Вместе со строкой под id с владельцем уходит и старая строка «main» этого
     // аккаунта, если перенести её ещё не успели.
     await pool.query('DELETE FROM data_items WHERE id = ANY($1) AND user_id = $2', [[storageId, id], targetUserId]);
+    if(type==='customers')await pool.query("DELETE FROM data_items WHERE user_id=$1 AND type='customerRecords' AND data->>'customerId'=$2",[targetUserId,id]);
     // Договор удалён — закуп вторых счетов возвращается на них (старая версия
     // приложения удаляет только расход основного счёта)
     if (type === 'sales') await removeStaleCoFundExpenses(targetUserId, id, null);

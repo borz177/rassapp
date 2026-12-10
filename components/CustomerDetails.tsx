@@ -1,11 +1,15 @@
+import GuarantorCard from './GuarantorCard';
 import CopyablePhone from './CopyablePhone';
 import { isContractSigningEnabled } from '../shared/contractSigning.js';
-import React, { useState, useMemo, useEffect, lazy, Suspense } from 'react';
+import React, { useState, useMemo, useEffect, useRef, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import SaleActionsMenu from './SaleActionsMenu';
-import { MessageCircle, Printer, UserX } from 'lucide-react';
+import { FileText, MessageCircle, Printer, UserX, History, ChevronRight, MessageSquarePlus } from 'lucide-react';
+import GlassSheet, { SheetToggle } from './GlassSheet';
+import { appConfirm } from '../src/dialogs';
+import { toast } from '../src/toast';
 import { watchlistCanRequestAccess, watchlistCanSubmit, type WatchlistStatus } from '../src/watchlist';
-import {Customer, Sale, Payment, Account, Investor, AppSettings, CustomerDocument, User, Supplier, Task, RetailSale} from '../types';
+import {Customer, CustomerRecord, Sale, Payment, Account, Investor, AppSettings, CustomerDocument, User, Supplier, Task, RetailSale} from '../types';
 import { ICONS } from '../constants';
 import TopBarBack from './TopBarBack';
 import CustomerFormSheet from './CustomerFormSheet';
@@ -13,12 +17,16 @@ import CustomerDocumentsSheet from './CustomerDocumentsSheet';
 import SubPage from './transitions/SubPage';
 import { formatCurrency, formatDate, normalizePhoneForWhatsApp, retailCashIn, retailPaidAmount, retailRemaining } from '../src/utils';
 import { fundingShares } from '../src/funding';
-import { offlineStorage } from '../services/offlineStorage';
+import { offlineStorage, sessionOwnerId } from '../services/offlineStorage';
 import { api, API_URL } from '../services/api';
 import { printContract } from './contractPrint';
+import type {SaleGuarantorData} from '../src/saleGuarantor';
+const GuarantorFormSheet = lazy(() => import('./GuarantorFormSheet'));
+const CustomerHistoryPage=lazy(()=>import('./CustomerHistoryPage'));
 
 const WatchlistQuickAddSheet = lazy(() => import('./WatchlistQuickAddSheet'));
 const ContractSigningPanel = lazy(() => import('./ContractSigningPanel'));
+const installmentBadgeGradient = 'bg-gradient-to-r from-indigo-600 to-indigo-500 text-white';
 
 interface CustomerDetailsProps {
   customer: Customer;
@@ -33,6 +41,7 @@ interface CustomerDetailsProps {
   onUndoPayment?: (saleId: string, paymentId: string) => void;
   onEditPayment?: (saleId: string, paymentId: string, newDate: string) => void;
   onUpdateCustomer?: (customer: Customer) => void;
+  onChangeReminders?: (customerId: string, enabled: boolean) => Promise<void>;
   initialSaleId?: string | null;
   /** Договор initialSaleId открыт сам по себе: «назад» с него закрывает карточку (по умолчанию да) */
   initialSaleDirect?: boolean;
@@ -46,6 +55,10 @@ interface CustomerDetailsProps {
   onDeleteSale?: (saleId: string) => void | Promise<void>;
   /** Та же форма редактирования, что в общем списке договоров. */
   onEditSale?: (sale: Sale) => void;
+  onSaveGuarantor?: (saleId: string, fields: SaleGuarantorData) => Promise<void>;
+  customerRecords?:CustomerRecord[];
+  onAddCustomerRecord?:(customerId:string,saleId?:string)=>void;
+  onDeleteCustomerRecord?:(id:string)=>Promise<void>;
   /** Вторая печатная форма доступна со «Стандарта» */
   contractTemplatesAllowed?: boolean;
   /** Покупки клиента в магазине. Пусто, когда магазин выключен. */
@@ -59,9 +72,9 @@ interface CustomerDetailsProps {
 
 const CustomerDetails: React.FC<CustomerDetailsProps> = ({
     customer, customers, sales, accounts, investors, appSettings, onBack,
-    onInitiatePayment, onUndoPayment, onEditPayment, onUpdateCustomer,
+    onInitiatePayment, onUndoPayment, onEditPayment, onUpdateCustomer, onChangeReminders,
     initialSaleId, initialSaleDirect = true, onDeleteCustomer, user, watchlistStatus, suppliers, onPaySupplier, onCreateTask,
-    onDeleteSale, onEditSale, contractTemplatesAllowed,
+    onDeleteSale, onEditSale, onSaveGuarantor, contractTemplatesAllowed, customerRecords=[],onAddCustomerRecord,onDeleteCustomerRecord,
     retailSales = [], onInitiateRetailPayment
 }) => {
     const supplierList: Supplier[] = suppliers || [];
@@ -82,6 +95,44 @@ const CustomerDetails: React.FC<CustomerDetailsProps> = ({
     const [showDeleteModal, setShowDeleteModal] = useState(false);
     const [showBlockedDeleteModal, setShowBlockedDeleteModal] = useState(false);
     const [showActionsMenu, setShowActionsMenu] = useState(false);
+    const [showReportPreview, setShowReportPreview] = useState(false);
+    const [showCommunicationHistory,setShowCommunicationHistory]=useState(false);
+    const communicationRecords=useMemo(()=>customerRecords.filter(r=>r.customerId===customer.id),[customerRecords,customer.id]);
+    const [editingGuarantor, setEditingGuarantor] = useState<'first'|'second'|null>(null);
+    const whatsappOpening = useRef(false);
+    const canEditGuarantor = !!onSaveGuarantor && user?.role !== 'investor' && (!isEmployee || !!user?.permissions?.canEdit);
+    const [reminderBusy, setReminderBusy] = useState(false);
+    const reminderLock = useRef(false), alive = useRef(true), latestCustomer = useRef(customer);
+    latestCustomer.current = customer;
+    useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+    const canChangeReminders = !!onChangeReminders && user?.role !== 'investor' && (!isEmployee || !!user?.permissions?.canEdit);
+    const reminderAccess = useRef(canChangeReminders);
+    reminderAccess.current = canChangeReminders;
+    const reminderSave = useRef(onChangeReminders);
+    reminderSave.current = onChangeReminders;
+
+    const changeReminders = async (enabled: boolean) => {
+        if (!canChangeReminders || reminderLock.current) return;
+        reminderLock.current = true;
+        setReminderBusy(true);
+        const customerId = customer.id, session = sessionOwnerId();
+        try {
+            const confirmed = await appConfirm({
+                title: enabled ? 'Включить напоминания?' : 'Выключить напоминания?',
+                message: `${enabled ? 'Разрешить' : 'Отключить'} автоматические напоминания о платежах для клиента «${customer.name}»?`,
+                confirmLabel: enabled ? 'Включить' : 'Выключить', cancelLabel: 'Отмена',
+            });
+            if (!confirmed || !alive.current || !reminderAccess.current || latestCustomer.current.id !== customerId || sessionOwnerId() !== session) return;
+            if ((latestCustomer.current.allowWhatsappNotification !== false) === enabled) return;
+            await reminderSave.current?.(customerId, enabled);
+        } catch {
+            if (alive.current) toast.error('Не удалось изменить напоминания');
+        } finally {
+            reminderLock.current = false;
+            if (alive.current) setReminderBusy(false);
+        }
+    };
+
 
     const formatFileSize = (bytes: number): string => {
         if (bytes === 0) return '0 Б';
@@ -102,7 +153,7 @@ const CustomerDetails: React.FC<CustomerDetailsProps> = ({
         setShowActionsMenu(false);
     }, [activeTab]);
 
-    useEffect(() => setPrintError(''), [selectedSaleId]);
+    useEffect(() => { setPrintError(''); setEditingGuarantor(null); }, [selectedSaleId]);
 
 
     const customerSales = Array.isArray(sales) ? sales.filter(s => s.customerId === customer.id) : [];
@@ -243,13 +294,17 @@ const CustomerDetails: React.FC<CustomerDetailsProps> = ({
     // здесь была своя копия, которая вызывала parsePhoneNumberFromString без страны
     // по умолчанию и на номерах вида 89001234567 возвращала null — он подставлялся
     // в адрес, и WhatsApp открывался с «Имя пользователя null не зарегистрировано».
-    const openWhatsApp = (text: string): void => {
+    const openWhatsApp = async (text: string): Promise<void> => {
+        if (whatsappOpening.current) return;
         const phone = normalizePhoneForWhatsApp(customer.phone);
-        if (!phone) {
-            alert(`У клиента «${customer.name}» не указан корректный номер телефона — отправить сообщение в WhatsApp не получится.`);
-            return;
-        }
-        window.open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, '_blank');
+        if (!phone) { toast.error('У клиента не указан корректный телефон'); return; }
+        whatsappOpening.current = true;
+        const session = sessionOwnerId(), customerId = customer.id;
+        try {
+            if (!await appConfirm({title:'Открыть чат WhatsApp?',message:`Откроется чат с клиентом «${customer.name}» и подготовленным текстом. Сообщение нужно отправить в WhatsApp.`,confirmLabel:'Открыть чат',cancelLabel:'Отмена'})) return;
+            if (!alive.current || latestCustomer.current.id !== customerId || sessionOwnerId() !== session) return;
+            window.open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, '_blank');
+        } finally { whatsappOpening.current = false; }
     };
 
     // 🔥 ИСПРАВЛЕНИЕ: теперь ближайший платеж берётся из paymentSchedule,
@@ -286,7 +341,7 @@ ${customer.name}!
         openWhatsApp(message.trim().replace(/^\s+/gm, ''));
     };
 
-    const handleSendFullReport = () => {
+    const fullReportText = () => {
         let report = `${customer.name}!\n\nВаш полный отчет по всем рассрочкам!\n\n`;
 
         customerSales.forEach((sale, index) => {
@@ -327,8 +382,10 @@ ${customer.name}!
             }
         }
 
-        openWhatsApp(report);
+        return report;
     };
+
+    const handleSendFullReport = () => openWhatsApp(fullReportText());
 
     // 🔥 ИСПРАВЛЕННЫЙ useMemo с учётом скидок и статуса договора
     const { paidPayments, paymentSchedule, totalDiscounts, totalRealPaid } = useMemo(() => {
@@ -519,24 +576,6 @@ ${customer.name}!
                       <span className="text-slate-500 dark:text-slate-400">Доп. телефон клиента</span>
                       <CopyablePhone phone={selectedSale.customerPhone2} className="font-medium text-slate-800 dark:text-white" />
                     </div>}
-                    {(selectedSale.guarantorName || selectedSale.guarantorPhone || selectedSale.guarantorPhone2) && (
-                        <>
-                            {selectedSale.guarantorName && <div className="flex justify-between border-b border-slate-50 dark:border-slate-700 pb-2 pt-2">
-                                <span className="text-slate-500 dark:text-slate-400">Поручитель</span>
-                                <span className="font-medium text-slate-800 dark:text-white">{selectedSale.guarantorName}</span>
-                            </div>}
-                            {selectedSale.guarantorPhone && (
-                                <div className="flex flex-col gap-1 sm:flex-row sm:justify-between sm:gap-3 border-b border-slate-50 dark:border-slate-700 pb-2">
-                                    <span className="text-slate-500 dark:text-slate-400">Телефон поручителя</span>
-                                    <CopyablePhone phone={selectedSale.guarantorPhone} className="font-medium text-slate-800 dark:text-white" />
-                                </div>
-                            )}
-                        </>
-                    )}
-                    {selectedSale.guarantorPhone2 && <div className="flex flex-col gap-1 sm:flex-row sm:justify-between sm:gap-3 border-b border-slate-50 dark:border-slate-700 pb-2">
-                      <span className="text-slate-500 dark:text-slate-400">Доп. телефон поручителя</span>
-                      <CopyablePhone phone={selectedSale.guarantorPhone2} className="font-medium text-slate-800 dark:text-white" />
-                    </div>}
                     <div className="pt-2 mt-2 border-t border-slate-100 dark:border-slate-700 grid grid-cols-2 gap-4">
                         <div className="bg-emerald-50 dark:bg-emerald-900/30 p-3 rounded-xl">
                             <p className="text-xs text-emerald-600 dark:text-emerald-400 mb-1">Прибыль (Общ)</p>
@@ -573,6 +612,9 @@ ${customer.name}!
                     );
                 })()}
 
+                <GuarantorCard key={`${selectedSale.id}:first`} sale={selectedSale} onEdit={canEditGuarantor?()=>setEditingGuarantor('first'):undefined}/>
+                <GuarantorCard key={`${selectedSale.id}:second`} sale={selectedSale} second onEdit={canEditGuarantor?()=>setEditingGuarantor('second'):undefined}/>
+
                 <div role="group" aria-label="Печать и отправка договора" className="grid grid-cols-2 gap-3">
                     <button type="button" onClick={async () => {
                         setPrintError('');
@@ -588,6 +630,8 @@ ${customer.name}!
                         <MessageCircle size={18} className="shrink-0"/><span>WhatsApp</span>
                     </button>
                 </div>
+                {onAddCustomerRecord&&<button type="button" onClick={()=>onAddCustomerRecord(customer.id,selectedSale.id)} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"><MessageSquarePlus size={18} aria-hidden="true"/>Добавить запись</button>}
+                {editingGuarantor && canEditGuarantor && onSaveGuarantor && <Suspense fallback={null}><GuarantorFormSheet key={`${selectedSale.id}:${editingGuarantor}`} sale={selectedSale} second={editingGuarantor==='second'} onClose={() => setEditingGuarantor(null)} onSave={fields => onSaveGuarantor(selectedSale.id, fields)}/></Suspense>}
                 {printError && <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">{printError}</p>}
 
                 <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-100 dark:border-slate-700 overflow-hidden">
@@ -716,7 +760,7 @@ ${customer.name}!
 
     return (
         <>
-        <div className="space-y-4 animate-fade-in pb-20" inert={!!selectedSale} aria-hidden={selectedSale ? true : undefined}>
+        <div className="space-y-4 animate-fade-in pb-20" inert={!!selectedSale||showCommunicationHistory} aria-hidden={selectedSale||showCommunicationHistory ? true : undefined}>
             <div className="flex items-center gap-3 border-b border-slate-200 dark:border-slate-700 pb-4 pt-2">
                 <TopBarBack onClick={onBack} />
                 <h2 className="flex-1 text-xl font-bold text-slate-800 dark:text-white truncate">{customer.name}</h2>
@@ -875,13 +919,22 @@ ${customer.name}!
                             <label className="text-xs text-slate-400 uppercase">Заметки</label>
                             <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">{customer.notes || 'Нет заметок'}</p>
                         </div>
-                        <div>
-                            <label className="text-xs text-slate-400 uppercase">Напоминания WhatsApp</label>
-                            <p className={`text-sm mt-1 font-bold ${customer.allowWhatsappNotification !== false ? 'text-emerald-600' : 'text-slate-400'}`}>
-                                {customer.allowWhatsappNotification !== false ? 'Включены' : 'Отключены'}
-                            </p>
-                        </div>
                     </div>
+
+                    {user?.role!=='investor'&&<section aria-label="История общения" className="overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800">
+                      <button type="button" aria-label="История общения" onClick={()=>setShowCommunicationHistory(true)} className="flex min-h-16 w-full items-center gap-3 p-4 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-700">
+                        <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300"><History size={20} aria-hidden="true"/></span>
+                        <span className="min-w-0 flex-1 text-sm font-semibold text-slate-800 dark:text-white">История общения</span><span className="text-xs tabular-nums text-slate-400">{communicationRecords.length}</span><ChevronRight size={18} className="text-slate-400" aria-hidden="true"/>
+                      </button>
+                      {onAddCustomerRecord&&<button type="button" onClick={()=>onAddCustomerRecord(customer.id)} className="flex min-h-11 w-full items-center justify-center gap-2 border-t border-slate-100 px-4 py-3 text-sm font-semibold text-indigo-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-indigo-300 dark:hover:bg-slate-700"><MessageSquarePlus size={17} aria-hidden="true"/>Добавить запись</button>}
+                    </section>}
+
+                    {appSettings.whatsapp?.enabled && <section aria-label="Напоминания WhatsApp" aria-busy={reminderBusy} className="overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800">
+                        <SheetToggle label="Напоминания WhatsApp" tone="indigo" size="sm"
+                            description={customer.allowWhatsappNotification !== false ? 'Разрешены для этого клиента' : 'Отключены для этого клиента'}
+                            checked={customer.allowWhatsappNotification !== false} disabled={!canChangeReminders || reminderBusy}
+                            onChange={enabled => { void changeReminders(enabled); }} />
+                    </section>}
 
                     {/* 🔹 Компактная ссылка на документы вместо полного списка */}
                     <button
@@ -902,11 +955,6 @@ ${customer.name}!
                         </svg>
                     </button>
 
-                    <div className="pt-2">
-                        <button onClick={handleSendFullReport} className="w-full bg-slate-800 text-white py-4 rounded-xl font-semibold flex items-center justify-center gap-2">
-                            {ICONS.Send} Отправить отчет в WhatsApp
-                        </button>
-                    </div>
                 </div>
             )}
             {activeTab === 'HISTORY' && (
@@ -980,6 +1028,14 @@ ${customer.name}!
 
             {activeTab === 'INSTALLMENTS' && (
                 <div className="space-y-3 pt-2">
+                    {customerSales.length > 0 && <div role="group" aria-label="Отчёт по рассрочкам" className="grid grid-cols-1 gap-2 pb-1 min-[360px]:grid-cols-2">
+                        <button type="button" aria-label="Посмотреть отчёт" onClick={() => setShowReportPreview(true)} className="flex min-h-12 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700">
+                            <FileText size={18} aria-hidden="true"/>Отчёт
+                        </button>
+                        <button type="button" aria-label="Отправить отчёт в WhatsApp" onClick={handleSendFullReport} className="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500">
+                            <MessageCircle size={18} aria-hidden="true"/>В WhatsApp
+                        </button>
+                    </div>}
                     {customerSales.length === 0 && <div className="text-center py-10 text-slate-400">Нет активных рассрочек</div>}
                     {customerSales.map(sale => {
                         const investorName = getInvestorInfo(sale);
@@ -989,7 +1045,7 @@ ${customer.name}!
                                 <div className="flex justify-between items-start mb-2 gap-2">
                                     <h3 className="font-bold text-slate-800 dark:text-white min-w-0 truncate">{sale.productName}</h3>
                                     <div className="flex items-center gap-1.5 shrink-0">
-                                        <span className={`text-xs px-2 py-1 rounded-full ${isClosed ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400' : 'bg-indigo-100 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400'}`}>
+                                        <span className={`text-xs px-2 py-1 rounded-full ${isClosed ? 'bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300' : installmentBadgeGradient}`}>
                                             {isClosed ? 'Закрыто' : 'Активно'}
                                         </span>
                                         {/* Печать и удаление — здесь же, чтобы не возвращаться
@@ -1011,12 +1067,12 @@ ${customer.name}!
                                 <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">от {formatDate(sale.startDate)}</p>
                                 {investorName && (
                                     <div className="mb-2">
-                                        <span className="text-[10px] bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-400 px-2 py-0.5 rounded font-bold">Инвестор: {investorName}</span>
+                                        <span className="inline-block max-w-full break-words text-xs font-medium text-indigo-600 dark:text-indigo-400">{investorName}</span>
                                     </div>
                                 )}
                                 <div className="flex justify-between text-sm mt-3 pt-3 border-t border-slate-100 dark:border-slate-700">
                                     <span className="text-slate-500 dark:text-slate-400">Остаток:</span>
-                                    <span className={`font-bold ${isClosed ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-800 dark:text-white'}`}>
+                                    <span className="font-bold text-slate-900 dark:text-white">
                                         {isClosed ? '0 ₽' : `${formatCurrency(sale.remainingAmount, appSettings.showCents)} ₽`}
                                     </span>
                                 </div>
@@ -1104,6 +1160,14 @@ ${customer.name}!
                 {(close: () => void) => renderSale(selectedSale, initialSaleDirect && !!initialSaleId && selectedSale.id === initialSaleId ? onBack : close)}
             </SubPage>
         )}
+        {showCommunicationHistory&&<SubPage onClose={()=>setShowCommunicationHistory(false)}>{(close:()=>void)=><Suspense fallback={null}><CustomerHistoryPage customer={customer} records={communicationRecords} user={user} onBack={close} onDelete={onDeleteCustomerRecord}/></Suspense>}</SubPage>}
+        {showReportPreview && <GlassSheet title="Отчёт по рассрочкам" subtitle={customer.name}
+            onClose={() => setShowReportPreview(false)} cancelLabel="Закрыть"
+            footer={<button type="button" onClick={handleSendFullReport} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700"><MessageCircle size={18} aria-hidden="true"/>Отправить в WhatsApp</button>}>
+            <div className="whitespace-pre-wrap break-words rounded-2xl bg-white p-4 text-sm leading-relaxed text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                {fullReportText().split(/(\*[^*\n]+\*)/g).map((part, index) => part.startsWith('*') && part.endsWith('*') ? <strong key={index}>{part.slice(1, -1)}</strong> : <React.Fragment key={index}>{part}</React.Fragment>)}
+            </div>
+        </GlassSheet>}
         {watchlistOpen && user && canWatchlist && <Suspense fallback={null}><WatchlistQuickAddSheet userId={user.id} customerId={customer.id} onClose={() => setWatchlistOpen(false)} /></Suspense>}
         </>
     );

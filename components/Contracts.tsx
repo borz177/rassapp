@@ -1,4 +1,3 @@
-import CopyablePhone from './CopyablePhone';
 import { isContractSigningEnabled } from '../shared/contractSigning.js';
 import React, { useMemo, useRef, useState, useEffect, lazy, Suspense } from 'react';
 import { useProgressiveList } from '../src/hooks/useProgressiveList';
@@ -7,9 +6,8 @@ import { useSheetDrag } from '../src/sheetDrag';
 import { friendlyError } from '../src/friendlyError';
 import { Sale, Customer, Account, User, AppSettings, Task, Payment } from '../types';
 import { ICONS } from '../constants';
-import { Phone, Search, Wallet, MoreVertical, FileText, Calendar, Edit3, Printer, Trash2, X, UserX, ChevronRight, User as UserIcon } from 'lucide-react';
+import { Phone, Search, Wallet, MoreVertical, FileText, Calendar, Edit3, Printer, Trash2, X, UserX, ChevronRight, User as UserIcon, MessageSquarePlus } from 'lucide-react';
 import { contractNumbers, formatCurrency, formatDate, calculateSaleOverdue, normalizePhoneForWhatsApp, pluralRu } from '../src/utils';
-import { allPhones } from '../src/customerPhones';
 import { saleTouchesAccount } from '../src/funding';
 import { SuccessCheck, hapticSuccess } from './feedback';
 import { printContract as printContractDocument } from './contractPrint';
@@ -50,6 +48,7 @@ interface ContractsProps {
   /** Вторая печатная форма доступна со «Стандарта» и выше */
   contractTemplatesAllowed?: boolean;
   onCreateTask?: (draft: Partial<Task>) => void;
+  onAddCustomerRecord?: (customerId:string,saleId?:string)=>void;
 
 }
 
@@ -61,6 +60,7 @@ const ContractInfoModal = ({
   customer,
   onClose,
   onSelectCustomer,
+  onAddCustomerRecord,
   appSettings,
   contractTemplatesAllowed = true,
   activeTab,
@@ -71,6 +71,7 @@ const ContractInfoModal = ({
   customer?: Customer,
   onClose: () => void,
   onSelectCustomer?: () => void,
+  onAddCustomerRecord?: () => void,
   appSettings?: AppSettings,
   contractTemplatesAllowed?: boolean,
   activeTab?: 'ALL' | 'ACTIVE' | 'OVERDUE' | 'ARCHIVE',
@@ -276,22 +277,11 @@ const handleSendReminder = async () => {
           {isContractSigningEnabled(appSettings) && signingContext?.user && signingContext.user.role !== 'investor' && <Suspense fallback={null}>
             <ContractSigningPanel context={{ ...signingContext, sale }} readOnly={readOnly}/>
           </Suspense>}
+          {customer&&onAddCustomerRecord&&<button type="button" onClick={onAddCustomerRecord} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"><MessageSquarePlus size={18} aria-hidden="true"/>Добавить запись</button>}
           <div className="bg-slate-50 dark:bg-slate-700/50 p-3 rounded-xl">
             <label className="text-[11px] text-slate-500 dark:text-slate-400 block mb-1">Товар</label>
             <p className="font-semibold text-slate-800 dark:text-white text-sm">{sale.productName}</p>
           </div>
-
-          {(customer?.phone || customer?.extraPhones?.length || sale.customerPhone2 || sale.guarantorPhone || sale.guarantorPhone2) && (
-            <div className="space-y-2 rounded-xl border border-slate-100 dark:border-slate-700 p-3">
-              {allPhones(customer).map((p,i)=><div key={i} className="flex justify-between gap-3 text-sm">
-                <span className="text-slate-500 dark:text-slate-400">{p.label || (p.phone === customer?.phone ? 'Клиент' : 'Доп. телефон')}</span>
-                <CopyablePhone phone={p.phone} className="font-medium text-slate-800 dark:text-white" />
-              </div>)}
-              {sale.customerPhone2 && <div className="flex justify-between gap-3 text-sm"><span className="text-slate-500 dark:text-slate-400">Доп. телефон клиента</span><CopyablePhone phone={sale.customerPhone2} /></div>}
-              {sale.guarantorPhone && <div className="flex justify-between gap-3 text-sm"><span className="text-slate-500 dark:text-slate-400">Поручитель</span><CopyablePhone phone={sale.guarantorPhone} /></div>}
-              {sale.guarantorPhone2 && <div className="flex justify-between gap-3 text-sm"><span className="text-slate-500 dark:text-slate-400">Доп. телефон поручителя</span><CopyablePhone phone={sale.guarantorPhone2} /></div>}
-            </div>
-          )}
 
           <div className="grid grid-cols-2 gap-2">
             <InfoItem label="Срок" value={`${sale.installments} мес.`} />
@@ -508,7 +498,7 @@ const time = (d?: string | null) => (d ? new Date(d).getTime() : 0);
 const Contracts: React.FC<ContractsProps> = ({
   sales, customers, accounts, activeTab, onTabChange,
   onViewSchedule, onSelectCustomer, onEditSale, onDeleteSale, readOnly = false,
-  user, watchlistStatus, employees = [], appSettings, contractTemplatesAllowed = true, onCreateTask
+  user, watchlistStatus, employees = [], appSettings, contractTemplatesAllowed = true, onCreateTask, onAddCustomerRecord
 }) => {
   const parked = React.useContext(ModalParkContext);
   const isEmployee = user?.role === 'employee';
@@ -907,6 +897,11 @@ const handleActionClick = (e: React.MouseEvent, sale: Sale) => {
         color: 'text-blue-500 dark:text-blue-400', hover: 'hover:bg-blue-50 dark:hover:bg-blue-900/30',
         run: () => setSelectedSaleForInfo(sale),
       },
+      ...(onAddCustomerRecord&&customer&&!readOnly?[{
+        key:'customer-record',label:'Добавить запись',icon:<MessageSquarePlus size={18}/>,
+        color:'text-indigo-500 dark:text-indigo-300',hover:'hover:bg-slate-50 dark:hover:bg-slate-700',
+        run:()=>onAddCustomerRecord(customer.id,sale.id),
+      }]:[]),
       {
         key: 'schedule', label: 'График платежей', icon: <Calendar size={18} />,
         color: 'text-indigo-500 dark:text-indigo-400', hover: 'hover:bg-indigo-50 dark:hover:bg-indigo-900/30',
@@ -1703,6 +1698,7 @@ useEffect(() => {
           onClose={() => setSelectedSaleForInfo(null)}
           onSelectCustomer={customers.some(c => c.id === selectedSaleForInfo.customerId)
             ? () => onSelectCustomer(selectedSaleForInfo.customerId) : undefined}
+          onAddCustomerRecord={onAddCustomerRecord&&!readOnly?()=>onAddCustomerRecord(selectedSaleForInfo.customerId,selectedSaleForInfo.id):undefined}
           contractTemplatesAllowed={contractTemplatesAllowed}
           appSettings={appSettings}
           activeTab={activeTab}

@@ -1,3 +1,4 @@
+import {customerPassportForSale,secondGuarantorPrintData} from '../src/salePeople';
 /**
  * Печать договора — одна на все экраны.
  *
@@ -68,6 +69,7 @@ export const contractDocument = ({
       sellerPhone,
       sellerSignature:appSettings?.sellerSignature,
       contractNumber: numbers[sale.id],
+      ...secondGuarantorPrintData(sale),
       customerName: customer?.name,
       customerPhone: formatRuPhone(customer?.phone),
       customerBirthDate: customer?.birthDate,
@@ -77,10 +79,10 @@ export const contractDocument = ({
       guarantorPassportNumber: sale.guarantorPassportNumber,
       guarantorPassportIssuedBy: sale.guarantorPassportIssuedBy,
       guarantorAddress: sale.guarantorAddress,
-      passportSeries: customer?.passportSeries,
-      passportNumber: customer?.passportNumber,
-      passportIssuedBy: customer?.passportIssuedBy,
-      customerAddress: customer?.address,
+      passportSeries: customerPassportForSale(sale,customer)?.passportSeries,
+      passportNumber: customerPassportForSale(sale,customer)?.passportNumber,
+      passportIssuedBy: customerPassportForSale(sale,customer)?.passportIssuedBy,
+      customerAddress: customerPassportForSale(sale,customer)?.address,
       guarantorName: sale.guarantorName,
       guarantorPhone: formatRuPhone(sale.guarantorPhone),
       productName: sale.productName,

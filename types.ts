@@ -778,6 +778,15 @@ export interface Sale {
   startDate: string;
   paymentDay?: number;
   status: 'ACTIVE' | 'COMPLETED' | 'DEFAULTED' | 'DRAFT';
+  /** Паспорт покупателя, зафиксированный для этого договора. */
+  customerPassport?: {customerId?:string;passportSeries?:string;passportNumber?:string;passportIssuedBy?:string;address?:string};
+  secondGuarantorName?: string;
+  secondGuarantorPhone?: string;
+  secondGuarantorPhone2?: string;
+  secondGuarantorPassportSeries?: string;
+  secondGuarantorPassportNumber?: string;
+  secondGuarantorPassportIssuedBy?: string;
+  secondGuarantorAddress?: string;
   guarantorName?: string;
   guarantorPhone?: string;
   customerPhone2?: string;
@@ -1066,6 +1075,19 @@ export interface WhatsAppReminderPayload {
   overdueAmount: number;
   monthsOverdue: number;
   template?: 'overdue';
+}
+
+export interface CustomerRecord {
+  id: string;
+  userId: string;
+  customerId: string;
+  saleId?: string;
+  saleTitle?: string;
+  kind: 'CALL' | 'MESSAGE' | 'NOTE';
+  text: string;
+  createdAt: string;
+  createdByUserId: string;
+  createdByName: string;
 }
 
 export type ViewState =
