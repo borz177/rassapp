@@ -1585,8 +1585,8 @@ useEffect(() => {
   return (
     <ModalParkContext.Provider value={parked}>
     <div className="dash-root min-h-screen bg-gradient-to-br from-slate-50 to-indigo-50/30 dark:from-slate-900 dark:to-indigo-950/20 pb-24 w-full">
-      {/* На телефоне: 16 px от Layout и 8 px здесь — всего 24 px с каждой стороны. */}
-      <div className="max-w-7xl mx-auto px-2 md:px-6 lg:px-8 pb-4 -mt-2 sm:mt-0 sm:pt-6 space-y-6 animate-in fade-in slide-in-from-top-4 duration-500">
+      {/* На телефоне боковые 16 px уже задаёт Layout. */}
+      <div className="max-w-7xl mx-auto px-0 md:px-6 lg:px-8 pb-4 -mt-2 sm:mt-0 sm:pt-6 space-y-6 animate-in fade-in slide-in-from-top-4 duration-500">
 
         {/* Подписка заканчивается в ближайшие сутки либо уже закончилась.
             Компонент сам решает, показываться ли — здесь условия не дублируем. */}

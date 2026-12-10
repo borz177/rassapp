@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import GlassSheet, { SheetSection } from './GlassSheet';
 import DocumentViewer from './DocumentViewer';
-import { ModalParkContext } from './ModalPortal';
 import { Customer, CustomerDocument } from '../types';
 import {
   DOC_CATEGORIES, DocCategory, docCategoryLabel, docObjectUrl, formatFileSize,
@@ -81,7 +80,6 @@ const Thumb: React.FC<{ doc: CustomerDocument }> = ({ doc }) => {
 };
 
 const CustomerDocumentsSheet: React.FC<Props> = ({ customer, onClose, onUpdate, isOnline = navigator.onLine, onAddFile, onRemoveFile, onBusyChange, zIndex }) => {
-  const parentParked = React.useContext(ModalParkContext);
   const docs = customer.documents || [];
   const [category, setCategory] = useState<DocCategory>('passport');
   const [uploads, setUploads] = useState<Upload[]>([]);
@@ -133,9 +131,9 @@ const CustomerDocumentsSheet: React.FC<Props> = ({ customer, onClose, onUpdate, 
 
   return (
     <>
-      <ModalParkContext.Provider value={parentParked || viewAt !== null}>
       <GlassSheet
         title="Документы"
+        covered={viewAt !== null}
         zIndex={zIndex}
         confirmClose={() => !busy}
         subtitle={`${customer.name || 'Клиент'} · ${docs.length ? `${docs.length} ${docs.length === 1 ? 'файл' : docs.length < 5 ? 'файла' : 'файлов'}` : 'пока пусто'}`}
@@ -238,7 +236,6 @@ const CustomerDocumentsSheet: React.FC<Props> = ({ customer, onClose, onUpdate, 
           )}
         </div>
       </GlassSheet>
-      </ModalParkContext.Provider>
 
       {viewAt !== null && docs.length > 0 && (
         <DocumentViewer

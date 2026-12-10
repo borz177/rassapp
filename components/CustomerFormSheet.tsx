@@ -4,7 +4,6 @@ import GlassSheet, { SheetSection, SheetField, SheetToggle, SheetDateInput, shee
 import PassportScan, { type PassportFields } from './PassportScan';
 import { Customer, CustomerDocument, CustomerPhone } from '../types';
 import CustomerDocumentsSheet from './CustomerDocumentsSheet';
-import { ModalParkContext } from './ModalPortal';
 import { createCustomerDocumentDraft } from '../src/customerDocs';
 import { cleanExtraPhones, MAX_EXTRA_PHONES, PHONE_LABELS } from '../src/customerPhones';
 import { appAlert, appConfirm } from '../src/dialogs';
@@ -63,7 +62,6 @@ const initials = (name: string) =>
   name.trim().split(/\s+/).slice(0, 2).map(w => w[0]?.toUpperCase() || '').join('') || '?';
 
 const CustomerFormSheet: React.FC<Props> = ({ customer, onClose, onCreate, onUpdate, canScanPassport = false, watchlistCheck }) => {
-  const parentParked = React.useContext(ModalParkContext);
   const nameInputId = useId();
   const editing = !!customer;
   const initial = useMemo(() => ({
@@ -183,8 +181,8 @@ const CustomerFormSheet: React.FC<Props> = ({ customer, onClose, onCreate, onUpd
 
   return (
     <>
-    <ModalParkContext.Provider value={parentParked || documentsOpen}>
     <GlassSheet
+      covered={documentsOpen}
       title={editing ? 'Клиент' : 'Новый клиент'}
       subtitle={editing ? (form.name.trim() || 'Без имени') : 'Обязательны только имя и телефон'}
       onClose={onClose}
@@ -340,7 +338,6 @@ const CustomerFormSheet: React.FC<Props> = ({ customer, onClose, onCreate, onUpd
 
       </div>
     </GlassSheet>
-    </ModalParkContext.Provider>
     {documentsOpen && <CustomerDocumentsSheet
       customer={{ id:'new-customer-draft',name:form.name,phone:form.phone,documents } as Customer}
       zIndex={240} onClose={() => setDocumentsOpen(false)} onBusyChange={setDocumentsBusy}

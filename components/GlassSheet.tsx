@@ -46,6 +46,8 @@ interface GlassSheetProps {
   fit?: 'full' | 'content';
   /** Слой: листы поверх листа поднимают его */
   zIndex?: number;
+  /** Сверху открыт дочерний диалог: лист остаётся на своём слое, но не принимает ввод и шаг «назад». */
+  covered?: boolean;
   children: React.ReactNode | ((close: () => void) => React.ReactNode);
 }
 
@@ -173,11 +175,12 @@ export function SheetSegmented<T extends string>({ value, options, onChange }: {
 
 const GlassSheet: React.FC<GlassSheetProps> = ({
   title, subtitle, onClose, cancelLabel = 'Закрыть', action, confirmClose, onSubmit,
-  footer, fit = 'full', zIndex = 200, children,
+  footer, fit = 'full', zIndex = 200, covered = false, children,
 }) => {
   const phone = useRef(isPhoneWidth());
   // Отложен под страницей, открытой из него (см. ModalParkContext)
-  const parked = React.useContext(ModalParkContext);
+  const parentParked = React.useContext(ModalParkContext);
+  const parked = parentParked || covered;
   const parkedRef = useRef(parked);
   parkedRef.current = parked;
   const [closing, setClosing] = useState(false);
@@ -278,9 +281,10 @@ const GlassSheet: React.FC<GlassSheetProps> = ({
   const footerContent = typeof footer === 'function' ? footer(close) : footer;
 
   return (
+    <ModalParkContext.Provider value={parked}>
     <ModalPortal onClose={requestClose}>
       {/* Размеры нужны и слою: его копия при закрытии переносится из портала в body. */}
-      <div ref={rootRef} className="app-modal-portal fixed inset-0 flex justify-center items-end sm:items-center sm:p-6" style={parked ? parkedSheetStyle() : { zIndex }}>
+      <div ref={rootRef} className="app-modal-portal fixed inset-0 flex justify-center items-end sm:items-center sm:p-6" style={parentParked ? parkedSheetStyle() : { zIndex, visibility: 'visible' }}>
         <div ref={backdropRef} className="absolute inset-0 bg-slate-900/50 backdrop-blur-[2px] search-backdrop-in" style={backdropStyle} onClick={requestClose} />
 
         <Panel
@@ -347,6 +351,7 @@ const GlassSheet: React.FC<GlassSheetProps> = ({
         </Panel>
       </div>
     </ModalPortal>
+    </ModalParkContext.Provider>
   );
 };
 
