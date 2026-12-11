@@ -9,6 +9,7 @@ import { ModalParkContext } from './ModalPortal';
 import { profitTotals } from '../src/profitTotals';
 import { Sale, Customer, Account, AppSettings, Investor, User, Product, RetailSale, Supplier, StockMovement, Expense } from '../types';
 import DashboardCash from './DashboardCash';
+import DashboardPaymentCalendar from './DashboardPaymentCalendar';
 import AccountHead from './AccountHead';
 import { supplierSupplyDebt } from '../src/supplierLedger';
 import ModeSwitch from './ModeSwitch';
@@ -22,7 +23,7 @@ import Sheet from './Sheet';
 import ZakatSheet from './ZakatSheet';
 import { moneyInProfit, saleProfitMargin, expectedPaymentsInPeriod, formatCurrency, formatDate, getManagerSharePercent, calculateSaleOverdue, normalizePhoneForWhatsApp, getInvestorAccount } from '../src/utils';
 import { expandFundedSales, saleTouchesAccount } from '../src/funding';
-import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, ArrowDownLeft, ArrowUpRight, Banknote, AlertTriangle, CreditCard, Wallet, Package, ShoppingBag, CheckCircle2, BarChart3, TrendingUp, X } from 'lucide-react';
+import { Calendar as CalendarIcon, ChevronRight, ArrowDownLeft, ArrowUpRight, Banknote, AlertTriangle, CreditCard, Wallet, Package, ShoppingBag, CheckCircle2, BarChart3, TrendingUp, X, MessageCircle, UserRound } from 'lucide-react';
 
 // Календарный день платежа в виде «YYYY-MM-DD» по московскому времени.
 //
@@ -262,30 +263,32 @@ const PaymentActionModal = ({
                 <div className="relative px-6 pt-7 pb-5 border-b border-slate-100 dark:border-slate-700">
                     <h3 className="text-xl font-bold mb-1 pr-10 text-slate-900 dark:text-white">{customerName}</h3>
                     <p className="text-slate-500 dark:text-slate-400 text-sm flex items-center gap-1">
-                        <span className="opacity-70">📦</span> {sale.productName}
+                        <Package size={14} className="shrink-0" aria-hidden="true"/> {sale.productName}
                     </p>
                     <button
                         onClick={handleClose}
+                        aria-label="Закрыть"
                         className="absolute top-6 right-5 w-8 h-8 bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-full flex items-center justify-center transition-colors"
                     >
-                        <span className="text-lg">✕</span>
+                        <X size={18} aria-hidden="true"/>
                     </button>
                 </div>
 
                 <div className="p-6 pb-4">
-                    <div className="bg-indigo-50 dark:bg-indigo-900/30 rounded-xl p-4 border border-indigo-100 dark:border-indigo-900/50">
-                        <div className="flex items-end justify-between gap-3">
-                            <div>
-                                <p className="text-sm text-slate-500 dark:text-slate-400 mb-1">Сумма к оплате</p>
-                                <p className="text-2xl font-bold text-indigo-600">
-                                    {formatCurrency(totalDue, appSettings.showCents)} ₽
-                                </p>
-                            </div>
-                            <p className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap pb-1">
-                                {daysLeft === 0 ? 'сегодня' : daysLeft === 1 ? 'завтра'
+                    <div role="group" aria-label="Сумма к оплате" className="rounded-2xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-900/40">
+                        <div className="flex items-center justify-between gap-3">
+                            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">К оплате</p>
+                            <time dateTime={dueDayKey} title={dueDate.toLocaleDateString('ru-RU')}
+                                className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium ${daysLeft < 0
+                                    ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300'
+                                    : 'border-slate-200 bg-white text-slate-600 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}>
+                                {daysLeft < 0 ? 'Просрочен · ' : ''}{daysLeft === 0 ? 'Сегодня' : daysLeft === 1 ? 'Завтра'
                                     : dueDate.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}
-                            </p>
+                            </time>
                         </div>
+                        <p className="mt-3 break-words text-3xl font-semibold leading-tight tracking-tight tabular-nums text-slate-900 dark:text-white">
+                            {formatCurrency(totalDue, appSettings.showCents)} ₽
+                        </p>
                     </div>
 
                     {phone ? (
@@ -293,7 +296,7 @@ const PaymentActionModal = ({
                             onClick={handleRemind}
                             className="mt-3 w-full flex items-center justify-center gap-2 py-3.5 bg-gradient-to-r from-emerald-500 to-green-500 text-white font-bold rounded-xl shadow-lg shadow-emerald-200 dark:shadow-emerald-900/30 hover:from-emerald-600 hover:to-green-600 active:scale-[0.98] transition-all"
                         >
-                            <span>💬</span>
+                            <MessageCircle size={18} className="shrink-0" aria-hidden="true"/>
                             <span>Напомнить</span>
                             <span className="text-[11px] font-medium text-white/80">· {reminderHint}</span>
                         </button>
@@ -309,7 +312,7 @@ const PaymentActionModal = ({
                         onClick={() => onSelectCustomer(sale.customerId)}
                         className="w-full text-left px-4 py-3.5 text-sm text-slate-700 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center gap-3 transition-colors rounded-xl"
                     >
-                        <span className="text-indigo-500">👤</span>
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300"><UserRound size={18} aria-hidden="true"/></span>
                         <span>Инфо о клиенте</span>
                     </button>
 
@@ -317,7 +320,7 @@ const PaymentActionModal = ({
                         onClick={() => onInitiatePayment(sale, totalDue)}
                         className="w-full text-left px-4 py-3.5 text-sm text-slate-700 dark:text-slate-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 flex items-center gap-3 transition-colors rounded-xl border-t border-slate-100 dark:border-slate-700 pt-3.5 mt-1"
                     >
-                        <span className="text-emerald-500">💰</span>
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300"><Banknote size={18} aria-hidden="true"/></span>
                         <span>Добавить платеж</span>
                     </button>
 
@@ -325,7 +328,7 @@ const PaymentActionModal = ({
                         onClick={() => onViewSchedule(sale)}
                         className="w-full text-left px-4 py-3.5 text-sm text-slate-700 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center gap-3 transition-colors rounded-xl border-t border-slate-100 dark:border-slate-700 pt-3.5 mt-1"
                     >
-                        <span className="text-indigo-500"><CalendarIcon size={18}/></span>
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300"><CalendarIcon size={18} aria-hidden="true"/></span>
                         <span>График платежей</span>
                     </button>
                 </div>
@@ -1132,8 +1135,6 @@ const Dashboard: React.FC<DashboardProps> = ({
 const [selectedPaymentType, setSelectedPaymentType] = useState<'expected' | 'received' | null>(null);
 
 const [selectedCalendarDate, setSelectedCalendarDate] = useState<Date | null>(null);
-const [showCalendarPicker, setShowCalendarPicker] = useState(false);
-const [calendarMonth, setCalendarMonth] = useState(new Date());
 const [selectedProfitType, setSelectedProfitType] = useState<'expected' | 'received' | null>(null);
 // Итоговая прибыль за всё время — та же пара карточек, но без привязки к месяцу
 const [selectedTotalsType, setSelectedTotalsType] = useState<'expected' | 'received' | null>(null);
@@ -1568,18 +1569,6 @@ const getPaymentsByDate = useMemo(() => {
 
 
 
-useEffect(() => {
-  const handleClickOutside = (e: MouseEvent) => {
-    const target = e.target as HTMLElement;
-    if (!target.closest('[data-calendar-picker]')) {
-      setShowCalendarPicker(false);
-    }
-  };
-  if (showCalendarPicker) {
-    document.addEventListener('click', handleClickOutside);
-  }
-  return () => document.removeEventListener('click', handleClickOutside);
-}, [showCalendarPicker]);
 
 
   return (
@@ -2090,210 +2079,29 @@ useEffect(() => {
         {/* Upcoming Payments Tab */}
        {activeTab === 'upcoming' && (
   <div className="space-y-4 animate-in fade-in slide-in-from-right-4 duration-500">
-    {/* 🔹 Фильтры + Календарь */}
-    <div className="flex flex-wrap items-center gap-2">
-      <div className="flex gap-1 p-1 bg-white/70 dark:bg-slate-800/70 backdrop-blur-sm rounded-xl shadow-sm">
-        <button
-          onClick={() => { setSelectedCalendarDate(null); setPaymentDateFilter('WEEK'); }}
-          className={`px-4 py-2 rounded-lg text-xs font-bold transition-all duration-300 ${
-            !selectedCalendarDate && paymentDateFilter === 'WEEK'
-              ? 'bg-gradient-to-r from-slate-800 to-slate-700 text-white shadow-md'
-              : 'text-slate-600 dark:text-slate-300 hover:text-indigo-600'
-          }`}
-        >
-          Неделя
-        </button>
-        <button
-          onClick={() => { setSelectedCalendarDate(null); setPaymentDateFilter('TODAY'); }}
-          className={`px-4 py-2 rounded-lg text-xs font-bold transition-all duration-300 ${
-            !selectedCalendarDate && paymentDateFilter === 'TODAY'
-              ? 'bg-gradient-to-r from-emerald-600 to-emerald-500 text-white shadow-md shadow-emerald-200'
-              : 'text-slate-600 dark:text-slate-300 hover:text-emerald-600'
-          }`}
-        >
-          Сегодня
-        </button>
-        <button
-          onClick={() => { setSelectedCalendarDate(null); setPaymentDateFilter('TOMORROW'); }}
-          className={`px-4 py-2 rounded-lg text-xs font-bold transition-all duration-300 ${
-            !selectedCalendarDate && paymentDateFilter === 'TOMORROW'
-              ? 'bg-gradient-to-r from-amber-500 to-amber-400 text-white shadow-md shadow-amber-200'
-              : 'text-slate-600 dark:text-slate-300 hover:text-amber-500'
-          }`}
-        >
-          Завтра
-        </button>
-      </div>
-      
-      {/* 🔹 Кнопка календаря */}
-<div className="relative" data-calendar-picker>
-  <button
-    onClick={() => {
-      setShowCalendarPicker(!showCalendarPicker);
-      if (!showCalendarPicker) {
-        setSelectedCalendarDate(null);
-        setPaymentDateFilter('WEEK');
-      }
-    }}
-    className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all duration-300 border ${
-      selectedCalendarDate
-        ? 'bg-gradient-to-r from-indigo-600 to-indigo-500 text-white border-indigo-600 shadow-md shadow-indigo-200'
-        : 'bg-white/70 dark:bg-slate-800/70 backdrop-blur-sm text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-indigo-300 hover:text-indigo-600'
-    }`}
-  >
-    <CalendarIcon size={16} />
-    {selectedCalendarDate ? formatDate(selectedCalendarDate.toISOString()) : 'Календарь'}
-    {selectedCalendarDate && (
-      <button
-        onClick={(e) => { e.stopPropagation(); setSelectedCalendarDate(null); }}
-        className="ml-1 w-4 h-4 rounded-full bg-white/20 hover:bg-white/40 flex items-center justify-center"
-      >
-        ✕
-      </button>
-    )}
-  </button>
+    <DashboardPaymentCalendar
+      todayKey={mskDayKey(new Date())}
+      selectedDayKey={selectedCalendarDate ? mskDayKey(selectedCalendarDate) : null}
+      period={paymentDateFilter}
+      paymentsByDate={getPaymentsByDate}
+      hideBalance={hideBalance}
+      showCents={appSettings.showCents}
+      onSelectPeriod={period => { setSelectedCalendarDate(null); setPaymentDateFilter(period); }}
+      onSelectDate={setSelectedCalendarDate}
+    />
 
-  {/* 🔹 Выпадающий календарь — ИСПРАВЛЕННЫЙ */}
-  {showCalendarPicker && (
-    <div className="fixed inset-0 z-modal flex items-center justify-center p-4 sm:absolute sm:inset-auto sm:top-full sm:left-0 sm:m-0 sm:p-0 sm:w-auto sm:justify-start">
-      {/* Затемнение фона для мобильных */}
-      <div
-        className="fixed inset-0 bg-black/40 backdrop-blur-sm sm:hidden"
-        onClick={() => setShowCalendarPicker(false)}
-      />
-
-      {/* Сам календарь */}
-      <div className="relative bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 p-4 w-full max-w-[320px] animate-in fade-in zoom-in-95 duration-200 sm:min-w-[280px]">
-        {/* Заголовок календаря */}
-        <div className="flex items-center justify-between mb-3">
-          <button
-            onClick={() => setCalendarMonth(new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() - 1))}
-            className="p-2 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
-          >
-            <ChevronLeft size={20} />
-          </button>
-          <span className="text-sm font-bold text-slate-700 dark:text-slate-300 capitalize">
-            {calendarMonth.toLocaleString('ru-RU', { month: 'long', year: 'numeric' })}
-          </span>
-          <button
-            onClick={() => setCalendarMonth(new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1))}
-            className="p-2 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
-          >
-            <ChevronRight size={20} />
-          </button>
-        </div>
-
-        {/* Сетка дней */}
-        <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-400 mb-2">
-          {['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map(d => <span key={d}>{d}</span>)}
-        </div>
-        <div className="grid grid-cols-7 gap-1">
-          {(() => {
-            const days: JSX.Element[] = [];
-            const firstDay = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1);
-            const lastDay = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 0);
-            const startOffset = (firstDay.getDay() + 6) % 7; // Пн = 0
-
-            // Пустые ячейки до первого дня месяца
-            for (let i = 0; i < startOffset; i++) {
-              days.push(<div key={`empty-${i}`} className="aspect-square" />);
-            }
-
-            // Дни месяца
-            const todayKey = mskDayKey(new Date());
-            for (let d = 1; d <= lastDay.getDate(); d++) {
-              const date = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), d, 12);
-              // Полдень, а не полночь: у даты, собранной на полночь, при переводе в
-              // московский день можно уехать на сутки назад в западных поясах.
-              const dateKey = mskDayKey(date);
-              const entry = getPaymentsByDate.get(dateKey);
-              const amount = entry?.amount || 0;
-              const contracts = entry?.contracts || 0;
-              const hasPayments = amount > 0;
-              const isToday = dateKey === todayKey;
-              const isPast = dateKey < todayKey;
-              const isSelected = selectedCalendarDate ? mskDayKey(selectedCalendarDate) === dateKey : false;
-
-              days.push(
-                <button
-                  key={d}
-                  onClick={() => {
-                    setSelectedCalendarDate(date);
-                    setShowCalendarPicker(false);
-                  }}
-                  title={hasPayments && !hideBalance ? `${contracts} ${contracts === 1 ? 'договор' : contracts < 5 ? 'договора' : 'договоров'} · ${formatCurrency(amount, false)} ₽` : undefined}
-                  className={`aspect-square rounded-xl text-xs flex flex-col items-center justify-center relative transition-all font-semibold ${
-                    isSelected
-                      ? 'bg-gradient-to-br from-indigo-600 to-indigo-500 text-white font-bold shadow-lg scale-105'
-                      : isToday
-                        ? 'bg-indigo-100 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 font-bold border-2 border-indigo-300 dark:border-indigo-800'
-                        : hasPayments
-                          ? isPast
-                            // Дни, срок которых уже прошёл, а деньги не пришли — приглушённо,
-                            // чтобы не путать их с предстоящими поступлениями
-                            ? 'bg-slate-100 dark:bg-slate-700/50 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-600'
-                            : 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-900/50'
-                          : 'hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  <span className="text-sm">{d}</span>
-                  {hasPayments && !hideBalance && !isSelected && (
-                    <span className={`text-[9px] font-bold mt-0.5 ${isPast ? 'text-slate-400 dark:text-slate-500' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                      {amount >= 1000 ? `${Math.round(amount / 1000)}к` : `${Math.round(amount)}`}
-                    </span>
-                  )}
-                  {/* Точки — сколько договоров в этот день (до трёх, дальше просто «3+») */}
-                  {hasPayments && !hideBalance && contracts > 1 && (
-                    <span className="absolute bottom-1 flex gap-0.5">
-                      {Array.from({ length: Math.min(contracts, 3) }).map((_, i) => (
-                        <span key={i} className={`w-1 h-1 rounded-full ${
-                          isSelected ? 'bg-white/80' : isPast ? 'bg-slate-400' : 'bg-emerald-500'
-                        }`} />
-                      ))}
-                    </span>
-                  )}
-                </button>
-              );
-            }
-            return days;
-          })()}
-        </div>
-
-        {/* Легенда */}
-        <div className="flex flex-wrap items-center justify-center gap-3 mt-3 pt-3 border-t border-slate-100 dark:border-slate-700 text-[10px] text-slate-500 dark:text-slate-400">
-          <span className="flex items-center gap-1">
-            <span className="w-3 h-3 bg-indigo-100 dark:bg-indigo-900/30 rounded border border-indigo-300 dark:border-indigo-800" /> Сегодня
-          </span>
-          <span className="flex items-center gap-1">
-            <span className="w-3 h-3 bg-emerald-50 dark:bg-emerald-900/30 rounded border border-emerald-200 dark:border-emerald-900/50" /> Ожидается
-          </span>
-          <span className="flex items-center gap-1">
-            <span className="w-3 h-3 bg-slate-100 dark:bg-slate-700/50 rounded border border-slate-200 dark:border-slate-600" /> Срок прошёл
-          </span>
-        </div>
-      </div>
-    </div>
-  )}
-</div>
-      
-      {/* Сброс фильтра */}
-      {selectedCalendarDate && (
-        <button
-          onClick={() => setSelectedCalendarDate(null)}
-          className="text-xs text-slate-400 hover:text-slate-600 transition-colors"
-        >
-          Сбросить
-        </button>
-      )}
-    </div>
-
-    {/* 🔹 Сводка за период — сразу видно, сколько денег ждём */}
-    {paymentGroups.length > 0 && (
-      <div className="flex items-center justify-between px-4 py-3 bg-gradient-to-r from-indigo-50 to-white dark:from-indigo-950/40 dark:to-slate-800/60 rounded-2xl border border-indigo-100 dark:border-indigo-900/40">
-        <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-          {hideBalance ? 'Платежи за период' : `${periodSummary.contracts} ${periodSummary.contracts === 1 ? 'платёж' : periodSummary.contracts < 5 ? 'платежа' : 'платежей'} · ${paymentGroups.length} ${paymentGroups.length === 1 ? 'день' : paymentGroups.length < 5 ? 'дня' : 'дней'}`}
+    {(selectedCalendarDate || paymentGroups.length > 0) && (
+      <div aria-label="Платежи за выбранный период" aria-live="polite" className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs dark:border-slate-700 dark:bg-slate-800">
+        <span className="font-semibold text-slate-800 dark:text-white">
+          {selectedCalendarDate
+            ? selectedCalendarDate.toLocaleDateString('ru-RU', { timeZone: 'Europe/Moscow', day: 'numeric', month: 'long' })
+            : paymentDateFilter === 'TODAY' ? 'Сегодня' : paymentDateFilter === 'TOMORROW' ? 'Завтра' : 'Неделя'}
         </span>
-        <span className="text-lg font-bold text-slate-900 dark:text-white">
+        <span className="text-slate-400" aria-hidden="true">·</span>
+        <span className="text-slate-500 dark:text-slate-400">
+          {hideBalance ? 'Платежи за период' : `${periodSummary.contracts} ${pluralRu(periodSummary.contracts, 'платёж', 'платежа', 'платежей')}`}
+        </span>
+        <span className="ml-auto text-sm font-semibold tabular-nums text-slate-900 dark:text-white">
           {cardMoney(periodSummary.amount)}
         </span>
       </div>

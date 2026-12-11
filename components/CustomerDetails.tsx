@@ -920,14 +920,6 @@ ${customer.name}!
                         </div>
                     </div>
 
-                    {user?.role!=='investor'&&<section aria-label="История общения" className="overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800">
-                      <button type="button" aria-label="История общения" onClick={()=>setShowCommunicationHistory(true)} className="flex min-h-16 w-full items-center gap-3 p-4 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-700">
-                        <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300"><History size={20} aria-hidden="true"/></span>
-                        <span className="min-w-0 flex-1 text-sm font-semibold text-slate-800 dark:text-white">История общения</span><span className="text-xs tabular-nums text-slate-400">{communicationRecords.length}</span><ChevronRight size={18} className="text-slate-400" aria-hidden="true"/>
-                      </button>
-                      {onAddCustomerRecord&&<button type="button" onClick={()=>onAddCustomerRecord(customer.id)} className="flex min-h-11 w-full items-center justify-center gap-2 border-t border-slate-100 px-4 py-3 text-sm font-semibold text-indigo-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-indigo-300 dark:hover:bg-slate-700"><MessageSquarePlus size={17} aria-hidden="true"/>Добавить запись</button>}
-                    </section>}
-
                     {appSettings.whatsapp?.enabled && <section aria-label="Напоминания WhatsApp" aria-busy={reminderBusy} className="overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800">
                         <SheetToggle label="Напоминания WhatsApp" tone="indigo" size="sm"
                             description={customer.allowWhatsappNotification !== false ? 'Разрешены для этого клиента' : 'Отключены для этого клиента'}
@@ -953,6 +945,14 @@ ${customer.name}!
                             <polyline points="9 18 15 12 9 6"/>
                         </svg>
                     </button>
+
+                    {user?.role!=='investor'&&<section aria-label="История общения" className="overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800">
+                      <button type="button" aria-label="История общения" onClick={()=>setShowCommunicationHistory(true)} className="flex min-h-16 w-full items-center gap-3 p-4 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-700">
+                        <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300"><History size={20} aria-hidden="true"/></span>
+                        <span className="min-w-0 flex-1 text-sm font-semibold text-slate-800 dark:text-white">История общения</span><span className="text-xs tabular-nums text-slate-400">{communicationRecords.length}</span><ChevronRight size={18} className="text-slate-400" aria-hidden="true"/>
+                      </button>
+                      {onAddCustomerRecord&&<button type="button" onClick={()=>onAddCustomerRecord(customer.id)} className="flex min-h-11 w-full items-center justify-center gap-2 border-t border-slate-100 px-4 py-3 text-sm font-semibold text-indigo-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-indigo-300 dark:hover:bg-slate-700"><MessageSquarePlus size={17} aria-hidden="true"/>Добавить запись</button>}
+                    </section>}
 
                 </div>
             )}

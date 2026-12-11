@@ -4703,45 +4703,16 @@ const handleQuickAddCustomer = async (data: NewCustomerData) => {
     rememberFormReturn();
     setCurrentView('CREATE_EXPENSE');
   };
-const handleUpdateProfile = async (data: any) => {
-    if (!user) return;
-
-    try {
-        // Смена пароля
-        if (data.currentPassword || data.newPassword) {
-            if (!data.currentPassword || !data.newPassword) {
-                throw new Error('Заполните все поля для смены пароля');
-            }
-            if (data.newPassword !== data.confirmPassword) {
-                throw new Error('Новые пароли не совпадают');
-            }
-
-            await api.changePassword(data.currentPassword, data.newPassword);
-            alert("✅ Пароль успешно изменён!");
-            return;
-        }
-
-        // Обновление профиля
-        const response = await api.updateProfile(user.id, {
-            name: data.name,
-            phone: data.phone,
-        });
-
-        // ✅ Мержим: берём ответ сервера, но phone точно не теряем
-        const updatedUser = {
-            ...user,
-            ...(response.user || response),
-            phone: response.user?.phone ?? response.phone ?? data.phone,
-        };
-
-        setUser(updatedUser);
-        localStorage.setItem('user', JSON.stringify(updatedUser));
-        alert("✅ Профиль обновлён!");
-
-    } catch(e: any) {
-        console.error("Update error:", e);
-        alert(`❌ ${friendlyError(e, 'Ошибка сохранения')}`);
-    }
+const handleUpdateProfile = async (data: { name: string; phone: string }) => {
+    if (!user) throw new Error('Войдите в аккаунт заново.');
+    const session = sessionOwnerId();
+    const response = await api.updateOwnProfile(data);
+    if (sessionOwnerId() !== session || response.id !== user.id) throw new Error('Аккаунт изменился. Откройте профиль заново.');
+    const updatedUser = { ...user, ...response };
+    await offlineStorage.setCache('user_me', updatedUser);
+    if (sessionOwnerId() !== session) throw new Error('Аккаунт изменился. Откройте профиль заново.');
+    setUser(updatedUser);
+    localStorage.setItem('user', JSON.stringify(updatedUser));
 };
 const contractCounts = useMemo(() => {
   const today = new Date();
@@ -5797,6 +5768,7 @@ if (!user && !showSplash) {
             />
           ) : (
             <Profile
+              key={user.id}
               user={user}
               onUpdateProfile={handleUpdateProfile}
               onBack={requestClose}

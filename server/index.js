@@ -1202,6 +1202,7 @@ await pool.query(`
         attempts INTEGER DEFAULT 0
       );
     `);
+    await require('./profileSecurity').ensureProfileSecurityTable(pool);
 
     // Indexes
     // Indexes
@@ -1736,6 +1737,14 @@ const sendEmail = async (email, subject, text, html = null) => {
 };
 
 // --- ROUTES ---
+
+const profileHandlers = require('./profileSecurity').createProfileHandlers({
+  pool, sendEmail, secret: JWT_SECRET,
+  emailReady: () => !!(process.env.SMTP_USER && process.env.SMTP_PASS),
+});
+app.patch('/api/auth/profile', auth, profileHandlers.update);
+app.post('/api/auth/password-code', auth, makeAuthLimiter(8), profileHandlers.sendCode);
+app.post('/api/auth/change-password', auth, makeAuthLimiter(20), profileHandlers.changePassword);
 
 // Health Check
 app.get('/', (req, res) => {
@@ -5143,7 +5152,7 @@ app.delete('/api/upload/document', auth, async (req, res) => {
 
 
 // User Management (Create / Update / Delete for Sub-users)
-app.post('/api/users/manage', auth, (req, res, next) => {
+app.post('/api/users/manage', auth, require('./profileSecurity').guardSelfCredentials, (req, res, next) => {
   const memberId = req.body?.userData?.id;
   if (req.body?.action === 'delete' && typeof memberId === 'string' && ['manager', 'admin'].includes(req.user.role)) {
     return poolTransactions.middleware(req, res, next, { memberId });

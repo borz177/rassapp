@@ -1533,6 +1533,28 @@ export const api = {
         }
     },
 
+    updateOwnProfile: async (profile: { name: string; phone: string }): Promise<Pick<User, 'id' | 'name' | 'phone'>> => {
+        const res = await fetchWithAuth(`${API_URL}/auth/profile`, { method: 'PATCH', body: JSON.stringify(profile) });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.msg || 'Не удалось сохранить профиль');
+        return body;
+    },
+
+    requestPasswordCode: async (): Promise<{ expiresAt: string; retryAt: string }> => {
+        const res = await fetchWithAuth(`${API_URL}/auth/password-code`, { method: 'POST', body: '{}', timeout: 30000 });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw Object.assign(new Error(body.msg || 'Не удалось отправить код'), { retryAt: body.retryAt });
+        return body;
+    },
+
+    changePasswordWithCode: async (code: string, newPassword: string): Promise<void> => {
+        const res = await fetchWithAuth(`${API_URL}/auth/change-password`, {
+            method: 'POST', body: JSON.stringify({ code, newPassword }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw Object.assign(new Error(body.msg || 'Не удалось сменить пароль'), { code: body.code });
+    },
+
     changePassword: async (currentPassword: string, newPassword: string): Promise<{ success: true }> => {
         const res = await fetchWithAuth(`${API_URL}/auth/change-password`, {
             method: 'POST',
