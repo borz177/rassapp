@@ -1,3 +1,4 @@
+import {contractNumbers as sharedContractNumbers} from '../shared/contractNumbers.js';
 import { parsePhoneNumberFromString, type CountryCode } from 'libphonenumber-js';
 import * as Profit from '../shared/profit.js';
 import * as Investment from '../shared/accountInvestment.js';
@@ -663,12 +664,7 @@ export const normalizePhoneForWhatsApp = (
 // платежей это приводило к тому, что февральский платёж не создавался вовсе (его месяц
 // "занимал" мартовский), а весь дальнейший ряд сдвигался на месяц.
 // Здесь день месяца всегда КЛАМПится до последнего реального дня целевого месяца.
-export const addMonthsClamped = (date: Date, months: number): Date => {
-  const targetFirst = new Date(date.getFullYear(), date.getMonth() + months, 1);
-  const daysInTargetMonth = new Date(targetFirst.getFullYear(), targetFirst.getMonth() + 1, 0).getDate();
-  targetFirst.setDate(Math.min(date.getDate(), daysInTargetMonth));
-  return targetFirst;
-};
+export { addMonthsClamped } from '../shared/salePlan.js';
 
 
 // ─── Остатки по складам ────────────────────────────────────────────────────
@@ -1036,21 +1032,7 @@ export const contractNumbers = (
   sales: { id: string; startDate: string; customerId?: string }[],
   customers?: { id: string }[]
 ): Record<string, string> => {
-  const map: Record<string, string> = {};
-  const customerIds = customers ? new Set(customers.map(c => c.id)) : null;
-  // В sales также хранятся приходы и вклады инвесторов. Они не являются
-  // договорами клиента и не должны сдвигать номера на экране или в документе.
-  sales
-    .filter(s => !String(s.customerId || '').startsWith('system_')
-      && (!customerIds || (!!s.customerId && customerIds.has(s.customerId))))
-    .sort((a, b) => {
-      const diff = new Date(a.startDate).getTime() - new Date(b.startDate).getTime();
-      // При одинаковой дате порядок задаёт id: он начинается с метки времени
-      // создания, так что договоры одного дня идут как их и оформляли.
-      return diff !== 0 ? diff : a.id.localeCompare(b.id);
-    })
-    .forEach((sale, idx) => { map[sale.id] = String(idx + 1).padStart(4, '0'); });
-  return map;
+  return sharedContractNumbers(sales, customers) as Record<string, string>;
 };
 
 /**

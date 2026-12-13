@@ -233,11 +233,13 @@ function createSigningService({pool,directory=path.resolve(__dirname,'../.privat
       await db.query('COMMIT');return view({...done,signer_role:row.signer_role});
     }catch(e){if(db)await db.query('ROLLBACK').catch(()=>{});throw e;}finally{db?.release();busy.delete(workId);}
   }
-  async function ownerDocument(owner,id,kind) {
+  async function ownerDocument(owner,id,kind,ifNoneMatch) {
     await ensure();const row=(await pool.query('SELECT * FROM contract_signing_requests WHERE id=$1 AND owner_id=$2',[id,owner])).rows[0];
     if(!row||kind==='signed'&&!row.signed_sha)throw problem(404,'Документ не найден.');
+    const etag='"'+(kind==='signed'?row.signed_sha:row.original_sha)+'"';
+    if(ifNoneMatch===etag)return {notModified:true,etag,saleId:row.sale_id};
     const bytes=await storage.read(id,kind==='signed'?(row.signed_file||'signed'):kind);if(storage.hash(bytes)!==(kind==='signed'?row.signed_sha:row.original_sha))throw problem(503,'Не удалось проверить документ.');
-    return {bytes,saleId:row.sale_id};
+    return {bytes,saleId:row.sale_id,etag};
   }
   async function revoke(owner,id,role='buyer') {
     await ensure();

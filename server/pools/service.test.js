@@ -781,3 +781,331 @@ test('исправления даты без денежных поправок �
     assert(final.reports.every(report=>!report.issues.length && report.gross===0));
     assert.equal(final.balances.investors[investorId].earned,0);
 });
+
+async function previewPaymentUndo(f, saleId = f.sale.id, paymentId = 'p') {
+    const input = { saleId, paymentId };
+    const { paymentUndo } = await f.svc.preview(f.owner, f.id, { paymentUndo: input });
+    return { input: { ...input, confirmed: true, fingerprint: paymentUndo.fingerprint }, review: paymentUndo };
+}
+
+test('подтверждённое удаление закрытого платежа восстанавливает долг, график, деньги и прибыль', async () => {
+    const f = await fixture();
+    const scheduled = { id: 'scheduled', date: '2026-11-20', amount: 200000, isPaid: true, isRealPayment: false };
+    await db.query('UPDATE data_items SET data=$1 WHERE id=$2', [{ ...f.sale, status: 'COMPLETED', remainingAmount: 0,
+        paymentPlan: [scheduled, ...f.sale.paymentPlan] }, f.sale.id]);
+    const before = await f.svc.preview(f.owner, f.id), undo = await previewPaymentUndo(f);
+    assert.equal(undo.review.amount, 200000);
+    assert.equal(undo.review.rows.find(r => r.id === f.iid).earnedAfter, 0);
+    assert.deepEqual((await f.svc.preview(f.owner, f.id)).account, before.account, 'Просмотр не меняет расчёт');
+    await assert.rejects(f.call('undoPayment', { ...undo.input, confirmed: false }), { status: 400 });
+    const result = await f.call('undoPayment', undo.input);
+    const sale = result.changed.sales[0];
+    assert.equal(sale.remainingAmount, 200000);
+    assert.equal(sale.status, 'ACTIVE');
+    assert.deepEqual(sale.paymentPlan, [{ ...scheduled, isPaid: false }]);
+    assert.equal(result.cash, before.cash - 200000);
+    assert.equal(result.balances.investors[f.iid].available, 0);
+    assert.equal(result.balances.manager.earned, 0);
+    assert.equal(result.account.poolAccounting.closed[0].gross, 0);
+    assert.equal(result.account.poolAccounting.paymentUndos[0].paymentId, 'p');
+    assert.equal(sale.poolRevision, 1);
+});
+
+test('отмена закрытого платежа пересчитывает автоматический капитал и повторяется без второго списания', async () => {
+    const f = await fixture({ auto: true });
+    const before = await f.svc.preview(f.owner, f.id);
+    assert.equal(before.investors.find(i => i.id === f.iid).initialAmount, 1025000);
+    const undo = await previewPaymentUndo(f), input = { requestId: req(), ...undo.input };
+    const results = await Promise.all(Array.from({ length: 4 }, () => f.svc.mutate(f.owner, f.id, 'undoPayment', input)));
+    assert.equal(results.filter(r => r.replayed).length, 3);
+    const after = await f.svc.preview(f.owner, f.id);
+    assert.equal(after.investors.find(i => i.id === f.iid).initialAmount, 1000000);
+    assert.deepEqual(after.account.poolAccounting.reinvestments, []);
+    assert.equal(after.cash, before.cash - 200000);
+    assert.equal(after.account.poolAccounting.paymentUndos.length, 1);
+    assert.equal(after.balances.investors[f.iid].available, 0);
+});
+
+test('удаление закрытого платежа сохраняет выплату, показывает минус и не разрешает повторно вывести прибыль', async () => {
+    const f = await fixture();
+    await f.svc.preview(f.owner, f.id);
+    await save(f.owner, 'expenses', { id: req(), accountId: f.id, investorId: f.iid, payoutType: 'PROFIT', amount: 10000, date: '2026-12-01T08:00:00+03:00' });
+    const undo = await previewPaymentUndo(f);
+    assert.equal(undo.review.rows.find(r => r.id === f.iid).availableAfter, -10000);
+    const after = await f.call('undoPayment', undo.input);
+    assert.equal(after.balances.investors[f.iid].paid, 10000);
+    assert.equal(after.balances.investors[f.iid].available, -10000);
+    assert.equal((await f.svc.load(db, f.owner)).expenses.length, 1);
+    await assert.rejects(f.svc.guardWrite(f.owner, 'expenses', { id: req(), accountId: f.id, investorId: f.iid, payoutType: 'PROFIT', amount: 1, date: '2026-12-01T09:00:00+03:00' }), { status: 409 });
+});
+
+test('изменение данных между просмотром и удалением требует нового подтверждения', async () => {
+    const f = await fixture();
+    const undo = await previewPaymentUndo(f);
+    await f.call('capital', { investorId: f.iid, amount: 1000, kind: 'DEPOSIT' });
+    await assert.rejects(f.call('undoPayment', undo.input), e => e.status === 409 && /Данные изменились/.test(e.message));
+    assert.equal((await f.svc.load(db, f.owner)).sales.find(s => s.id === f.sale.id).paymentPlan.length, 1);
+    const fresh = await previewPaymentUndo(f);
+    await f.call('undoPayment', fresh.input);
+});
+
+test('отмена скидки возвращает долг без выдуманного движения денег и восстанавливает прибыль', async () => {
+    const f = await fixture();
+    await db.query('UPDATE data_items SET data=$1 WHERE id=$2', [{ ...f.sale, remainingAmount: 0, paymentPlan: [
+        { ...f.sale.paymentPlan[0], amount: 150000 },
+        { id: 'discount', date: '2026-11-25', amount: 0, discountAmount: 50000, discountFromProfit: true, isPaid: true, isRealPayment: true },
+    ] }, f.sale.id]);
+    const before = await f.svc.preview(f.owner, f.id);
+    const undo = await previewPaymentUndo(f, f.sale.id, 'discount');
+    const after = await f.call('undoPayment', undo.input);
+    assert.equal(after.cash, before.cash);
+    assert.equal(after.changed.sales[0].remainingAmount, 50000);
+    assert.equal(after.account.poolAccounting.closed[0].gross, 75000);
+});
+
+test('отмена пересчитывает последующие месяцы, убыток и автоматическое реинвестирование', async () => {
+    const f = await fixture({ auto: true, now: '2027-01-10T09:00:00+03:00' });
+    await save(f.owner, 'expenses', { id: req(), accountId: f.id, fromProfit: true, amount: 20000, date: '2026-11-10' });
+    await save(f.owner, 'sales', { ...f.sale, id: req(), paymentPlan: [{ ...f.sale.paymentPlan[0], id: 'dec', date: '2026-12-20' }] });
+    const undo = await previewPaymentUndo(f);
+    const after = await f.call('undoPayment', undo.input);
+    const [nov, dec] = after.account.poolAccounting.closed;
+    assert.equal(nov.carryOut, 20000);
+    assert.equal(dec.carryIn, 20000);
+    assert.equal(dec.distributable, 80000);
+    assert.equal(after.investors.find(i => i.id === f.iid).initialAmount, 1020000);
+    assert.equal(after.account.poolAccounting.reinvestments.length, 1);
+    assert.equal(after.account.poolAccounting.reinvestments[0].month, '2026-12');
+});
+
+test('отмена после исправления даты входа не начисляет корректировку второй раз', async () => {
+    const f = await fixture();
+    await db.query('UPDATE data_items SET data=$1 WHERE id=$2', [{ ...f.ii[1], joinedDate: '2026-11-15' }, f.bid]);
+    const correction = await previewEntryDate(f, '2026-11-01');
+    await f.call('correctEntryDate', correction.input);
+    const undo = await previewPaymentUndo(f);
+    const after = await f.call('undoPayment', undo.input);
+    assert(after.account.poolAccounting.entryDateAdjustments[0].supersededBy);
+    assert.equal(after.balances.investors[f.iid].earned, 0);
+    assert.equal(after.balances.investors[f.bid].earned, 0);
+    assert.equal(after.balances.manager.earned, 0);
+});
+
+test('отказ сохранения отмены откатывает платёж, месяцы и реинвестирование вместе', async () => {
+    const f = await fixture({ auto: true });
+    const before = await f.svc.preview(f.owner, f.id), undo = await previewPaymentUndo(f);
+    await db.query(`CREATE FUNCTION fail_payment_undo() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id='${f.sale.id}' THEN RAISE EXCEPTION 'test undo rollback'; END IF; RETURN NEW; END $$`);
+    await db.query('CREATE TRIGGER payment_undo BEFORE UPDATE ON data_items FOR EACH ROW EXECUTE FUNCTION fail_payment_undo()');
+    try {
+        await assert.rejects(f.call('undoPayment', undo.input), /test undo rollback/);
+        const after = await f.svc.preview(f.owner, f.id);
+        assert.deepEqual(after.account, before.account);
+        assert.deepEqual(after.investors, before.investors);
+        assert.deepEqual(after.balances, before.balances);
+        assert.equal((await f.svc.load(db, f.owner)).sales[0].paymentPlan.length, 1);
+    } finally {
+        await db.query('DROP TRIGGER payment_undo ON data_items');
+        await db.query('DROP FUNCTION fail_payment_undo()');
+    }
+});
+
+test('чужой договор, плановая строка и сотрудник не могут использовать подтверждённую отмену', async () => {
+    const f = await fixture(), other = await fixture();
+    await assert.rejects(previewPaymentUndo(f, other.sale.id), { status: 404 });
+    await assert.rejects(previewPaymentUndo(f, f.sale.id, 'missing'), { status: 404 });
+    const undo = await previewPaymentUndo(f);
+    await db.query("UPDATE users SET role='employee' WHERE id=$1", [f.owner]);
+    await assert.rejects(f.call('undoPayment', undo.input), { status: 403 });
+});
+
+test('отмена текущего платежа не переписывает прошлые месяцы и капитал', async () => {
+    const f = await fixture({ auto: true });
+    const before = await f.svc.preview(f.owner, f.id);
+    await save(f.owner, 'sales', { ...f.sale, id: `${f.sale.id}_current`, startDate: '2026-12-01', paymentPlan: [
+        { ...f.sale.paymentPlan[0], id: 'current', date: '2026-12-01T08:00:00+03:00', amount: 10000 },
+    ] });
+    const undo = await previewPaymentUndo(f, `${f.sale.id}_current`, 'current');
+    assert.deepEqual(undo.review.months, []);
+    const after = await f.call('undoPayment', undo.input);
+    assert.deepEqual(after.account.poolAccounting.closed, before.account.poolAccounting.closed);
+    assert.deepEqual(after.account.poolAccounting.reinvestments, before.account.poolAccounting.reinvestments);
+    assert.equal(after.investors.find(i => i.id === f.iid).initialAmount, 1025000);
+});
+
+test('один платёж совместного договора отменяется во всех пулах атомарно', async () => {
+    const f = await fixture();
+    const second = { ...structuredClone(f.account), id: `${f.id}_second`, name: 'Второй пул', poolMemberIds: [`c_${f.owner}`] };
+    const investor = { ...f.ii[0], id: second.poolMemberIds[0], name: 'Третий' };
+    const terms = { ...second.poolAccounting.terms[0], members: { [investor.id]: { rate: 50, disposition: 'PAYABLE' } } };
+    second.poolAccounting.openingTerms = terms;
+    second.poolAccounting.terms = [terms];
+    await save(f.owner, 'accounts', second);
+    await save(f.owner, 'investors', investor);
+    await db.query('UPDATE data_items SET data=$1 WHERE id=$2', [{ ...f.sale, funding: [{ accountId: f.id, amount: 50000 }, { accountId: second.id, amount: 50000 }] }, f.sale.id]);
+    const before = await f.svc.preview(f.owner, f.id);
+    assert.equal(before.account.poolAccounting.closed[0].gross, 50000);
+    const undo = await previewPaymentUndo(f);
+    const after = await f.call('undoPayment', undo.input);
+    assert.equal(after.changed.accounts.length, 2);
+    assert(after.changed.accounts.every(a => a.poolAccounting.closed[0].gross === 0));
+    assert.equal((await f.svc.preview(f.owner, second.id)).balances.investors[investor.id].earned, 0);
+    assert.equal(after.changed.sales[0].remainingAmount, 200000);
+    assert.equal(after.cash, before.cash - 100000);
+});
+
+test('повтор после отмены и старое сохранение не возвращают удалённый платёж', async () => {
+    const f = await fixture();
+    const undo = await previewPaymentUndo(f);
+    await f.call('undoPayment', undo.input);
+    await assert.rejects(previewPaymentUndo(f), { status: 404 });
+    const current = (await f.svc.load(db, f.owner)).sales.find(s => s.id === f.sale.id);
+    await assert.rejects(f.svc.guardWrite(f.owner, 'sales', structuredClone(f.sale), current), e => e.status === 409 && /другом устройстве/.test(e.message));
+});
+
+async function previewContractDeletion(f, saleId = f.sale.id) {
+    const { contractDeletion } = await f.svc.preview(f.owner, f.id, { contractDeletion: { saleId } });
+    return { input: { saleId, confirmed: true, fingerprint: contractDeletion.fingerprint }, review: contractDeletion };
+}
+async function contractDeletionFixture(options = {}) {
+    const f = await fixture(options);
+    f.sale = { ...f.sale, downPayment: 20000, remainingAmount: 0, status: 'COMPLETED',
+        productId: `product_${f.owner}`, stockWarehouseId: 'warehouse', stockItems: [{ productId: `product_${f.owner}`, name: 'Товар', quantity: 2, price: 50000 }],
+        paymentPlan: [{ ...f.sale.paymentPlan[0], amount: 180000 }] };
+    await db.query('UPDATE data_items SET data=$1 WHERE id=$2', [f.sale, f.sale.id]);
+    f.product = { id: f.sale.productId, name: 'Товар', stock: 4, warehouseStocks: { warehouse: 4 } };
+    f.movement = { id: `mv_sale_${f.sale.id}_${f.product.id}`, productId: f.product.id, quantity: -2, type: 'SALE', warehouseId: 'warehouse', saleId: f.sale.id, contractId: f.sale.id };
+    f.purchase = { id: `exp_sale_${f.sale.id}`, accountId: f.id, amount: 100000, category: 'Себестоимость', date: f.sale.startDate, title: 'Закуп: Товар' };
+    await save(f.owner, 'products', f.product);
+    await save(f.owner, 'stockMovements', f.movement);
+    await save(f.owner, 'expenses', f.purchase);
+    return f;
+}
+
+test('договор пула удаляется с первым взносом и платежами, закупом, складом и пересчётом прибыли', async () => {
+    const f = await contractDeletionFixture({ auto: true });
+    const unrelated = { ...f.purchase, id: `unrelated_${f.owner}` };
+    const record = { id: `record_${f.owner}`, customerId: f.sale.customerId, saleId: f.sale.id, saleTitle: f.sale.productName, text: 'История клиента' };
+    await save(f.owner, 'expenses', unrelated);
+    await save(f.owner, 'customerRecords', record);
+    const before = await f.svc.preview(f.owner, f.id), deletion = await previewContractDeletion(f);
+    assert.equal(deletion.review.amount, 200000);
+    assert.equal(deletion.review.purchaseAmount, 100000);
+    assert.equal(deletion.review.stockQuantity, 2);
+    assert.deepEqual((await f.svc.load(db, f.owner)).products[0], f.product, 'Просмотр не возвращает товар на склад');
+    const after = await f.call('deleteContract', deletion.input);
+    assert.deepEqual(after.changed.deleted, { sales: [f.sale.id], expenses: [f.purchase.id], stockMovements: [f.movement.id] });
+    assert.equal(after.changed.products[0].stock, 6);
+    assert.deepEqual(after.changed.products[0].warehouseStocks, { warehouse: 6 });
+    assert.equal(after.cash, before.cash + 100000 - 200000, 'Возврат поступлений не списывается второй раз');
+    assert.equal(after.account.poolAccounting.closed[0].gross, 0);
+    assert.equal(after.balances.investors[f.iid].available, 0);
+    assert.equal(after.investors.find(i => i.id === f.iid).initialAmount, 1000000);
+    assert.deepEqual(after.account.poolAccounting.reinvestments, []);
+    const data = await f.svc.load(db, f.owner);
+    assert.deepEqual(data.sales, []);
+    assert.deepEqual(data.stockMovements, []);
+    assert.deepEqual(data.expenses, [unrelated], 'Похожий закуп другого договора сохраняется');
+    assert.deepEqual((await db.query('SELECT data FROM data_items WHERE id=$1', [record.id])).rows[0].data, record);
+});
+
+test('удаление договора требует подтверждения и актуального расчёта', async () => {
+    const f = await contractDeletionFixture();
+    const deletion = await previewContractDeletion(f);
+    await assert.rejects(f.call('deleteContract', { ...deletion.input, confirmed: false }), { status: 400 });
+    await f.call('capital', { investorId: f.iid, amount: 1000, kind: 'DEPOSIT' });
+    await assert.rejects(f.call('deleteContract', deletion.input), e => e.status === 409 && /Данные изменились/.test(e.message));
+    const data = await f.svc.load(db, f.owner);
+    assert(data.sales.some(s => s.id === f.sale.id));
+    assert.equal(data.products[0].stock, 4);
+    assert.equal(data.stockMovements.length, 1);
+});
+
+test('повтор удаления договора после потери ответа и параллельных запросов не возвращает товар дважды', async () => {
+    const f = await contractDeletionFixture({ auto: true });
+    const deletion = await previewContractDeletion(f), input = { requestId: req(), ...deletion.input };
+    const results = await Promise.all(Array.from({ length: 4 }, () => f.svc.mutate(f.owner, f.id, 'deleteContract', input)));
+    assert.equal(results.filter(r => r.replayed).length, 3);
+    for (const result of results) {
+        assert.equal(result.changed.products[0].stock, 6);
+        assert.deepEqual(result.changed.deleted.sales, [f.sale.id]);
+    }
+    const data = await f.svc.load(db, f.owner);
+    assert.equal(data.products[0].stock, 6);
+    assert.equal(data.accounts[0].poolAccounting.contractDeletions.length, 1);
+});
+
+test('ошибка удаления договора откатывает закуп, склад, инвесторов и все закрытые месяцы', async () => {
+    const f = await contractDeletionFixture({ auto: true });
+    const deletion = await previewContractDeletion(f), before = await f.svc.load(db, f.owner);
+    await db.query(`CREATE FUNCTION fail_contract_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.id='${f.sale.id}' THEN RAISE EXCEPTION 'test delete rollback'; END IF; RETURN OLD; END $$`);
+    await db.query('CREATE TRIGGER contract_delete BEFORE DELETE ON data_items FOR EACH ROW EXECUTE FUNCTION fail_contract_delete()');
+    try {
+        await assert.rejects(f.call('deleteContract', deletion.input), /test delete rollback/);
+        const after = await f.svc.load(db, f.owner);
+        for (const type of ['sales', 'expenses', 'products', 'stockMovements', 'investors', 'accounts'])
+            assert.deepEqual(after[type].sort((a,b) => a.id.localeCompare(b.id)), before[type].sort((a,b) => a.id.localeCompare(b.id)), type);
+    } finally {
+        await db.query('DROP TRIGGER contract_delete ON data_items');
+        await db.query('DROP FUNCTION fail_contract_delete()');
+    }
+});
+
+test('старый клиент не может восстановить удалённый договор, закуп и отгрузку', async () => {
+    const f = await contractDeletionFixture();
+    const deletion = await previewContractDeletion(f);
+    await f.call('deleteContract', deletion.input);
+    for (const [type, item] of [['sales', f.sale], ['expenses', f.purchase], ['stockMovements', f.movement]])
+        await assert.rejects(f.svc.guardWrite(f.owner, type, structuredClone(item)), e => e.status === 409 && /уже удалён/.test(e.message));
+    await assert.rejects(previewContractDeletion(f), { status: 404 });
+});
+
+test('договор без поступлений из закрытого месяца можно удалить', async () => {
+    const f = await fixture();
+    await db.query('UPDATE data_items SET data=$1 WHERE id=$2', [{ ...f.sale, paymentPlan: [], remainingAmount: 200000 }, f.sale.id]);
+    const deletion = await previewContractDeletion(f);
+    assert.equal(deletion.review.amount, 0);
+    const after = await f.call('deleteContract', deletion.input);
+    assert.deepEqual(after.changed.deleted.sales, [f.sale.id]);
+    assert.equal(after.cash, 2000000);
+});
+
+test('договор нельзя удалить вместе с проведённой оплатой поставщику или непроверенной отгрузкой', async () => {
+    const f = await contractDeletionFixture();
+    await db.query('UPDATE data_items SET data=$1 WHERE id=$2', [{ ...f.sale, supplierId: 'supplier', partnerDebtPaidAmount: 1000 }, f.sale.id]);
+    await assert.rejects(previewContractDeletion(f), e => e.status === 409 && /поставщику/.test(e.message));
+    await db.query('UPDATE data_items SET data=$1 WHERE id=$2', [f.sale, f.sale.id]);
+    await db.query('DELETE FROM data_items WHERE id=$1', [f.movement.id]);
+    await assert.rejects(previewContractDeletion(f), e => e.status === 409 && /сверьте склад/.test(e.message));
+    assert.equal((await f.svc.load(db, f.owner)).products[0].stock, 4);
+});
+
+test('удаление договора сохраняет выплаченную прибыль и показывает возникший минус', async () => {
+    const f = await contractDeletionFixture();
+    await save(f.owner, 'expenses', { id: `paid_${f.owner}`, accountId: f.id, investorId: f.iid, payoutType: 'PROFIT', amount: 10000, date: '2026-11-25' });
+    const deletion = await previewContractDeletion(f);
+    assert.equal(deletion.review.rows.find(r => r.id === f.iid).availableAfter, -10000);
+    const after = await f.call('deleteContract', deletion.input);
+    assert.equal(after.balances.investors[f.iid].paid, 10000);
+    assert.equal(after.balances.investors[f.iid].available, -10000);
+    assert.equal((await f.svc.load(db, f.owner)).expenses.length, 1);
+});
+
+test('удаление договора с двумя пулами убирает оба закупа и пересчитывает оба результата', async () => {
+    const f = await fixture();
+    const second = { ...structuredClone(f.account), id: `${f.id}_second`, name: 'Второй пул', poolMemberIds: [`c_${f.owner}`] };
+    const investor = { ...f.ii[0], id: second.poolMemberIds[0], name: 'Третий' };
+    const terms = { ...second.poolAccounting.terms[0], members: { [investor.id]: { rate: 50, disposition: 'PAYABLE' } } };
+    second.poolAccounting.openingTerms = terms;
+    second.poolAccounting.terms = [terms];
+    await save(f.owner, 'accounts', second);
+    await save(f.owner, 'investors', investor);
+    await db.query('UPDATE data_items SET data=$1 WHERE id=$2', [{ ...f.sale, funding: [{ accountId: f.id, amount: 50000 }, { accountId: second.id, amount: 50000 }] }, f.sale.id]);
+    for (const [id, accountId] of [[`exp_sale_${f.sale.id}`, f.id], [`exp_sale_${f.sale.id}__${second.id}`, second.id]])
+        await save(f.owner, 'expenses', { id, accountId, amount: 50000, category: 'Себестоимость', date: f.sale.startDate });
+    const deletion = await previewContractDeletion(f);
+    const after = await f.call('deleteContract', deletion.input);
+    assert.equal(after.changed.accounts.length, 2);
+    assert(after.changed.accounts.every(a => a.poolAccounting.closed[0].gross === 0));
+    assert.equal(after.changed.deleted.expenses.length, 2);
+    assert.deepEqual((await f.svc.load(db, f.owner)).expenses, []);
+});

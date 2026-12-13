@@ -78,6 +78,11 @@ const execute = async ({
     [userId, month(), out.usage?.prompt || 0, out.usage?.completion || 0, out.usage?.cost || 0, counted ? 1 : 0, out.usage?.cached || 0]);
   if (st.trial && counted) await pool.query('UPDATE users SET ai_trial_used = ai_trial_used + 1 WHERE id = $1', [userId]);
   return {
+    ...(out.reportContext ? {reportContext:out.reportContext} : {}),
+    ...(out.responseOutcome ? {responseOutcome:out.responseOutcome} : {}),
+    ...(out.workContext ? {workContext:out.workContext} : {}),
+    ...(out.passportDocuments ? {passportDocuments:out.passportDocuments} : {}),
+    ...(out.workflowContext ? {workflowContext:out.workflowContext} : {}),
     reply: out.reply, actions: (out.actions || []).map(a => alice ? { ...a, auto: false } : a),
     cancelled: !!out.cancelled, left: Math.max(0, st.left - (counted ? 1 : 0)),
     ...(typeof out.heard === 'string' ? { heard: out.heard } : {}),

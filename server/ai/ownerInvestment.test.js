@@ -30,7 +30,7 @@ test('слова о готовности и выполнении зависят 
   assert.match(check('Договор оформлен',[{kind:'contract_form',auto:true}]).text,/ещё не оформлен/);
   assert.equal(check('Я записал платёж',[{kind:'report'}]).text,'Отчёт подготовлен — откройте файл в карточке.');
   const mixed=check('Все платежи записаны',[{kind:'done',ok:true},{kind:'confirm'},{kind:'done',ok:false}]);
-  assert.match(mixed.text,/Пока оно не выполнено/);assert.match(mixed.text,/Часть действий не выполнена/);
+  assert.match(mixed.text,/Действие: выполнено/);assert.match(mixed.text,/Действие: ждёт подтверждения/);assert.match(mixed.text,/Действие: не выполнено/);
   assert.equal(check('Я записал платёж',[{kind:'done',ok:true}]).replaced,false);
   assert.equal(check('Ранее я добавил клиента',[],{hasPastActions:true}).replaced,false);
   for(const kind of ['report','customers_report','delete_contract','reschedule','template_draft','send_doc'])assert(!check('Подготовил',[{kind}]).text.includes('не подготовлено'),kind);

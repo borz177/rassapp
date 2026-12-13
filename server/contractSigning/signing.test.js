@@ -407,3 +407,19 @@ test('замена подписи продавца в настройках со�
  assert.equal((await service.status('owner','sale')).items[0]?.status,'signed');
  assert.deepEqual(await service.document(token(request)),originalBefore);assert.deepEqual(await service.document(token(request),true),signedBefore);
 });
+
+test('HTTP: ETag возвращает 304 без чтения PDF только после проверки прав; подпись поручителя меняет ETag',async()=>{
+ await enableGuarantor();const request=await create(),buyer=forRole(request,'buyer'),guarantor=forRole(request,'guarantor');await service.sign(token(buyer),await proof(buyer),{});const before=await records();
+ const express=require('express'),http=require('node:http'),{registerContractSigningRoutes}=require('./routes'),app=express();
+ registerContractSigningRoutes(app,{pool,service,auth:(req,res,next)=>{if(!req.get('x-auth-token'))return res.sendStatus(401);req.user={id:req.get('x-auth-token')};next();},checkEmployeeWriteAccess:async()=>({ok:false,status:403}),getSubscriptionState:async()=>({expired:false}),checkFeatureAccess:async()=>({allowed:true})});
+ const server=http.createServer(app);await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const url=`http://127.0.0.1:${server.address().port}/api/contract-signing/requests/${request.id}/signed`;
+ const read=service.storage.read;let reads=0;service.storage.read=async(...args)=>{reads++;return read(...args);};
+ try{
+  const first=await fetch(url,{headers:{'x-auth-token':'owner'}});assert.equal(first.status,200);const etag=first.headers.get('etag'),bytes=Buffer.from(await first.arrayBuffer());assert.match(etag,/^"[a-f0-9]{64}"$/);const used=reads;
+  const unchanged=await fetch(url,{headers:{'x-auth-token':'owner','If-None-Match':etag}});assert.equal(unchanged.status,304);assert.equal((await unchanged.arrayBuffer()).byteLength,0);assert.equal(reads,used,'304 не читает и не расшифровывает файл');assert.match(unchanged.headers.get('cache-control'),/no-store/);
+  assert.equal((await fetch(url,{headers:{'If-None-Match':etag}})).status,401);
+  for(const [user,status]of [['other',404],['investor',403]])assert.equal((await fetch(url,{headers:{'x-auth-token':user,'If-None-Match':etag}})).status,status);
+  await service.sign(token(guarantor),await proof(guarantor),{});const changed=await fetch(url,{headers:{'x-auth-token':'owner','If-None-Match':etag}});assert.equal(changed.status,200);assert.notEqual(changed.headers.get('etag'),etag);assert.notDeepEqual(Buffer.from(await changed.arrayBuffer()),bytes);
+  assert.deepEqual(await records(),before);
+ }finally{service.storage.read=read;await new Promise(resolve=>server.close(resolve));}
+});

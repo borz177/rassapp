@@ -224,7 +224,7 @@ const monthly = ({ sales, expenses, investors = [], withoutDownPayment = false, 
  */
 const MOVEMENT_LIMIT = 60;
 const movements = ({ accounts = [], sales = [], expenses = [], retailSales = [], customers = [], investors = [], changedAt = new Map(),
-  accountId = null, from, to, today = mskDay() }) => {
+  accountId = null, from, to, today = mskDay(), _entriesOnly = false }) => {
   const start = from || today, end = to || from || today;
   if (!isDay(start) || !isDay(end) || start > end) return { error: 'Период — даты ГГГГ-ММ-ДД, from не позже to.' };
   const live = accounts.filter(a => !a.isArchived || a.id === accountId);
@@ -261,6 +261,7 @@ const movements = ({ accounts = [], sales = [], expenses = [], retailSales = [],
     for (const pm of r.payments || []) push({ id: `${r.id}_${pm.id || pm.date}`, sourceId: r.id, accountId: pm.accountId, date: pm.date || r.date, amount: Number(pm.amount) || 0, kind: 'Оплата долга магазину', title: 'Оплата чека в долг' });
   }
 
+  if (_entriesOnly) return { accounts: scope, entries: all };
   const round = n => Math.round(n * 100) / 100;
   const summary = scope.map(a => {
     const own = all.filter(m => m.accountId === a.id);
@@ -298,4 +299,4 @@ const movements = ({ accounts = [], sales = [], expenses = [], retailSales = [],
   };
 };
 
-module.exports = { resolvePeriods, overdueOn, comparePeriods, breakdown, monthly, movements };
+module.exports = { resolvePeriods, overdueOn, comparePeriods, breakdown, monthly, movements, movementEntries: args => movements({ ...args, _entriesOnly: true }) };

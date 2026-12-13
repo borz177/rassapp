@@ -40,6 +40,14 @@ const scratch = fs.mkdtempSync('/tmp/rassapp-pool-ui-'), entry = path.join(root,
         const cashSale={...sale,id:'cash_sale',accountId:cashAccount.id,startDate:'2026-09-01',paymentPlan:['09','10','11'].map(m=>({id:m,date:`2026-${m}-20`,amount:200000,isPaid:true,isRealPayment:true})).concat([{id:'current',date:'2026-12-01T08:00:00+03:00',amount:20000,isPaid:true,isRealPayment:true}])};
         const cashExpenses=[{id:'cash_self',accountId:cashAccount.id,category:'Моя выплата',managerPayoutSource:'PROFIT',date:'2026-11-25',amount:10000},{id:'cash_investor',accountId:cashAccount.id,payoutType:'PROFIT',investorId:cashInvestors[0].id,date:'2026-11-25',amount:5000}];
         for(const [type,items]of [['accounts',[cashAccount]],['investors',cashInvestors],['sales',[cashSale]],['expenses',cashExpenses]])for(const item of items)await db.query('INSERT INTO data_items(id,user_id,type,data) VALUES($1,$2,$3,$4)',[item.id,owner,type,JSON.stringify(item)]);
+        const deletionInvestor={id:'delete_investor',name:'Инвестор удаления',initialAmount:1000000,profitPercentage:50,joinedDate:'2026-11-01T00:00:00+03:00'};
+        const deletionTerms={date:'2026-11-01T00:00:00+03:00',members:{delete_investor:{rate:50,disposition:'REINVEST'}},managerShareSplit:[]};
+        const deletionAccount={...account,id:'delete_pool',name:'Пул удаления',initialBalance:1000000,poolMemberIds:[deletionInvestor.id],poolAccounting:{...account.poolAccounting,openingTerms:deletionTerms,terms:[deletionTerms]}};
+        const deletionProduct={id:'delete_product',name:'Товар удаления',stock:4,warehouseStocks:{warehouse:4}};
+        const deletionSale={...sale,id:'delete_sale',accountId:deletionAccount.id,productName:'Тестовый договор удаления',productId:deletionProduct.id,downPayment:20000,stockWarehouseId:'warehouse',stockItems:[{productId:deletionProduct.id,name:deletionProduct.name,quantity:2,price:50000}],paymentPlan:[{...sale.paymentPlan[0],id:'delete_payment',amount:180000}]};
+        const deletionPurchase={id:'exp_sale_delete_sale',accountId:deletionAccount.id,amount:100000,category:'Себестоимость',date:'2026-11-01'};
+        const deletionMovement={id:'mv_sale_delete_sale_delete_product',contractId:deletionSale.id,saleId:deletionSale.id,productId:deletionProduct.id,type:'SALE',quantity:-2,warehouseId:'warehouse'};
+        for(const [type,items] of [['accounts',[deletionAccount]],['investors',[deletionInvestor]],['sales',[deletionSale]],['products',[deletionProduct]],['expenses',[deletionPurchase]],['stockMovements',[deletionMovement]]])for(const item of items)await db.query('INSERT INTO data_items(id,user_id,type,data) VALUES($1,$2,$3,$4)',[item.id,owner,type,JSON.stringify(item)]);
         const service = require('../server/pools/service').createPoolService({ pool: db, now: () => Date.parse('2026-12-01T09:00:00+03:00') });
         const app = express();
         app.use((req, res, next) => { res.setHeader('Access-Control-Allow-Origin', '*'); res.setHeader('Access-Control-Allow-Headers', 'content-type,x-auth-token'); if (req.method === 'OPTIONS')
@@ -48,12 +56,17 @@ const scratch = fs.mkdtempSync('/tmp/rassapp-pool-ui-'), entry = path.join(root,
         require('../server/pools/routes').registerPoolRoutes(app, { service, auth: (req, res, next) => { req.user = { id: owner, role: 'manager' }; next(); } });
         http = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
         const apiPort = http.address().port;
-        const entrySource = `import React from 'react';import {createRoot}from'react-dom/client';import PoolAccountingSheet from './components/PoolAccountingSheet';import CashProfitSheet from './components/CashProfitSheet';import {api} from './services/api';import {cashProfitLedgers}from './src/cashProfitLedger';import AppDialogs from './components/AppDialogs';import './src/index.css';
+        const entrySource = `import React from 'react';import {createRoot}from'react-dom/client';import PoolAccountingSheet from './components/PoolAccountingSheet';import CashProfitSheet from './components/CashProfitSheet';import {api} from './services/api';import {cashProfitLedgers}from './src/cashProfitLedger';import AppDialogs from './components/AppDialogs';import {undoPoolPayment,deletePoolContract} from './src/poolPaymentUndo';import {offlineStorage} from './services/offlineStorage';import './src/index.css';
 Date.now=()=>Date.parse('2026-12-01T09:00:00+03:00');localStorage.setItem('token','local-ui-test');localStorage.setItem('user',JSON.stringify({id:'${owner}',role:'manager'}));
 const original=window.fetch.bind(window);window.fetch=(url,options)=>original((String(url).startsWith('/api/')?'http://127.0.0.1:${apiPort}'+url:String(url)).replace('http://localhost:5000','http://127.0.0.1:${apiPort}').replace('http://127.0.0.1:5000','http://127.0.0.1:${apiPort}'),options);window.poolChanges=[];
 const root=createRoot(document.getElementById('root'));const render=account=>root.render(<><PoolAccountingSheet key={account.id} account={account} onClose={()=>{window.closedSheet=true}} onChanged={data=>window.poolChanges.push(data)}/><AppDialogs/></>);window.switchToLegacy=()=>render(${JSON.stringify(oldAccount)});
 window.switchToHistorical=()=>render(${JSON.stringify(historicalAccount)});
 function CashReview(){const[a,setA]=React.useState(${JSON.stringify(cashAccount)}),[ii,setIi]=React.useState(${JSON.stringify(cashInvestors)});React.useEffect(()=>{api.poolRequest(a.id).then(r=>{setA(r.account);setIi(r.investors);window.cashSnapshot=r})},[]);const ledger=cashProfitLedgers({accounts:[a],investors:ii,sales:[${JSON.stringify(cashSale)}],expenses:${JSON.stringify(cashExpenses)},customers:[],period:{start:'2000-01-01',end:'2026-12-31'}}).manager;return <CashProfitSheet view="available" ledger={ledger} subtitle={a.name} showCents onClose={()=>window.cashClosed=true}/>}
+window.showUndoDialogs=()=>root.render(<AppDialogs/>);window.undoPayment=()=>{window.undoDone=false;window.undoResult=undefined;undoPoolPayment('ui_pool','ui_sale','ui_payment').then(result=>{window.undoResult=result;window.undoDone=true}).catch(error=>{window.undoError=error.message;window.undoDone=true})};window.readUndoSnapshot=()=>api.poolRequest('ui_pool').then(result=>window.undoSnapshot=result);
+window.prepareContractCache=()=>offlineStorage.setCache('all_data',${JSON.stringify({accounts:[deletionAccount],investors:[deletionInvestor],sales:[deletionSale],expenses:[deletionPurchase],products:[deletionProduct],stockMovements:[deletionMovement]})});
+window.readContractCache=()=>offlineStorage.getCache('all_data').then(result=>window.contractCache=result);
+window.deleteContract=()=>{window.deleteDone=false;window.deleteError=undefined;deletePoolContract('delete_pool','delete_sale').then(result=>{window.deleteResult=result;window.deleteDone=true}).catch(error=>{window.deleteError=error.message;window.deleteDone=true})};
+window.readDeleteSnapshot=()=>api.poolRequest('delete_pool').then(result=>window.deleteSnapshot=result);
 window.showCash=()=>root.render(<CashReview/>);render(${JSON.stringify(account)});`;
         fs.writeFileSync(entry, entrySource);
         fs.writeFileSync(html, `<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div><script type="module" src="/${path.basename(entry)}"></script></body></html>`);
@@ -142,7 +155,27 @@ assert(await js('window.cashSnapshot.balances.manager.available===145000'),'Cash
 assert(await js('[...document.querySelectorAll("[data-profit-month]")].find(e=>e.dataset.profitMonth==="2026-12").innerText.includes("По данным на сегодня")'),'Current month status missing');
 await js('document.querySelectorAll(".overflow-y-auto").forEach(e=>e.scrollTop=0)');await sleep(300);assert(await js('document.documentElement.scrollWidth<=innerWidth+1'),'Automatic cash phone overflow');
 fs.writeFileSync(${JSON.stringify(path.join(scratch,'cash-automatic-phone-dark.png'))},(await win.webContents.capturePage()).toPNG());
-assert.equal(errors.length,0,errors.join('\\n'));console.log(JSON.stringify({ok:true,checks:['automatic monthly calculation without buttons','automatic reinvestment','capital deposit','manual reinvestment','new investor','390px dark layout','legacy future activation','legacy activation with full history','scheduled profit basis','current profit included in withdrawal','three past months frozen, current live','no console errors'],screenshots:${JSON.stringify(scratch)}}));app.exit(0);
+await js('window.showUndoDialogs();window.undoPayment()');await wait('document.body.innerText.includes("Удалить платёж из общего пула?")');
+assert(await js('document.body.innerText.includes("Закрытые месяцы и автоматическое реинвестирование будут пересчитаны")'),'Missing closed-month confirmation');
+assert(await js('document.body.innerText.includes("Отрицательный остаток")'),'Missing paid/reinvested profit warning');
+await sleep(250);fs.writeFileSync(${JSON.stringify(path.join(scratch,'payment-undo-confirm-phone-dark.png'))},(await win.webContents.capturePage()).toPNG());
+await click('Отмена');await wait('window.undoDone');assert(await js('window.undoResult===null&&!window.undoError'),'Cancel submitted deletion');
+await js('window.readUndoSnapshot()');assert(await js('window.undoSnapshot.account.poolAccounting.closed[0].gross===100000'),'Cancel changed closed month');
+await js('window.undoPayment()');await wait('document.body.innerText.includes("Удалить и пересчитать")');await click('Удалить и пересчитать');await wait('window.undoDone');
+assert(await js('!window.undoError&&window.undoResult.changed.sales[0].remainingAmount===200000'),'Confirmed undo did not restore debt');
+assert(await js('window.undoResult.account.poolAccounting.closed[0].gross===0&&window.undoResult.account.poolAccounting.reinvestments.length===1'),'Closed profit or automatic capital was not recalculated');
+assert(await js('window.undoResult.changed.investors.some(i=>i.id==="one"&&i.initialAmount===1000000)'),'Automatic reinvestment capital remains');
+await js('window.prepareContractCache()');await js('window.deleteContract()');await wait('document.body.innerText.includes("Удалить договор из пула?")');
+assert(await js('document.body.innerText.includes("первый взнос и все его платежи")&&document.body.innerText.includes("Товар вернётся на склад")'),'Missing contract deletion consequences');
+assert(await js('document.documentElement.scrollWidth<=innerWidth+1&&[...document.querySelectorAll("button")].find(e=>e.textContent==="Удалить договор").getBoundingClientRect().bottom<=innerHeight'),'Contract confirmation overflows phone');
+fs.writeFileSync(${JSON.stringify(path.join(scratch,'contract-delete-confirm-phone-dark.png'))},(await win.webContents.capturePage()).toPNG());
+await click('Отмена');await wait('window.deleteDone');assert(await js('window.deleteResult===null&&!window.deleteError'),'Cancel submitted contract deletion');
+await js('window.readContractCache()');assert(await js('window.contractCache.sales.length===1&&window.contractCache.products[0].stock===4'),'Cancel changed contract or stock cache');
+await js('window.deleteContract()');await wait('document.body.innerText.includes("Удалить договор из пула?")');await click('Удалить договор');await wait('window.deleteDone');
+assert(await js('!window.deleteError&&window.deleteResult.changed.deleted.sales.includes("delete_sale")'),'Confirmed contract deletion failed');
+assert(await js('window.deleteResult.cash===1000000&&window.deleteResult.account.poolAccounting.closed[0].gross===0&&window.deleteResult.account.poolAccounting.reinvestments.length===0'),'Contract cancellation cash or profit mismatch');
+await wait('(async()=>{await window.readContractCache();return window.contractCache.sales.length===0&&window.contractCache.expenses.length===0&&window.contractCache.stockMovements.length===0&&window.contractCache.products[0].stock===6})()');
+assert.equal(errors.length,0,errors.join('\\n'));console.log(JSON.stringify({ok:true,checks:['automatic monthly calculation without buttons','automatic reinvestment','capital deposit','manual reinvestment','new investor','390px dark layout','legacy future activation','legacy activation with full history','scheduled profit basis','current profit included in withdrawal','three past months frozen, current live','payment undo confirmation and cancel','confirmed undo restores debt and recalculates capital','contract deletion confirmation and cancel','contract deletion updates cash, capital, stock and offline cache','no console errors'],screenshots:${JSON.stringify(scratch)}}));app.exit(0);
 }catch(e){console.error(e);console.error(JSON.stringify(errors));if(win){console.error(await win.webContents.executeJavaScript('document.body.innerText'));fs.writeFileSync(${JSON.stringify(path.join(scratch, 'failure.png'))},(await win.webContents.capturePage()).toPNG());}app.exit(1)}});setTimeout(()=>app.exit(2),90000);`);
         const electronEnv = { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: 'true' };
         delete electronEnv.ELECTRON_RUN_AS_NODE;
@@ -157,6 +190,9 @@ assert.equal(errors.length,0,errors.join('\\n'));console.log(JSON.stringify({ok:
             throw Error('UI financial result mismatch');
         const confirmedCash=await service.preview(owner,cashAccount.id);
         if(confirmedCash.account.poolAccounting.closed.length!==3||confirmedCash.balances.manager.available!==145000||confirmedCash.balances.investors.cash_one.available!==72500)throw Error('One-click cash confirmation mismatch');
+        const deletedContract=await service.preview(owner,deletionAccount.id);
+        if(deletedContract.cash!==1000000||deletedContract.account.poolAccounting.closed[0].gross!==0)throw Error('Contract deletion financial result mismatch');
+        if((await db.query('SELECT id FROM data_items WHERE user_id=$1 AND id=ANY($2::text[])',[owner,[deletionSale.id,deletionPurchase.id,deletionMovement.id]])).rows.length)throw Error('Deleted contract dependencies remain');
         console.log('Local UI financial assertions passed. Artifacts: ' + scratch);
     }
     finally {

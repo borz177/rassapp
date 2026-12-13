@@ -1,4 +1,4 @@
-import './src/index.css';
+import {isPortalPath} from './shared/customerPortal.js';
 import {isSigningPath} from './shared/signingLink.js';
 
 /**
@@ -30,4 +30,4 @@ const load = (p: Promise<unknown>) => p.catch((e) => {
 const isHelp = /^\/help\/?$/.test(path);
 const isSigning = isSigningPath(path);
 
-load(isSigning ? import('./signingEntry') : isPublicCalc ? import('./publicCalcEntry') : isHelp ? import('./helpEntry') : import('./appEntry'));
+load(isPortalPath(path)?import('./customerPortalEntry'):isSigning ? import('./signingEntry') : isPublicCalc ? import('./publicCalcEntry') : isHelp ? import('./helpEntry') : import('./appEntry'));

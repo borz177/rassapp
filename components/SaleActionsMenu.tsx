@@ -64,6 +64,7 @@ const SaleActionsMenu: React.FC<SaleActionsMenuProps> = ({
       await onDeleteSale(sale.id);
       setConfirming(false);
     } catch (e: any) {
+      if (e?.code === 'CANCELLED') { setConfirming(false); return; }
       // Причина отказа приходит от сервера: по договору есть платежи, долг
       // поставщику или не хватает прав. Показываем её на месте.
       setError(e?.message || 'Не удалось удалить договор');

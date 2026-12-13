@@ -180,6 +180,12 @@ const TOOLS = [
     request: args => ({ method: 'GET', path: `/reports/breakdown?${query(args)}` }),
   },
   {
+    name: 'balance_threshold', title: 'История достижения суммы', scope: 'read',
+    description: 'Когда показатель впервые достиг или превысил сумму: cash — деньги на счетах, debt — долг клиентов, collected — получено от клиентов. Считается на конец дня по сохранившимся операциям. Не ищи точное равенство сумме. «Бюджет» без пояснения — сначала уточни, какой показатель нужен. Неполная история возвращает complete=false, точную дату в таком случае не называй.',
+    input: { metric:{type:'string',enum:['cash','debt','collected']}, threshold:{type:'number'}, accountId:{type:'string'}, from:{type:'string'}, to:{type:'string'} },
+    required: ['metric','threshold'], request: args => ({method:'GET',path:`/reports/threshold?${query(args)}`}),
+  },
+  {
     name: 'monthly_report',
     title: 'Помесячный отчёт',
     description: 'По месяцам за прошедший период: собрано, прибыль, расходы (закуп отдельно), новые договоры — как сводка приложения за каждый месяц. Для «прибыль по месяцам за полгода», «сколько получал каждый месяц в этом году». По умолчанию — последние 6 месяцев, максимум 24. Будущие месяцы — cash_forecast.',

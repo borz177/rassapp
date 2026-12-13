@@ -1,3 +1,6 @@
+import AIWorkflowStatus from './AIWorkflowStatus';
+import AIMessageContent from './AIMessageContent';
+import { hasReportTable } from '../src/aiMessageBlocks';
 import type { AccountingAuditRequest } from '../src/accountingAudit';
 import AIStatementPreview from './AIStatementPreview';
 import AIAgentJournal from './AIAgentJournal';
@@ -49,6 +52,7 @@ interface Msg {
   stopped?: boolean; // человек нажал «Стоп», ответа не было
   actions?: Action[];
   error?: boolean;
+  reportContext?: {account:string;period:string;metric:string;investor?:string};
   workflow?: { id: string; status: string; step?: string; plan?: { title: string; status: string }[] };
 }
 
@@ -63,7 +67,7 @@ interface Props {
   /** «Авто»: оформить договор сразу, без формы */
   onCreateContract: (draft: any) => Promise<{ ok: boolean; text: string; saleId?: string; customerId?: string; number?: string; monthly?: number; total?: number; offline?: boolean }>;
   /** PDF договора или чека клиенту в WhatsApp; fresh — сначала подтянуть данные (документ сразу после платежа) */
-  onSendDocument: (saleId: string, kind: 'contract' | 'receipt', opts?: { fresh?: boolean }) => Promise<{ ok: boolean; text: string }>;
+  onSendDocument: (saleId: string, kind: 'contract' | 'receipt', opts?: { fresh?: boolean }) => Promise<{ ok: boolean; text: string; queued?: boolean }>;
   /** «Отменить договор», оформленный в «Авто» */
   onDeleteContract: (saleId: string) => Promise<{ ok: boolean; text: string }>;
   /** Перенести дату первого платежа (карточка reschedule) — пересчёт графика как в форме договора */
@@ -232,28 +236,6 @@ const newId = () => `m_${Date.now().toString(36)}${Math.random().toString(36).sl
 const modeKey = (userId: string) => `finuchet_ai_mode_${userId}`;
 const autoAckKey = (userId: string) => `finuchet_ai_auto_ack_${userId}`;
 const readMode = (userId: string): Mode => { try { return localStorage.getItem(modeKey(userId)) === 'auto' ? 'auto' : 'confirm'; } catch { return 'confirm'; } };
-
-/**
- * Немного разметки из ответа модели: **жирный**, пункты «* » / «- » / «1. ».
- * Остальное — обычный текст (HTML не вставляем).
- */
-const renderRich = (text: string): React.ReactNode => {
-  const bold = (line: string, key: string) => line.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
-    /^\*\*[^*]+\*\*$/.test(part) ? <strong key={`${key}-${i}`}>{part.slice(2, -2)}</strong> : <React.Fragment key={`${key}-${i}`}>{part.replace(/\*\*/g, '')}</React.Fragment>);
-  const lines = text.split('\n');
-  const out: React.ReactNode[] = [];
-  let list: React.ReactNode[] = [];
-  const flush = () => { if (list.length) { out.push(<ul key={`ul${out.length}`} className="my-1 space-y-1">{list}</ul>); list = []; } };
-  lines.forEach((raw, i) => {
-    const m = /^\s*(?:[*•-]|\d+[.)])\s+(.*)$/.exec(raw);
-    if (m) { list.push(<li key={i} className="flex gap-2"><span className="text-violet-500 shrink-0">•</span><span>{bold(m[1], `l${i}`)}</span></li>); return; }
-    flush();
-    if (raw.trim()) out.push(<p key={i} className="my-0.5">{bold(raw, `p${i}`)}</p>);
-  });
-  flush();
-  return out;
-};
-
 
 /**
  * Меню «⋯» в шапке чата: новый чат, очистить, настройки агента.
@@ -956,7 +938,7 @@ const AIAssistant: React.FC<Props> = ({ userId, onBack, onOpenContract, onCreate
         if (!actions.length) { markStopped(userMsg.id); return; }
       }
       const msgId = `reply_${userMsg.id}`;
-      setMessages(ms => [...ms, { id: msgId, role: 'assistant', text: r.reply || (r.cancelled ? 'Остановлено.' : ''), actions }]);
+      setMessages(ms => [...ms, { id: msgId, role: 'assistant', text: r.reply || (r.cancelled ? 'Остановлено.' : ''), reportContext:r.reportContext, actions }]);
       if (actions.some(a => a.kind === 'done' && a.ok)) onDataChanged();
       if (!r.cancelled) runAuto(msgId, actions);
     } catch (e: any) {
@@ -1106,7 +1088,7 @@ const AIAssistant: React.FC<Props> = ({ userId, onBack, onOpenContract, onCreate
   const confirm = async (msgId: string, a: Action) => {
     patchAction(msgId, a.id, { state: 'busy' });
     const r = await api.aiAssistant.confirm(a.id);
-    patchAction(msgId, a.id, { state: r.ok ? 'done' : 'error', result: r.text, undoable: !!r.undoable });
+    patchAction(msgId, a.id, { state: r.ok ? 'done' : 'error', result: r.text, undoable: !!r.undoable, queued:!!r.queued });
     if (r.ok) onDataChanged();
   };
 
@@ -1151,10 +1133,10 @@ const AIAssistant: React.FC<Props> = ({ userId, onBack, onOpenContract, onCreate
     if (!status?.sharedHistory) return perform();
     try {
       const claim = await api.aiAssistant.claimClientAction(action.id);
-      if (!claim.claimed) return claim.result || {ok:false,text:'Действие уже начато.'};
+      if (!claim.claimed) return claim.result || {ok:false,uncertain:true,text:'Действие уже начато.'};
       const result = await perform();
       return await api.aiAssistant.finishClientAction(action.id,result) || result;
-    } catch (e: any) { return {ok:false,text:e.message || 'Проверьте результат операции перед повтором.'}; }
+    } catch (e: any) { return {ok:false,uncertain:true,text:e.message || 'Проверьте результат операции перед повтором.'}; }
   };
   const saveContract = async (msgId: string, a: Action) => {
     if (a.kind !== 'contract_form') return;
@@ -1210,7 +1192,7 @@ const AIAssistant: React.FC<Props> = ({ userId, onBack, onOpenContract, onCreate
     // Договор и чек — один лист с внесёнными платежами: перед любым документом подтягиваем
     // свежие данные, иначе «отправь договор» сразу после платежа мог уйти без этого платежа
     const r = await clientAction(a, () => onSendDocument(a.saleId, a.doc, { fresh: true }));
-    patchAction(msgId, a.id, { state: r.ok ? 'done' : 'error', result: r.text });
+    patchAction(msgId, a.id, { state: r.ok ? 'done' : 'error', needsReview:!!r.uncertain, queued:!!r.queued, result: r.text });
   };
 
   // Что в «Авто» делает само приложение: договоры, затем документы (документ —
@@ -1325,7 +1307,7 @@ const AIAssistant: React.FC<Props> = ({ userId, onBack, onOpenContract, onCreate
           <div key={m.id} data-old={shownAtOpen.current.has(m.id) || undefined}
                className={`ai-msg-in flex ${m.role === 'user' ? 'justify-end' : 'justify-start'} gap-2`}>
             {m.role === 'assistant' && <AIOrb size={28} static className="mt-1" />}
-            <div className={`${m.actions?.some(a=>a.kind==='accounting_audit') ? 'w-full min-w-0' : 'max-w-[85%]'} space-y-2 ${m.role === 'user' ? 'items-end' : ''}`}>
+            <div className={`${(m.actions?.some(a=>a.kind==='accounting_audit') || m.role === 'assistant' && hasReportTable(m.text)) ? 'w-full min-w-0' : 'max-w-[85%]'} space-y-2 ${m.role === 'user' ? 'items-end' : ''}`}>
               {(m.text || m.image || m.voice) && (
                 <div className={`rounded-3xl px-4 py-2.5 text-[15px] leading-snug whitespace-pre-wrap [overflow-wrap:anywhere] ${
                   m.role === 'user'
@@ -1341,7 +1323,8 @@ const AIAssistant: React.FC<Props> = ({ userId, onBack, onOpenContract, onCreate
                   {m.image === 'stripped' && <p className="text-xs opacity-75 mb-1">📷 Фото</p>}
                   {m.voice ? <p className="text-xs opacity-80 mb-0.5">🎙 Голосовое · {m.voice} с</p> : null}
                   {m.heard ? <p className="text-[13px] leading-snug opacity-90 italic mb-0.5">«{m.heard}»</p> : null}
-                  {m.role === 'assistant' && !m.error ? renderRich(m.text) : m.text}
+                  {m.role==='assistant'&&m.reportContext&&<div aria-label="Условия отчёта" className="mb-2 flex flex-wrap gap-1.5 text-[11px] leading-normal text-slate-500 dark:text-slate-400">{[m.reportContext.account,m.reportContext.investor,m.reportContext.period].filter(Boolean).map((label,i)=><span key={i} className="rounded-lg bg-slate-100 px-2 py-1 dark:bg-slate-900/60">{label}</span>)}</div>}
+                  {m.role === 'assistant' && !m.error ? <AIMessageContent text={m.text} omitLines={m.reportContext?[m.reportContext.account,m.reportContext.period,m.reportContext.investor].filter((v):v is string=>!!v):[]}/> : m.text}
                   {m.error && /тариф ИИ/.test(m.text) && !iosApp && (
                     <button onClick={onOpenTariffs} className="block mt-2 text-sm font-bold underline">Тарифы ИИ</button>
                   )}
@@ -1355,6 +1338,7 @@ const AIAssistant: React.FC<Props> = ({ userId, onBack, onOpenContract, onCreate
                   )}
                 </p>
               )}
+              {m.actions&&<AIWorkflowStatus actions={m.actions}/>}
               {!!m.workflow?.plan?.length && <details className="rounded-2xl border border-slate-200 dark:border-slate-700 px-4 py-3 text-sm">
                 <summary className="cursor-pointer font-semibold">План задачи · {m.workflow.plan.filter(s => s.status === 'done').length} из {m.workflow.plan.length}</summary>
                 <ol className="mt-2 space-y-1">{m.workflow.plan.map((s,i) => <li key={i}>{s.status === 'done' ? '✓' : s.status === 'blocked' ? '!' : '○'} {s.title}</li>)}</ol>
@@ -1386,7 +1370,7 @@ const AIAssistant: React.FC<Props> = ({ userId, onBack, onOpenContract, onCreate
                   onSendReceipt={() => sendReceipt(m.id, a)}
                   onSaveContract={() => saveContract(m.id, a)}
                   onOpenForm={() => { if (a.kind !== 'contract_form') return; onOpenContract(withGuarantorPhoto(m.id, a.draft)); if (a.state !== 'failed') patchAction(m.id, a.id, { state: 'done' }); }}
-                  onShowContract={() => { if (a.kind === 'contract_form' && a.saved) onShowContract(a.saved.saleId, a.saved.customerId); }}
+                  onShowContract={() => { if(a.kind==='send_doc'){onShowContract(a.saleId);return;} if (a.kind === 'contract_form' && a.saved) onShowContract(a.saved.saleId, a.saved.customerId); }}
                   onSendContract={() => sendContract(m.id, a)}
                   onDeleteContract={() => deleteContract(m.id, a)}
                   onSendDoc={() => sendDoc(m.id, a)}

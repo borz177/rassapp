@@ -1,3 +1,4 @@
+import {requiresResultCheck} from '../src/aiWorkflowStatus';
 import React, { useState } from 'react';
 import AccountingAuditCard from './AccountingAuditCard';
 import type {AuditSummary} from '../src/accountingAudit';
@@ -20,13 +21,13 @@ export type SendState = 'busy' | 'done' | 'error';
 export type AIAction =
   | { id: string; kind: 'accounting_audit'; title: string; report: AuditSummary }
   | { id: string; kind: 'watchlist_prepare'; title: string; customerId: string; summary: string; watchlistReason?: WatchlistReasonDraft }
-  | { id: string; kind: 'choices'; title: string; options: { label: string; ref?: string }[]; watchlistReason?: WatchlistReasonDraft; state?: 'done'; chosen?: number }
+  | { id: string; kind: 'choices'; title: string; options: { label: string; ref?: string; description?: string }[]; watchlistReason?: WatchlistReasonDraft; state?: 'done'; chosen?: number }
   | { id: string; kind: 'confirm'; tool: string; title: string; summary: string; contractId?: string; overLimit?: number; always?: boolean; checkPhone?: string;
       /** Сумма прочитана с фото чека — сверить */
       fromPhoto?: boolean;
-      state?: 'busy' | 'done' | 'error' | 'cancelled' | 'undoing' | 'undone'; result?: string; undoable?: boolean;
+      state?: 'busy' | 'done' | 'error' | 'cancelled' | 'undoing' | 'undone'; queued?: boolean; result?: string; undoable?: boolean;
       undoResult?: string; receipt?: SendState; receiptResult?: string }
-  | { id: string; kind: 'done'; tool: string; title: string; summary: string; contractId?: string; ok: boolean; result: string; undoable?: boolean;
+  | { id: string; kind: 'done'; tool: string; title: string; summary: string; contractId?: string; queued?: boolean; ok: boolean; result: string; undoable?: boolean;
       state?: 'undoing' | 'undone'; undoResult?: string; receipt?: SendState; receiptResult?: string }
   | { id: string; kind: 'contract_form'; title: string; draft: any; auto?: boolean; overLimit?: number; checkPhone?: string;
       state?: 'done' | 'saving' | 'saved' | 'failed' | 'deleting' | 'deleted';
@@ -49,7 +50,7 @@ export type AIAction =
   | { id: string; kind: 'open_view'; title: string; summary?: string; view: 'whatsapp' }
   /** Шаблон договора, собранный из фото образца: кнопка открывает его в конструкторе (не сохранён) */
   | { id: string; kind: 'template_draft'; title: string; summary: string; template: any; warnings?: string[]; state?: 'done' }
-  | { id: string; kind: 'send_doc'; title: string; summary: string; doc: 'contract' | 'receipt'; saleId: string; auto?: boolean;
+  | { id: string; kind: 'send_doc'; title: string; summary: string; doc: 'contract' | 'receipt'; saleId: string; auto?: boolean; needsReview?: boolean; queued?: boolean;
       state?: 'busy' | 'done' | 'error' | 'cancelled'; result?: string };
 
 const fmt = (n: any) => (Number(n) ? `${Math.round(Number(n)).toLocaleString('ru-RU')} ₽` : '—');
@@ -162,7 +163,7 @@ const AIActionCard: React.FC<Props> = (p) => {
                       : stale
                         ? 'bg-white/60 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500'
                         : 'bg-white dark:bg-slate-800 border-violet-300 dark:border-violet-500/40 text-violet-700 dark:text-violet-200 hover:bg-violet-50 dark:hover:bg-violet-500/10'}`}>
-              {o.label}
+              <span className="block font-medium">{o.label}</span>{o.description&&<span className="mt-0.5 block max-w-64 text-[11px] leading-relaxed opacity-75">{o.description}</span>}
             </button>
           );
         })}
@@ -297,6 +298,7 @@ const AIActionCard: React.FC<Props> = (p) => {
 
   if (a.kind === 'send_doc') {
     const Icon = a.doc === 'receipt' ? Receipt : FileText;
+    const needsReview=a.needsReview||a.state==='error'&&requiresResultCheck(a.result);
     return (
       <div className={shell}>
         {title}
@@ -304,7 +306,7 @@ const AIActionCard: React.FC<Props> = (p) => {
         {a.state === 'done' && <p className={okLine}>✓ {a.result}</p>}
         {a.state === 'cancelled' && <p className={mutedLine}>Не отправлено</p>}
         {a.state === 'error' && <p className={errLine}>{a.result}</p>}
-        {(!a.state || a.state === 'error' || a.state === 'busy') && (
+        {needsReview?<button type="button" onClick={p.onShowContract} className={`${secondary} mt-3`}>Открыть договор</button>:(!a.state || a.state === 'error' || a.state === 'busy') && (
           <div className="mt-3 flex gap-2">
             <button onClick={p.onSendDoc} disabled={a.state === 'busy'} className={primary}>
               <Send size={16} /> {a.state === 'busy' ? 'Отправляем…' : a.state === 'error' ? 'Ещё раз' : 'Отправить'}

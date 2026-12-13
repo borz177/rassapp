@@ -1,10 +1,12 @@
+import {customerPaymentSchedule} from '../shared/customerPortal.js';
+import {canManageCustomerPortal} from '../shared/customerPortalAccess.js';
 import GuarantorCard from './GuarantorCard';
 import CopyablePhone from './CopyablePhone';
 import { isContractSigningEnabled } from '../shared/contractSigning.js';
 import React, { useState, useMemo, useEffect, useRef, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import SaleActionsMenu from './SaleActionsMenu';
-import { FileText, MessageCircle, Printer, UserX, History, ChevronRight, MessageSquarePlus } from 'lucide-react';
+import { FileText, MessageCircle, Printer, UserX, History, ChevronRight, MessageSquarePlus, Link2 } from 'lucide-react';
 import GlassSheet, { SheetToggle } from './GlassSheet';
 import { appConfirm } from '../src/dialogs';
 import { toast } from '../src/toast';
@@ -22,6 +24,7 @@ import { api, API_URL } from '../services/api';
 import { printContract } from './contractPrint';
 import type {SaleGuarantorData} from '../src/saleGuarantor';
 const GuarantorFormSheet = lazy(() => import('./GuarantorFormSheet'));
+const CustomerPortalSheet=lazy(()=>import('./CustomerPortalSheet'));
 const CustomerHistoryPage=lazy(()=>import('./CustomerHistoryPage'));
 
 const WatchlistQuickAddSheet = lazy(() => import('./WatchlistQuickAddSheet'));
@@ -96,6 +99,7 @@ const CustomerDetails: React.FC<CustomerDetailsProps> = ({
     const [showBlockedDeleteModal, setShowBlockedDeleteModal] = useState(false);
     const [showActionsMenu, setShowActionsMenu] = useState(false);
     const [showReportPreview, setShowReportPreview] = useState(false);
+    const [showPortal,setShowPortal]=useState(false);
     const [showCommunicationHistory,setShowCommunicationHistory]=useState(false);
     const communicationRecords=useMemo(()=>customerRecords.filter(r=>r.customerId===customer.id),[customerRecords,customer.id]);
     const [editingGuarantor, setEditingGuarantor] = useState<'first'|'second'|null>(null);
@@ -416,34 +420,7 @@ ${customer.name}!
             return { paidPayments, paymentSchedule: [], totalDiscounts, totalRealPaid };
         }
 
-        const totalAllocated = selectedSale.paymentPlan
-            .filter(p => p.isPaid && p.isRealPayment !== true)
-            .reduce((sum, p) => sum + p.amount, 0);
-
-        let surplus = Math.max(0, totalRealPaid - totalAllocated);
-
-        const scheduled = selectedSale.paymentPlan
-            .filter(p => !p.isPaid && p.isRealPayment !== true)
-            .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-
-        // 🔒 Порог отсечения — 1 ₽ от НЕокруглённого остатка, а не «больше копейки» от
-        // округлённого. Суммы платежей — это доли вроде 91 000 / 3 = 30 333,33, поэтому при
-        // приёме округлённых рублей на каждом платеже копится остаток в копейки. Раньше он
-        // проходил фильтр и после второго-третьего платежа вылезал строкой «1 ₽» по месяцу,
-        // который пользователь только что оплатил ровно той суммой, что показывал график.
-        // Такой остаток — артефакт округления, а не долг (на проде так висело 20 договоров).
-        const scheduleForDisplay = scheduled
-            .map(p => {
-                const amountDue = p.amount;
-                const covered = Math.min(amountDue, surplus);
-                surplus = Math.max(0, surplus - covered);
-                return { payment: p, amountToPay: amountDue - covered };
-            })
-            .filter(x => x.amountToPay >= 1)
-            .map(({ payment, amountToPay }) => ({
-                ...payment,
-                amountToPay: appSettings.showCents !== false ? amountToPay : Math.round(amountToPay),
-            }));
+        const scheduleForDisplay = customerPaymentSchedule(selectedSale, appSettings.showCents);
 
         return { paidPayments, paymentSchedule: scheduleForDisplay, totalDiscounts, totalRealPaid };
     }, [selectedSale, appSettings.showCents]);
@@ -946,6 +923,8 @@ ${customer.name}!
                         </svg>
                     </button>
 
+                    {canManageCustomerPortal(user)&&!customer.id.startsWith('system_')&&<button type="button" onClick={()=>setShowPortal(true)} className="flex min-h-16 w-full items-center gap-3 rounded-xl border border-slate-100 bg-white p-4 text-left shadow-sm transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"><span className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300"><Link2 size={20}/></span><span className="flex-1 text-sm font-semibold text-slate-800 dark:text-white">Кабинет клиента</span><ChevronRight size={18} className="text-slate-400"/></button>}
+
                     {user?.role!=='investor'&&<section aria-label="История общения" className="overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800">
                       <button type="button" aria-label="История общения" onClick={()=>setShowCommunicationHistory(true)} className="flex min-h-16 w-full items-center gap-3 p-4 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-700">
                         <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300"><History size={20} aria-hidden="true"/></span>
@@ -956,6 +935,7 @@ ${customer.name}!
 
                 </div>
             )}
+            {showPortal&&canManageCustomerPortal(user)&&<Suspense fallback={null}><CustomerPortalSheet key={(user?.id||'')+':'+customer.id} customer={customer} context={{sales,customers,appSettings,user,contractTemplatesAllowed}} onClose={()=>setShowPortal(false)}/></Suspense>}
             {activeTab === 'HISTORY' && (
                 <div className="space-y-3 pt-2">
                     <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-4">

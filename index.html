@@ -227,7 +227,7 @@
          приложение готово; те же классы затем отрисовывает SplashScreen.tsx. -->
     <div id="static-splash" class="splash-screen">
       <div class="splash-brand">
-        <img src="/splash.png" alt="" class="splash-logo" width="104" height="104" />
+        <img id="static-splash-logo" data-src="/splash.png" alt="" class="splash-logo" width="104" height="104" />
         <div style="text-align: center;">
           <h1 class="splash-title">FinUchet</h1>
           <p class="splash-subtitle">Учёт рассрочек и платежей</p>
@@ -238,6 +238,18 @@
            (плагин inject-app-version в vite.config.ts) -->
       <span class="splash-version">{{APP_VERSION}}</span>
     </div>
+
+    <script>
+      (function () {
+        var logo = document.getElementById('static-splash-logo');
+        if (/^\/my\/?$/.test(location.pathname)) {
+          if (logo) logo.remove();
+          document.querySelector('.splash-title').textContent = 'Моя рассрочка';
+          document.querySelector('.splash-subtitle').textContent = 'Остаток и график платежей';
+          document.querySelector('.splash-version').remove();
+        } else if (logo) logo.src = logo.getAttribute('data-src');
+      })();
+    </script>
 
     <div id="root"></div>
     <script type="module" src="/index.tsx"></script>

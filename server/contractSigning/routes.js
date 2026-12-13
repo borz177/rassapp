@@ -57,7 +57,8 @@ function registerContractSigningRoutes(app,{pool,auth,checkEmployeeWriteAccess,g
     res.json(await signing.create({owner,saleId:req.params.saleId,source,number:req.body.number,operationKey:req.body.operationKey,pdf:req.file.buffer,sendWhatsApp}));
   }));
   router.get('/requests/:id/:kind(original|signed)',auth,action(async(req,res)=>{
-    const owner=await accessId(req,req.params.id),doc=await signing.ownerDocument(owner,req.params.id,req.params.kind);
+    const owner=await accessId(req,req.params.id),doc=await signing.ownerDocument(owner,req.params.id,req.params.kind,req.get('if-none-match'));
+    if(doc.etag)res.set('ETag',doc.etag);if(doc.notModified)return res.status(304).end();
     res.type('application/pdf').set('Content-Disposition',`attachment; filename="contract-${req.params.kind}.pdf"`).send(doc.bytes);
   }));
   router.post('/requests/:id/revoke',auth,action(async(req,res)=>res.json(await signing.revoke(await accessId(req,req.params.id),req.params.id,req.body?.signerRole==='guarantor'?'guarantor':'buyer'))));

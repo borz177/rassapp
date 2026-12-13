@@ -12,6 +12,8 @@ const actionState = actions => {
   if (actions.some(a => a.kind === 'done' && a.ok === true && !a.queued)) states.push('Действие выполнено. Результат — в карточке.');
   if (actions.some(a => a.kind === 'done' && a.queued)) states.push('Сообщение принято в очередь WhatsApp. Отправка клиенту ещё не подтверждена.');
   if (actions.some(a => a.kind === 'done' && a.ok !== true)) states.push('Часть действий не выполнена. Причина — в карточке.');
+  const steps=require('./workflowResults').stepsFor(actions);
+  if(steps.length>1)return require('./workflowResults').summary(steps);
   return states.join('\n');
 };
 const guardActionReply = ({ text, actions, claimsDone, promisesAction, hasPastActions = false }) => {
@@ -27,7 +29,7 @@ const guardActionReply = ({ text, actions, claimsDone, promisesAction, hasPastAc
 // Пассивное «платёж записан» тоже утверждает успех новой команды. При чтении
 // истории («какой платёж проведён вчера?») это правило не применяется.
 const claimsRecordedAction = (text, request) => /запиши|добавь|прими|удали|отправь|оформи|измени|проведи/iu.test(request)
-  && /(?:плат[её]ж|расход|доход|задача|напоминание|сообщение|договор)\s+(?:успешно\s+)?(?:записан[ао]?|добавлен[ао]?|провед[её]н[ао]?|отправлен[ао]?|оформлен[ао]?|удал[её]н[ао]?)(?=$|[^\p{L}])/iu.test(text);
+  && /(?:плат[её]ж|расход|доход|задача|напоминание|сообщение|чек|документ|договор)\s+(?:успешно\s+)?(?:записан[ао]?|добавлен[ао]?|провед[её]н[ао]?|отправлен[ао]?|оформлен[ао]?|удал[её]н[ао]?)(?=$|[^\p{L}])/iu.test(text);
 
 // Только явный вопрос владельца о своих вложениях без названного периода/счёта.
 // Не перехватываем инвестора, расчёт прибыли, прогноз и «сколько вложил Хасан».

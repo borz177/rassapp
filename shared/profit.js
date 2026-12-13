@@ -841,7 +841,7 @@ export const poolMonthlyReport = (account, investors, sales, expenses, month, no
         issues.push('Проверьте условия распределения: суммы не сходятся.');
     const entryDateAdjustments = (account.poolAccounting.entryDateAdjustments || []).filter(adjustment => {
         const time = poolTime(adjustment.date);
-        return time >= from && time < end && time <= to && adjustment.months.length;
+        return !adjustment.supersededBy && time >= from && time < end && time <= to && adjustment.months.length;
     });
     const corrected = entryDateAdjustments.length ? {
         allocations: applyEntryDateParts(allocations, entryDateAdjustments, 'parts'),

@@ -1,3 +1,4 @@
+import { undoPoolPayment, deletePoolContract } from './src/poolPaymentUndo';
 import type { AccountingAuditRequest } from './src/accountingAudit';
 import type {CustomerRecord} from './types';
 import {customerRecordContent,filterCustomerRecords} from './shared/customerRecords.js';
@@ -889,6 +890,7 @@ useEffect(() => {
             console.error("❌ Failed to parse local user", e);
             localStorage.removeItem('user');
             localStorage.removeItem('token');
+            window.dispatchEvent(new Event('finuchet-session-cleared'));
         }
     }
 
@@ -2333,6 +2335,15 @@ const handleDeleteSale = async (saleId: string) => {
     throw new Error('Договор не найден.');
   }
 
+  const monthlyPool = accounts.find(a => a.poolAccounting?.version === 1
+    && (a.id === sale.accountId || sale.funding?.some(f => f.accountId === a.id)));
+  if (monthlyPool && !isEmployee) {
+    const result = await deletePoolContract(monthlyPool.id, saleId);
+    if (!result) throw Object.assign(new Error('Удаление отменено.'), { code: 'CANCELLED' });
+    handlePoolChanged(result.changed);
+    return;
+  }
+
   const installmentPayments = sale.paymentPlan.filter(p => p.isPaid && p.isRealPayment !== false);
   const installmentAmount = installmentPayments.reduce((sum, p) => sum + Number(p.amount), 0);
 
@@ -2693,6 +2704,10 @@ const handlePoolChanged = (changed: any) => {
   for(const item of changed.investors || []) updateList(setInvestors,item,undefined,'investors');
   for(const item of changed.sales || []) updateList(setSales,item,undefined,'sales');
   for(const item of changed.expenses || []) updateList(setExpenses,item,undefined,'expenses');
+  for(const item of changed.products || []) updateList(setProducts,item,undefined,'products');
+  for(const id of changed.deleted?.sales || []) removeFromList(setSales,id);
+  for(const id of changed.deleted?.expenses || []) removeFromList(setExpenses,id);
+  for(const id of changed.deleted?.stockMovements || []) removeFromList(setStockMovements,id);
 };
 const handleAddInvestor = async (
   name: string,
@@ -4144,6 +4159,18 @@ const handleAddAccount = async (name: string, type: Account['type'] = 'CUSTOM', 
             const discountAmount = (payment as any).discountAmount || 0;
             const amountToRestore = payment.amount + discountAmount;
 
+            const monthlyPool = accounts.find(a => a.poolAccounting?.version === 1
+                && (a.id === sale.accountId || sale.funding?.some(f => f.accountId === a.id)));
+            if (monthlyPool && !isEmployee) {
+                try {
+                    const result = await undoPoolPayment(monthlyPool.id, saleId, paymentId);
+                    if (result) handlePoolChanged(result.changed);
+                } catch (error: any) {
+                    alert(`Не удалось отменить платёж: ${friendlyError(error, 'неизвестная ошибка')}`);
+                }
+                return;
+            }
+
             const planWithoutPayment: Payment[] = sale.paymentPlan.filter((p: Payment) => p.id !== paymentId);
 
             // 🔒 remainingAmount и isPaid плановых платежей пересчитываются единой функцией
@@ -4404,7 +4431,7 @@ const handleQuickAddCustomer = async (data: NewCustomerData) => {
   const assistantWhatsApp = (user?.whatsapp_settings?.enabled ? user.whatsapp_settings : appSettings.whatsapp) || undefined;
 
   /** PDF договора или чека клиенту в WhatsApp — тот же лист, что печать */
-  const sendDocumentFromAssistant = async (saleId: string, kind: 'contract' | 'receipt', opts: { fresh?: boolean } = {}): Promise<{ ok: boolean; text: string }> => {
+  const sendDocumentFromAssistant = async (saleId: string, kind: 'contract' | 'receipt', opts: { fresh?: boolean } = {}): Promise<{ ok: boolean; text: string; queued?: boolean }> => {
     if (!assistantWhatsApp?.enabled) return { ok: false, text: 'WhatsApp не подключён — Настройки → WhatsApp.' };
     try {
       // Чек сразу после платежа: сначала подтянуть сам платёж
@@ -4430,7 +4457,7 @@ const handleQuickAddCustomer = async (data: NewCustomerData) => {
       const phone = normalizePhoneForWhatsApp(customer?.phone) || digits;
       const sent = await sendWhatsAppDocument(assistantWhatsApp, phone, blob, fileName);
       return sent
-        ? { ok: true, text: `${sent === 'queued' ? 'Документ в очереди WhatsApp' : 'Отправлено в WhatsApp'}: ${fileName.replace(/\.pdf$/i, '')}` }
+        ? { ok: true, queued:sent==='queued', text: `${sent === 'queued' ? 'Документ в очереди WhatsApp' : 'Отправлено в WhatsApp'}: ${fileName.replace(/\.pdf$/i, '')}` }
         : { ok: false, text: 'WhatsApp не принял файл — проверьте подключение в настройках.' };
     } catch (e: any) {
       if (isStaleBundleError(e)) { reloadForNewBuild(); return { ok: false, text: 'Приложение обновилось — повторите.' }; }
@@ -5156,6 +5183,7 @@ if (!user && !showSplash) {
         appSettings={appSettings}
         onLogout={() => afterPushForgotten(() => {
           localStorage.removeItem('token');
+          window.dispatchEvent(new Event('finuchet-session-cleared'));
           localStorage.removeItem('user');
           localStorage.removeItem(SESSION_USER_KEY);
           setUser(null);
@@ -5776,6 +5804,7 @@ if (!user && !showSplash) {
                 const doLogout = () => afterPushForgotten(() => {
                   localStorage.removeItem('user');
                   localStorage.removeItem('token');
+                  window.dispatchEvent(new Event('finuchet-session-cleared'));
                   localStorage.removeItem(SESSION_USER_KEY);
                   setUser(null);
                 });

@@ -966,6 +966,17 @@ const createApiV1Router = ({ pool, checkContractLimit, planLimits, checkFeatureA
     ok(res, r);
   }));
 
+  router.get('/reports/threshold', requireScope('read'), route(async (req, res) => {
+    const { metric, threshold, accountId, from, to } = req.query;
+    if (Object.keys(req.query).some(k => !['metric','threshold','accountId','from','to'].includes(k)) || [metric,threshold,accountId,from,to].some(v => v != null && typeof v !== 'string')) return fail(res, 400, CODES.VALIDATION, 'Проверьте параметры исторического отчёта.');
+    const rows = (await pool.query("SELECT type,data FROM data_items WHERE user_id=$1 AND type=ANY($2::text[])", [tenant(req),['accounts','sales','expenses','retailSales','investors','settings']])).rows;
+    const of = type => rows.filter(r => r.type === type).map(r => r.data);
+    await domain.ready;
+    const result = require('../ai/historicalBalance').balanceThreshold({accounts:of('accounts'),sales:of('sales'),expenses:of('expenses'),retailSales:of('retailSales'),investors:of('investors'),withoutDownPayment:!!of('settings')[0]?.collectedWithoutDownPayment,metric,threshold,accountId,from,to});
+    if (result.error) return fail(res,400,CODES.VALIDATION,result.error);
+    ok(res,result);
+  }));
+
   router.get('/reports/monthly', requireScope('read'), route(async (req, res) => {
     const userId = tenant(req);
     const [sales, expenses, investors, settingsRows] = await Promise.all([

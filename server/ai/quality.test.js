@@ -104,3 +104,32 @@ test('новые правила: только два подтверждённы�
     assert.deepEqual((await pool.query('SELECT status,cases,kinds FROM ai_lessons')).rows,[{status:'proposed',cases:2,kinds:'honesty_fix'}]);
   }finally{if(pool)await pool.end();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end();}
 });
+
+test('старые московские TIMESTAMP мигрируют один раз; новые события не сдвигаются в UTC-сессии',{skip:!local},async()=>{
+  const {Pool}=require('pg'),admin=new Pool({connectionString:url}),schema=`quality_tz_${crypto.randomBytes(6).toString('hex')}`;let pool;
+  try{
+    await admin.query(`CREATE SCHEMA ${schema}`);pool=new Pool({connectionString:url,options:`-c search_path=${schema} -c timezone=UTC`});
+    await pool.query(`CREATE TABLE users(id text PRIMARY KEY);
+      CREATE TABLE ai_signals(id bigserial PRIMARY KEY,user_id text,kind text NOT NULL,tool text,question text,answer text,detail text,reviewed boolean DEFAULT false,created_at TIMESTAMP NOT NULL DEFAULT NOW());
+      CREATE TABLE ai_lessons(id bigserial PRIMARY KEY,rule text,why text,kinds text,cases int DEFAULT 0,status text DEFAULT 'proposed',created_at TIMESTAMP DEFAULT NOW(),decided_at TIMESTAMP);
+      CREATE TABLE ai_quality_settings(id int PRIMARY KEY,auto_apply boolean DEFAULT false,last_review_at TIMESTAMP);
+      INSERT INTO ai_signals(kind,created_at) VALUES('model_fallback','2026-12-09 21:15:00');
+      INSERT INTO ai_lessons(rule,created_at,decided_at) VALUES('Тест','2026-12-09 21:15:00','2026-12-09 22:15:00');
+      INSERT INTO ai_quality_settings VALUES(1,false,'2026-12-09 21:15:00');`);
+    for(let i=0;i<2;i++){
+      const quality=require('./quality')({pool}),r=await quality.report();
+      assert.equal(r.recent[0].created_at.toISOString(),'2026-12-09T18:15:00.000Z');
+      assert.equal(r.lessons[0].decided_at.toISOString(),'2026-12-09T19:15:00.000Z');
+      assert.equal(r.lastReviewAt.toISOString(),'2026-12-09T18:15:00.000Z');
+      assert.equal((await pool.query("SELECT data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name='ai_signals' AND column_name='created_at'",[schema])).rows[0].data_type,'timestamp with time zone');
+    }
+    const quality=require('./quality')({pool});await pool.query("INSERT INTO users VALUES('test')");
+    const before=Date.now();
+    await require('./conversations').turnContext.run({id:'turn-test',userId:'test'},()=>quality.trackReply(async()=>{
+      quality.signal('test','request_error',{diagnostics:{model:'google/test',httpStatus:502,requestId:'gen-safe',secret:'do-not-save'}});return {reply:'Ответ'};
+    })({user:{id:'test'}}));
+    await quality.flush();const r=(await quality.report()).recent[0];
+    assert.equal(r.turn_id,'turn-test');assert.equal(r.diagnostics.secret,undefined);assert.equal(r.diagnostics.model,'google/test');
+    assert(Math.abs(new Date(r.created_at).getTime()-before)<3000);
+  }finally{if(pool)await pool.end();await admin.query(`DROP SCHEMA ${schema} CASCADE`);await admin.end();}
+});

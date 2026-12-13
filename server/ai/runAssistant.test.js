@@ -128,3 +128,10 @@ test('ЧС: поиск по полному ФИО распознаётся от�
   assert.equal(watchlistIntent({text:'Проверь баланс'}),null);
   assert.equal(watchlistIntent({text:'Проверь Иванова и Петрова в ЧС'}).unsupported,true);
 });
+
+test('рабочий контекст, распознанный паспорт и итог запроса не теряются в общем обработчике',async()=>{
+  const context={version:1,updatedAt:Date.now(),task:{name:'balance_threshold_pending',args:{threshold:1000000}}};
+  const passportDocuments=[{name:'Тест',passportSeries:'0012',passportNumber:'003456'}];
+  const s=setup({assistant:{reply:async()=>({reply:'Уточните',actions:[],workContext:context,passportDocuments,responseOutcome:'verified_report',usage:{}})}});
+  const r=await s.run({userId:'u'});assert.deepEqual(r.workContext,context);assert.deepEqual(r.passportDocuments,passportDocuments);assert.equal(r.responseOutcome,'verified_report');
+});

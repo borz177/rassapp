@@ -47,6 +47,7 @@ export const PLAN_CATALOG: PlanCatalogItem[] = [
     features: [
       '5 инвесторов',
       'Печать договоров (PDF)',
+      'Кабинет клиента по персональной ссылке',
       'До 500 активных договоров',
     ],
     featured: true,

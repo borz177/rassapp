@@ -41,6 +41,7 @@ const createConversations = pool => {
     const clients = new Map((await pool.query('SELECT id,status,result FROM ai_client_actions WHERE user_id=$1 AND id=ANY($2::text[])',[userId,ids])).rows.map(a=>[a.id,a]));
     const note = a => {
       const record = ledger.get(a.id) || clients.get(a.id);
+      if(record?.status==='done'&&record.result?.queued)return '[Принято в очередь WhatsApp. Отправка клиенту ещё не подтверждена. Повторно не отправлять.]';
       if (record?.status === 'done') return `[Выполнено: ${record.result?.text || a.title}${record.result?.saleId ? `; договор ${record.result.saleId}` : ''}]`;
       if (record?.status === 'undone') return `[Отменено: ${record.undo_result?.text || a.title}]`;
       if (record && record.status !== 'pending') return `[Не повторять без проверки: ${a.title}; состояние ${record.status}]`;
@@ -75,15 +76,18 @@ const createConversations = pool => {
     if (latest && messages.length) {
       const sourceId = latest.result?.workflowContext?.turnId || latest.id;
       const source = finished.find(r=>r.id===sourceId)
-        || (await pool.query('SELECT status,result FROM ai_turns WHERE user_id=$1 AND thread_id=$2 AND id=$3',[userId,threadId,sourceId])).rows[0]
+        || (await pool.query('SELECT status,result,created_at FROM ai_turns WHERE user_id=$1 AND thread_id=$2 AND id=$3',[userId,threadId,sourceId])).rows[0]
         || {status:'failed'};
       const records = [...ledger.values()].filter(r=>r.turn_id === sourceId);
       const cards = source.result?.actions || [];
       records.push(...cards.map(a=>clients.get(a.id) || ledger.get(a.id)).filter(Boolean));
       records.push(...(latest.result?.workflowContext?.actionIds || []).map(id=>clients.get(id) || ledger.get(id)).filter(Boolean));
       const uncertain = records.some(r=>['executing','undoing','uncertain','running'].includes(r.status));
+      const steps=require('./workflowResults').stepsFor(cards,records);
+      const fresh=source.created_at&&Date.now()-new Date(source.created_at).getTime()<15*60*1000;
+      const resumable=fresh&&!uncertain?cards.filter(a=>a.kind==='send_doc'&&steps.some(s=>s.id===a.id&&s.status==='pending')).map(a=>({...a,auto:false,expiresAt:new Date(new Date(source.created_at).getTime()+15*60*1000).toISOString()})):[];
       messages[messages.length-1].workflowContext = {
-        turnId:sourceId,
+        turnId:sourceId,steps,resumable,expired:!fresh,queued:steps.some(s=>s.status==='queued'),
         actionIds:[...new Set([...cards.map(a=>a.id),...records.map(r=>r.id)])],
         status:source.status,
         uncertain,
@@ -100,7 +104,7 @@ const createConversations = pool => {
     const [list, focus] = await Promise.all([rows(userId, threadId), memory.visibleFocus(userId, threadId)]);
     return { threadId, focus, messages: list.flatMap(r => [
       { id: r.id, role: 'user', text: r.question, ...(r.result?.heard ? { heard: r.result.heard } : {}), note: r.channel === 'alice' ? 'Запрос с колонки Алиса' : undefined },
-      { id: `reply_${r.id}`, role: 'assistant', text: r.result?.reply || (r.status === 'running' ? `Задача выполняется: ${r.step || 'обработка запроса'}` : 'Запрос прервался. Проверьте журнал действий перед повтором.'),
+      { id: `reply_${r.id}`, role: 'assistant', ...(r.result?.reportContext?{reportContext:r.result.reportContext}:{}), text: r.result?.reply || (r.status === 'running' ? `Задача выполняется: ${r.step || 'обработка запроса'}` : 'Запрос прервался. Проверьте журнал действий перед повтором.'),
         actions: (r.result?.actions || []).map(a => ({ ...a, auto: false })), workflow: { id: r.id, status: r.status, step: r.step, plan: r.plan }, error: r.status === 'failed' },
     ]) };
   };
@@ -138,7 +142,7 @@ const createConversations = pool => {
           onStep: step => { args.onStep?.(step); void pool.query("UPDATE ai_turns SET step=$3,updated_at=NOW() WHERE user_id=$1 AND id=$2", [args.userId,id,String(step).slice(0,200)]).catch(() => {}); },
         }));
         const out = { ...result, requestId: id, threadId };
-        await pool.query("UPDATE ai_turns SET status='done',result=$3,step='Завершено',updated_at=NOW() WHERE user_id=$1 AND id=$2", [args.userId,id,JSON.stringify(out)]);
+        await pool.query("UPDATE ai_turns SET status='done',result=$3,step=$4,updated_at=NOW() WHERE user_id=$1 AND id=$2", [args.userId,id,JSON.stringify(out),({verified_report:'Отчёт получен',partial:'Частичный результат',service_unavailable:'Сервис ответов недоступен'})[out.responseOutcome] || 'Завершено']);
         return { ...out, focus: await memory.visibleFocus(args.userId, threadId) };
       } catch (e) {
         await pool.query("UPDATE ai_turns SET status='failed',step='Нужна проверка результата',updated_at=NOW() WHERE user_id=$1 AND id=$2", [args.userId,id]).catch(() => {});

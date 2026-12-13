@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { api, type AdminAiQuality } from '../services/api';
 import { friendlyError } from '../src/friendlyError';
+import { groupQualityCases } from '../src/aiQualityCases';
 import { toast } from '../src/toast';
 
 /** Сигналы сервера, проверки ответа и срабатывания защит. Новые правила
@@ -55,7 +56,7 @@ const AdminAIQuality: React.FC = () => {
 
   const proposed = (q?.lessons || []).filter(l => l.status === 'proposed');
   const active = (q?.lessons || []).filter(l => l.status === 'active');
-  const recent = (q?.recent || []).filter(r => (group === 'all' || groupOf(r.kind, q) === group) && (outcome === 'all' || (r.outcome || 'unknown') === outcome));
+  const recent = groupQualityCases<AdminAiQuality['recent'][number]>(q?.recent || []).filter(c => c.signals.some(r => (group === 'all' || groupOf(r.kind,q) === group) && (outcome === 'all' || (r.outcome || 'unknown') === outcome)));
 
   return (
     <div className="space-y-4">
@@ -138,6 +139,12 @@ const AdminAIQuality: React.FC = () => {
         ))}
       </div>
 
+      {!!q?.regressionScenarios?.length&&<details className="rounded-2xl border border-slate-100 bg-white p-4 dark:border-slate-700 dark:bg-slate-800">
+        <summary className="cursor-pointer text-sm font-semibold text-slate-800 dark:text-slate-100">Сценарии проверки · {q.regressionScenarios.length}</summary>
+        <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">Бесплатные проверки с тестовыми данными. Наличие сценария не означает успешную проверку рабочей модели.</p>
+        <ul className="mt-3 space-y-2 text-xs text-slate-600 dark:text-slate-300">{q.regressionScenarios.map(s=><li key={s.id}>{s.title}</li>)}</ul>
+      </details>}
+
       {!!q?.versions?.length && <details className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 p-4">
         <summary className="cursor-pointer text-sm font-semibold">История изменений правил</summary>
         <p className="mt-2 text-xs text-slate-500">Ненужное действующее правило можно отключить кнопкой «Убрать».</p>
@@ -173,30 +180,41 @@ const AdminAIQuality: React.FC = () => {
           </select>
           <span className="text-[11px] text-slate-400">Итог проверки ответа, не аудит финансовых операций.</span>
         </div>
-        <table className="w-full text-sm mt-2">
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
-            {recent.map((r, i) => (
-              <tr key={i} className="align-top">
-                <td className="px-4 py-2.5 whitespace-nowrap text-xs text-slate-400 tabular-nums">{when(r.created_at)}</td>
-                <td className="px-4 py-2.5 whitespace-nowrap">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    <span className={`w-2 h-2 rounded-full ${toneOf(r.kind, q)}`} />{q?.kinds[r.kind] || 'Другое событие'}
-                  </span>
-                  {r.tool && <div className="text-[11px] text-slate-400">{r.tool}</div>}
-                  <div className={`mt-1 text-[11px] ${r.outcome === 'corrected' ? 'text-emerald-600 dark:text-emerald-400' : r.outcome === 'failed' ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500 dark:text-slate-400'}`}>
-                    {q?.outcomeLabels?.[r.outcome || 'unknown'] || 'Итог не отслеживался'}
+        <p className="px-4 pt-2 text-[11px] text-slate-400">Запросов: {recent.length} · сигналов: {recent.reduce((n,c)=>n+c.signals.length,0)}. Внутри запроса показана вся цепочка проверок.</p>
+        <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-700">
+          {recent.map(c => {
+            const first=c.signals[c.signals.length-1],question=c.signals.find(r=>r.question)?.question;
+            return <details key={c.key} className="p-4">
+              <summary className="cursor-pointer text-sm text-slate-800 dark:text-slate-100">
+                <span className="mr-2 text-xs text-slate-400 tabular-nums">{when(first.created_at)}</span>
+                <span>{question ? `«${question}»` : 'Проверка ответа'}</span>
+                <span className="ml-2 text-xs text-slate-400">Сигналов: {c.signals.length}</span>
+              </summary>
+              <div className="mt-3 space-y-3">
+                {[...c.signals].reverse().map((r,i)=><div key={r.id || i} className="rounded-xl bg-slate-50 p-3 text-xs dark:bg-slate-900/50">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`h-2 w-2 rounded-full ${toneOf(r.kind,q)}`} />
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">{q?.kinds[r.kind] || 'Другое событие'}</span>
+                    <span className="text-slate-400 tabular-nums">{when(r.created_at)}</span>
+                    {r.tool && <span className="text-slate-500">{r.tool}</span>}
                   </div>
-                </td>
-                <td className="px-4 py-2.5 text-xs text-slate-600 dark:text-slate-300">
-                  {r.question && <div>«{r.question}»</div>}
-                  {r.answer && <div className="text-slate-400 mt-0.5">→ {r.answer}</div>}
-                  {r.detail && <div className="text-rose-500/80 mt-0.5">{r.detail}</div>}
-                </td>
-              </tr>
-            ))}
-            {!recent.length && <tr><td colSpan={3} className="px-4 py-6 text-center text-slate-400">В этой группе свежих сигналов нет</td></tr>}
-          </tbody>
-        </table>
+                  <p className={`mt-1 ${r.outcome==='corrected'?'text-emerald-600 dark:text-emerald-400':r.outcome==='failed'?'text-rose-600 dark:text-rose-400':'text-slate-500 dark:text-slate-400'}`}>{q?.outcomeLabels?.[r.outcome || 'unknown'] || 'Итог не отслеживался'}</p>
+                  {q?.regressionScenarios?.filter(s=>s.kinds.includes(r.kind)).map(s=><p key={s.id} className="mt-1 text-[11px] text-slate-400">Сценарий проверки: {s.title}</p>)}
+                  {r.answer && <p className="mt-1 text-slate-500 dark:text-slate-400">{r.answer}</p>}
+                  {r.detail && <p className="mt-1 text-slate-600 dark:text-slate-300">{r.detail}</p>}
+                  {(r.diagnostics && Object.keys(r.diagnostics).length>0 || r.turn_id) && <details className="mt-2 text-slate-500 dark:text-slate-400">
+                    <summary className="cursor-pointer">Технические данные</summary>
+                    <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 break-all">
+                      {r.turn_id && <><dt>Запрос</dt><dd>{r.turn_id}</dd></>}
+                      {Object.entries({model:'Модель',httpStatus:'HTTP',providerCode:'Код провайдера',requestId:'ID провайдера',finishReason:'Завершение',stage:'Этап'}).map(([key,label])=>r.diagnostics?.[key] != null ? <React.Fragment key={key}><dt>{label}</dt><dd>{String(r.diagnostics[key])}</dd></React.Fragment>:null)}
+                    </dl>
+                  </details>}
+                </div>)}
+              </div>
+            </details>;
+          })}
+          {!recent.length && <p className="px-4 py-6 text-center text-sm text-slate-400">В этой группе свежих сигналов нет</p>}
+        </div>
       </div>
     </div>
   );

@@ -1,3 +1,4 @@
+const {customerPortalPlanAllowed,canManageCustomerPortal}=require('../shared/customerPortalAccess.js');
 // В проде переменные лежат в /var/www/env/rassapp.env; локально (Windows/dev) такого пути нет —
 // в этом случае просто откатываемся к обычному поиску .env рядом с проектом (server/.env).
 require('dotenv').config(
@@ -96,14 +97,14 @@ const getTargetUserId = (user) => {
 // рубеж (ч. 3 ст. 12 152-ФЗ), и с этого сервера он отвечает — зарубежные модели
 // (OpenRouter, Google, Anthropic) с адреса в Москве отвечают 403.
 const PLAN_LIMITS = {
-  TRIAL:        { contracts: 1000,  investors: 1,  employees: 0,  whatsapp: false, ai: false,  suppliers: true, investorPools: true, notifications: true,  tasks: true , shop: true , contractTemplates: true , api: true  },
+  TRIAL:        { customerPortal: customerPortalPlanAllowed('TRIAL'), contracts: 1000,  investors: 1,  employees: 0,  whatsapp: false, ai: false,  suppliers: true, investorPools: true, notifications: true,  tasks: true , shop: true , contractTemplates: true , api: true  },
   // contractsCountAll — на «Старте» лимит на все договоры за всё время, а не только на
   // договоры в работе (как на «Стандарте»). Зеркало — src/contractLimit.ts.
-  START:        { contracts: 100, contractsCountAll: true, investors: 1,  employees: 0,  whatsapp: false, ai: false, suppliers: false, investorPools: false, notifications: false, tasks: false , shop: false , contractTemplates: false, api: false },
+  START:        { customerPortal: customerPortalPlanAllowed('START'), contracts: 100, contractsCountAll: true, investors: 1,  employees: 0,  whatsapp: false, ai: false, suppliers: false, investorPools: false, notifications: false, tasks: false , shop: false , contractTemplates: false, api: false },
   // whatsapp — встроенный способ; Green API тарифом не ограничен
-  STANDARD:     { contracts: 500, investors: 5,  employees: 0,  whatsapp: false,  ai: false, suppliers: false, investorPools: false, notifications: true,  tasks: false , shop: false , contractTemplates: true , api: false },
-  BUSINESS:     { contracts: -1,  investors: -1, employees: -1, whatsapp: true,  ai: true,   suppliers: false, investorPools: false, notifications: true,  tasks: true  , shop: false , contractTemplates: true , api: true  },
-  BUSINESS_PRO: { contracts: -1,  investors: -1, employees: -1, whatsapp: true,  ai: true,   suppliers: true,  investorPools: true,  notifications: true,  tasks: true  , shop: true , contractTemplates: true , api: true  },
+  STANDARD:     { customerPortal: customerPortalPlanAllowed('STANDARD'), contracts: 500, investors: 5,  employees: 0,  whatsapp: false,  ai: false, suppliers: false, investorPools: false, notifications: true,  tasks: false , shop: false , contractTemplates: true , api: false },
+  BUSINESS:     { customerPortal: customerPortalPlanAllowed('BUSINESS'), contracts: -1,  investors: -1, employees: -1, whatsapp: true,  ai: true,   suppliers: false, investorPools: false, notifications: true,  tasks: true  , shop: false , contractTemplates: true , api: true  },
+  BUSINESS_PRO: { customerPortal: customerPortalPlanAllowed('BUSINESS_PRO'), contracts: -1,  investors: -1, employees: -1, whatsapp: true,  ai: true,   suppliers: true,  investorPools: true,  notifications: true,  tasks: true  , shop: true , contractTemplates: true , api: true  },
 };
 
 
@@ -486,6 +487,7 @@ const FEATURE_DENIED_MESSAGES = {
   notifications: { msg: 'Уведомления доступны начиная с тарифа Стандарт.', hint: 'Оформите тариф Стандарт для доступа к уведомлениям о событиях.' },
   tasks: { msg: 'Задачи доступны на тарифах Бизнес и Бизнес Pro.', hint: 'Оформите тариф Бизнес для работы с задачами и поручениями сотрудникам.' },
   shop: { msg: 'Магазин и склад доступны только на тарифе Бизнес Pro.', hint: 'Оформите тариф Бизнес Pro для розничных продаж и учёта остатков.' },
+  customerPortal: { msg: 'Кабинет клиента доступен начиная с тарифа Стандарт.', hint: 'Оформите тариф Стандарт для доступа к кабинету клиента.' },
   contractTemplates: { msg: 'Вторая форма договора доступна начиная с тарифа Стандарт.', hint: 'Оформите тариф Стандарт, чтобы печатать полный бланк договора.' },
   api: { msg: 'API доступно на тарифах Бизнес и Бизнес Pro.', hint: 'Оформите тариф Бизнес, чтобы подключить сайт, бота или 1С к своим данным.' },
 };
@@ -572,7 +574,7 @@ const checkFeatureAccess = async (userId, featureKey) => {
     const effectivePlan = getEffectivePlan(subscription);
     const isExpired = effectivePlan !== subscription?.plan;
     const limits = PLAN_LIMITS?.[effectivePlan];
-    if (!limits?.[featureKey]) {
+    if (!limits?.[featureKey] || featureKey === 'customerPortal' && !canManageCustomerPortal({role:user.role,subscription})) {
       // Истёкшей подписке объясняем причину прямо, а не предлагаем тариф, который уже был оплачен
       const denied = isExpired
         ? SUBSCRIPTION_EXPIRED_MESSAGE
@@ -932,9 +934,9 @@ app.use(cors({
   origin: [...(process.env.ALLOWED_ORIGINS?.split(',') || ['https://rassrochka.pro']), IOS_APP_ORIGIN],
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'x-auth-token', 'x-api-key', 'x-ai-eval', 'x-watchlist-admin'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-auth-token', 'x-api-key', 'x-ai-eval', 'x-watchlist-admin', 'If-None-Match'],
   // Иначе iOS-приложение (другой origin) не увидит продлённый токен
-  exposedHeaders: ['x-renewed-token']
+  exposedHeaders: ['x-renewed-token', 'ETag']
 }));
 
 
@@ -957,6 +959,7 @@ app.use('/downloads', express.static(path.join(__dirname, 'downloads'), {
   }
 }));
 
+app.use('/api/customer-portal/public',express.json({limit:'4kb'}),(err,req,res,next)=>{if(err)return res.status(err.type==='entity.too.large'?413:400).json({error:'Проверьте персональную ссылку.'});next();});
 app.use(express.json({
   limit: '15mb',
   type: (req) => {
@@ -4388,6 +4391,7 @@ contractSigningService = require('./contractSigning/routes').registerContractSig
   directory: path.join(uploadDir, '..', 'contract-signing'),
   publicOrigin: process.env.PUBLIC_APP_ORIGIN || 'https://rassrochka.pro',
 });
+require('./customerPortal/routes').registerCustomerPortalRoutes(app,{pool,auth,getSubscriptionState,checkFeatureAccess,signing:contractSigningService,directory:process.env.CUSTOMER_PORTAL_DIRECTORY,publicOrigin:process.env.PUBLIC_APP_ORIGIN||'https://rassrochka.pro'});
 require('./pools/routes').registerPoolRoutes(app, { pool, auth, service: poolAccountingService });
 
 /**
@@ -4711,11 +4715,11 @@ app.get('/api/ai/assistant/history', auth, async (req, res) => {
       const client = clientLedger.get(action.id);
       if (client) {
         if (client.kind === 'contract_form') Object.assign(action,{state:client.status==='done'?'saved':'failed',result:client.result?.text || 'Операция уже начата. Проверьте результат.',saved:client.status==='done'?client.result:undefined});
-        else Object.assign(action,{state:client.status==='done'?'done':'error',result:client.result?.text || 'Операция уже начата. Проверьте результат.'});
+        else Object.assign(action,{state:client.status==='done'?'done':'error',...(client.kind==='send_doc'?{needsReview:client.status!=='done',queued:!!client.result?.queued}:{}),result:client.result?.text || 'Операция уже начата. Проверьте результат.'});
       }
       const entry = ledger.get(action.id);
       if (!entry) continue;
-      if (entry.status === 'done') Object.assign(action, { state: 'done', result: entry.result?.text, undoable: entry.result?.undoable });
+      if (entry.status === 'done') Object.assign(action, { state: 'done', result: entry.result?.text, queued:!!entry.result?.queued, undoable: entry.result?.undoable });
       else if (entry.status === 'undone') Object.assign(action, { state: 'undone', undoResult: entry.undo_result?.text, undoable: false });
       else if (['failed','stale','uncertain','cancelled'].includes(entry.status)) Object.assign(action, { state: 'error', result: entry.result?.text || 'Действие недоступно. Проверьте журнал операций.', undoable: false });
     }

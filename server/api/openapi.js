@@ -600,6 +600,18 @@ const openApiSpec = {
         responses: { 200: { description: 'Разбивка', content: { 'application/json': { schema: { type: 'object', properties: { data: { type: 'object' } } } } } }, ...errorResponses },
       },
     },
+    '/reports/threshold': {
+      get: {
+        tags: ['Отчёты'], summary: 'Когда показатель впервые достиг указанной суммы',
+        description: 'На конец дня по сохранившимся записям: деньги на счетах, долг клиентов или полученные платежи. Порог — не меньше суммы. При неполной истории complete=false, точная дата не подтверждается. Удалённые и прежние исправленные записи не восстанавливаются.',
+        parameters: [
+          {name:'metric',in:'query',required:true,schema:{type:'string',enum:['cash','debt','collected']}},
+          {name:'threshold',in:'query',required:true,schema:{type:'number',exclusiveMinimum:0,maximum:1e15}},
+          ...['accountId','from','to'].map(name=>({name,in:'query',schema:{type:'string'}})),
+        ],
+        responses: {200:{description:'Исторический порог',content:{'application/json':{schema:{type:'object',properties:{data:{type:'object'}}}}}},...errorResponses},
+      },
+    },
     '/reports/monthly': {
       get: {
         tags: ['Отчёты'], summary: 'Помесячно: собрано, прибыль, расходы, новые договоры',
@@ -695,6 +707,7 @@ const OPERATION_IDS = {
   'get /reports/forecast': 'getForecast',
   'get /reports/compare': 'comparePeriods',
   'get /reports/breakdown': 'salesBreakdown',
+  'get /reports/threshold': 'balanceThreshold',
   'get /reports/monthly': 'monthlyReport',
 };
 

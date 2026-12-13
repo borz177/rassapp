@@ -3,6 +3,7 @@ import {contractSigningApi} from '../../services/contractSigning';
 import {createSigningStatusCache} from '../signingStatusCache';
 import type {SigningRequest} from '../contractSigning';
 const cache=createSigningStatusCache({load:saleId=>contractSigningApi.status(saleId)});
+if(typeof window!=='undefined')window.addEventListener('finuchet-session-cleared',()=>cache.clear());
 export function useContractSigningStatus(saleId:string,sourceKey:string,userId:string,enabled:boolean){
   // Токен меняется при новом входе: сведения разных сессий никогда не смешиваются.
   const scope=JSON.stringify([userId,localStorage.getItem('token')||'']);

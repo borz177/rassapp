@@ -862,6 +862,7 @@ const handleActionClick = (e: React.MouseEvent, sale: Sale) => {
       setDeletingSale(null);
       setDeleteStage('idle');
     } catch (e: any) {
+      if (e?.code === 'CANCELLED') { setDeletingSale(null); setDeleteStage('idle'); return; }
       setDeleteError(e?.message || 'Не удалось удалить договор');
       setDeleteStage('idle');
     }

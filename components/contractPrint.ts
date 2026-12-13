@@ -115,7 +115,7 @@ export const printContract = async (ctx: PrintContractContext) => {
  * PDF клиенту: договор («Договор №… — ФИО.pdf») или чек об оплате
  * («Оплата — ФИО.pdf», тот же лист с внесёнными платежами).
  */
-export const contractPdfFile = async (ctx: PrintContractContext, kind: 'contract' | 'receipt'): Promise<{ blob: Blob; fileName: string; customer: Customer | undefined }> => {
+export const contractPdfFile = async (ctx: PrintContractContext, kind: 'contract' | 'receipt'): Promise<{ blob: Blob; fileName: string; customer: Customer | undefined; number: string | undefined }> => {
   const { template, data, number, customer } = contractDocument(ctx);
   const title = kind === 'receipt'
     ? paymentDocumentTitle(customer?.name)
@@ -124,5 +124,5 @@ export const contractPdfFile = async (ctx: PrintContractContext, kind: 'contract
   const fileName = kind === 'receipt'
     ? pdfFileName(paymentDocumentTitle(customer?.name))
     : contractFileName({ number, customerName: customer?.name });
-  return { blob, fileName, customer };
+  return { blob, fileName, customer, number };
 };

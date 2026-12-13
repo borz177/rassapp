@@ -11,6 +11,7 @@ test('ответ агента: неподтверждённые суммы не 
   const previous={base:process.env.OPENROUTER_BASE_URL,key:process.env.OPENROUTER_API_KEY};
   const model=http.createServer((req,res)=>{let b='';req.on('data',d=>b+=d);req.on('end',()=>{
     const body=JSON.parse(b);seen.push(body);const next=script.shift()||{content:''};
+    if(next.sseError){res.setHeader('Content-Type','text/event-stream');res.end('data: '+JSON.stringify({id:'gen-test',error:next.sseError})+'\n\ndata: [DONE]\n\n');return;}
     if(next.error){res.statusCode=next.status||502;res.end(JSON.stringify({error:{message:next.error}}));return;}
     const calls=next.tool?[{index:0,id:`call_${seen.length}`,type:'function',function:{name:next.tool,arguments:JSON.stringify(next.args||{})}}]:undefined;
     if(body.stream){res.setHeader('Content-Type','text/event-stream');res.end(`data: ${JSON.stringify({choices:[{delta:{content:next.content||'',tool_calls:calls}}],usage:{}})}\n\ndata: [DONE]\n\n`);}
@@ -126,6 +127,41 @@ test('ответ агента: неподтверждённые суммы не 
       const answer=await conversations.run({userId:'owner',requestId:'uncertain-repeat',sharedHistory:true,text:'Продолжи',mode:'auto'},args=>assistant.reply({...args,user,silent:true}));
       assert.match(answer.reply,/не подтверждён/);assert.equal(executions,1);assert.equal(seen.length,0);assert.deepEqual(answer.actions,[]);
       await conversations.clear('owner');
+    });
+    await t.test('контекст отчёта проходит через общую историю: новый показатель и свежие данные без модели',async()=>{
+      const conversations=require('./conversations').createConversations(pool);await conversations.clear('owner');seen.length=0;
+      const run=text=>conversations.run({userId:'owner',requestId:crypto.randomUUID(),sharedHistory:true,text},args=>assistant.reply({...args,user,silent:true}));
+      const first=await run('Покажи прибыль по счёту Основной счёт за ноябрь 2026');
+      assert.equal(first.reportContext.account,'Основной счёт');assert.equal(first.workContext.financial.from,'2026-11-01');
+      const expense={id:'fresh-context-expense',accountId:'acc',date:'2026-11-05',amount:1234.56,category:'Тест'};
+      await pool.query("INSERT INTO data_items(id,user_id,type,data) VALUES($1,'owner','expenses',$2)",[expense.id,expense]);
+      try{const second=await run('А расходы?');assert.match(second.reply,/1\s234,56 ₽/);assert.equal(second.workContext.financial.accountId,'acc');assert.equal(second.workContext.financial.to,'2026-11-30');assert.equal(seen.length,0);
+        assert.equal((await conversations.list('owner')).messages.at(-1).reportContext.account,'Основной счёт');
+      }finally{await pool.query('DELETE FROM data_items WHERE id=$1',[expense.id]);await conversations.clear('owner');}
+    });
+    await t.test('продолжение возвращает только неотправленный чек; проведённая операция и неопределённая отправка не повторяются',async()=>{
+      const conversations=require('./conversations').createConversations(pool);await conversations.clear('owner');seen.length=0;let executions=0;
+      await conversations.run({userId:'owner',requestId:'resume-source',sharedHistory:true,text:'Запиши платёж и отправь чек'},async()=>{
+        await assistant.actionStore.prepare('resume-payment',{userId:'owner',tool:'create_payment',args:{contractId:'loan',amount:5000},summary:'Платёж'});
+        await assistant.actionStore.run('owner','resume-payment',async()=>{executions++;return {ok:true,text:'Платёж сохранён'};});
+        return {reply:'Платёж сохранён, чек подготовлен',actions:[{id:'resume-payment',kind:'done',tool:'create_payment',title:'Платёж',ok:true},{id:'resume-doc',kind:'send_doc',title:'Чек',doc:'receipt',saleId:'loan',auto:true}]};
+      });
+      const next=await conversations.run({userId:'owner',requestId:'resume-next',sharedHistory:true,text:'Продолжи отправку чека',mode:'auto'},args=>assistant.reply({...args,user,silent:true}));
+      assert.equal(next.actions.length,1);assert.equal(next.actions[0].id,'resume-doc');assert.equal(next.actions[0].auto,false);assert.equal(executions,1);assert.equal(seen.length,0);assert(next.actions[0].expiresAt);
+      const client=require('./clientActions').createClientActions(pool);assert.equal((await client.claim('owner','resume-doc')).claimed,true);
+      await client.finish('owner','resume-doc',{ok:false,text:'Ответ отправки потерян'});
+      const uncertain=await conversations.run({userId:'owner',requestId:'resume-uncertain',sharedHistory:true,text:'Продолжи',mode:'auto'},args=>assistant.reply({...args,user,silent:true}));
+      assert.equal(uncertain.actions.length,0);assert.match(uncertain.reply,/не подтверждён|провер/);assert.equal(executions,1);assert.equal(seen.length,0);await conversations.clear('owner');
+    });
+    await t.test('очередь чека не считается доставкой, а повтор не продлевает срок старой карточки',async()=>{
+      const conversations=require('./conversations').createConversations(pool);await conversations.clear('owner');seen.length=0;
+      await conversations.run({userId:'owner',requestId:'queued-doc-source',sharedHistory:true,text:'Отправь чек'},async()=>({reply:'Чек подготовлен',actions:[{id:'queued-doc',kind:'send_doc',title:'Чек',doc:'receipt',saleId:'loan'}]}));
+      const client=require('./clientActions').createClientActions(pool);await client.claim('owner','queued-doc');
+      const result=await client.finish('owner','queued-doc',{ok:true,queued:true,text:'Документ в очереди'});assert.equal(result.queued,true);
+      const reply=await conversations.run({userId:'owner',requestId:'queued-doc-repeat',sharedHistory:true,text:'Повтори'},args=>assistant.reply({...args,user,silent:true}));
+      assert.match(reply.reply,/очеред/);assert.match(reply.reply,/не подтверждена/);assert.equal(reply.actions.length,0);assert.equal(seen.length,0);await conversations.clear('owner');
+      await conversations.run({userId:'owner',requestId:'expired-copy',sharedHistory:true,text:'Проверка срока'},async()=>({reply:'Карточка',actions:[{id:'expired-doc',kind:'send_doc',doc:'receipt',saleId:'loan',expiresAt:new Date(Date.now()-1000).toISOString()},{id:'legacy-queued-doc',kind:'send_doc',doc:'receipt',saleId:'loan'}]}));
+      await assert.rejects(client.claim('owner','expired-doc'),/устарело/);await client.claim('owner','legacy-queued-doc');assert.equal((await client.finish('owner','legacy-queued-doc',{ok:true,text:'Документ в очереди WhatsApp: чек'})).queued,true);await conversations.clear('owner');
     });
     await t.test('начисленная прибыль и месяц уточнения берутся из расчёта и сохраняют фильтр счёта',async()=>{
       const investor={id:'profit-investor',name:'Учебный Инвестор',profitPercentage:60,initialAmount:100000,joinedDate:'2025-01-01'};
@@ -251,7 +287,32 @@ test('ответ агента: неподтверждённые суммы не 
       const r=await ask('Покажи суммы',[{content:bad},{content:'Итого 876543219 ₽.'}]);assert.match(r.reply,/Не удалось надёжно проверить суммы/);assert(!/987654321|876543219/.test(r.reply));assert.equal(seen.length,2);
     });
     await t.test('последний доступный шаг тоже проверяется, даже без возможности повтора',async()=>{
-      const r=await ask('Проверь итог',[...Array.from({length:5},()=>({tool:'get_summary'})),{content:bad}]);assert.match(r.reply,/Не удалось надёжно проверить суммы/);assert(!r.reply.includes('987654321'));assert.equal(seen.length,6);
+      const r=await ask('Проверь итог',[...Array.from({length:5},()=>({tool:'list_contracts'})),{content:bad}]);assert.match(r.reply,/Не удалось надёжно проверить суммы/);assert(!r.reply.includes('987654321'));assert.equal(seen.length,6);
+    });
+    await t.test('проверенный отчёт возвращается таблицей даже при сбое основной и запасной модели',async()=>{
+      const r=await ask('Сверь итоговый отчёт',[{tool:'get_summary',args:{accountId:'acc'}},{error:'Synthetic provider failure'},{error:'Synthetic recovery failure'}]);
+      assert.match(r.reply,/\| Показатель \| Сумма \|/);assert.match(r.reply,/Основной счёт/);assert.equal(r.responseOutcome,'verified_report');assert.equal(seen.length,3);assert.equal(r.actions.length,0);
+    });
+    await t.test('ошибка оплаты внутри HTTP 200 SSE не повторяется на запасной модели',async()=>{
+      await assert.rejects(ask('Покажи сумму',[{sseError:{code:402,message:'Synthetic balance error'}}],{onStream:()=>{}}),e=>e.clientError&&e.providerStatus===402&&e.diagnostics.requestId==='gen-test');
+      assert.equal(seen.length,1);
+    });
+    await t.test('итог готового отчёта сохраняется в истории без повторного выполнения запроса',async()=>{
+      const conversations=require('./conversations').createConversations(pool);let runs=0;
+      const args={userId:'owner',requestId:'report-outcome',sharedHistory:true,text:'Покажи отчёт'};
+      const execute=async()=>{runs++;return {reply:'Отчёт',actions:[],responseOutcome:'verified_report'};};
+      await conversations.run(args,execute);await conversations.run(args,execute);assert.equal(runs,1);
+      assert.equal((await pool.query("SELECT step FROM ai_turns WHERE id='report-outcome'")).rows[0].step,'Отчёт получен');
+    });
+    await t.test('готовые цифры отчёта заменяют ошибочные суммы модели без повторного вызова',async()=>{
+      const r=await ask('Сверь помесячный итог',[{tool:'monthly_report',args:{accountId:'acc',from:'2026-01-01',to:'2026-02-28'}},{content:bad}]);
+      assert.match(r.reply,/Отчёт по месяцам/);assert.match(r.reply,/Итого/);assert(!r.reply.includes('987654321'));assert.equal(seen.length,2);
+    });
+    await t.test('исторический бюджет уточняет смысл, а ответ продолжает задачу без модели',async()=>{
+      const r=await ask('Когда у меня собрался бюджет1миллион',[]);
+      assert.equal(r.actions[0].kind,'choices');assert.equal(r.actions[0].options.length,3);assert.equal(seen.length,0);
+      const next=await ask('Долг клиентов',[],{history:[{role:'user',text:'Когда у меня собрался бюджет1миллион'},{role:'assistant',text:r.reply,workContext:r.workContext}]});
+      assert.match(next.reply,/История показателя/);assert.match(next.reply,/не хватает истории/);assert.equal(seen.length,0);assert.equal(next.actions.length,0);
     });
     await t.test('после исправления цифр верный ответ и точное имя из поиска доходят до человека',async()=>{
       const r=await ask('Какой клиент платит на месяц 16 800?',[{content:bad},{tool:'list_contracts',args:{scheduledPaymentAmount:16800,status:'ACTIVE'}},{content:'Тестовый Клиент платит по графику 16 800 ₽.'}]);

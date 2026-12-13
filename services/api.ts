@@ -271,6 +271,7 @@ export const loseSession = (message?: string) => {
   localStorage.removeItem('token');
   localStorage.removeItem('user');
   localStorage.removeItem('refreshToken');
+  window.dispatchEvent(new Event('finuchet-session-cleared'));
   (window as any).__onSessionLost?.(message);
 };
 
@@ -405,13 +406,14 @@ export interface AdminWhatsAppRow {
 
 /** Админ: самоулучшение агента (GET /api/admin/ai/quality) */
 export interface AdminAiQuality {
+    regressionScenarios?: {id:string;title:string;kinds:string[];file:string}[];
     versions?: { id: number; lesson_id: number; action: string; actor: string | null; created_at: string }[];
     kinds: Record<string, string>;
     kindGroups?: Record<string, 'quality' | 'guard' | 'user' | 'wish'>;
     outcomeLabels?: Record<string, string>;
     autoReviewMinSignals?: number;
     byDay: { day: string; kind: string; n: number }[];
-    recent: { kind: string; tool: string | null; question: string | null; answer: string | null; detail: string | null; created_at: string; outcome?: string; run_id?: string | null }[];
+    recent: { id?: number | string; turn_id?: string | null; diagnostics?: { model?: string; httpStatus?: number; providerCode?: string | number; requestId?: string; finishReason?: string; stage?: string }; kind: string; tool: string | null; question: string | null; answer: string | null; detail: string | null; created_at: string; outcome?: string; run_id?: string | null }[];
     /** Что просили, а агент не умеет (cant_do) — за полгода */
     wishes?: { kind: string; tool: string | null; question: string | null; answer: string | null; created_at: string }[];
     lessons: { id: number; rule: string; why: string | null; kinds: string | null; cases: number; status: 'proposed' | 'active' | 'rejected'; created_at: string; decided_at: string | null; similarTo?: number | string | null }[];
@@ -478,7 +480,9 @@ export const api = {
       if(revision<(latestPoolRevisions.get(revisionKey)||0))data.changed={};
       else latestPoolRevisions.set(revisionKey,revision);
       if(action){pendingPoolRequests.delete(key);if(key.startsWith('pool_request_')){try{sessionStorage.removeItem(key);}catch{}}
-        for(const collection of ['accounts','investors','sales','expenses'])for(const item of data.changed?.[collection]||[]){noteDelivered(collection,item.id,item,revision?{poolAccountId:data.account.id,poolRevision:revision}:undefined);rememberServer(collection,item);}
+        const poolMeta=revision?{poolAccountId:data.account.id,poolRevision:revision}:undefined;
+        for(const collection of ['accounts','investors','sales','expenses','products'])for(const item of data.changed?.[collection]||[]){noteDelivered(collection,item.id,item,poolMeta);rememberServer(collection,item);}
+        for(const collection of ['sales','expenses','stockMovements'])for(const id of data.changed?.deleted?.[collection]||[])noteDelivered(collection,id,null,poolMeta);
       }
       return data;
     },
@@ -2405,7 +2409,7 @@ export const api = {
         onStep?: (label: string) => void,
         /** Текст ответа по мере появления: кусок; null — начать заново */
         onDelta?: (piece: string | null) => void,
-      ): Promise<{ reply: string; actions: any[]; left: number; cancelled?: boolean; heard?: string; focus?: AIConversationFocus | null }> => {
+      ): Promise<{ reply: string; actions: any[]; left: number; reportContext?: {account:string;period:string;metric:string;investor?:string}; cancelled?: boolean; heard?: string; focus?: AIConversationFocus | null }> => {
         const res = await fetchWithAuth(`${API_URL}/ai/assistant/message`, {
           method: 'POST', body: JSON.stringify(onStep ? { ...body, stream: true } : body), timeout: 200000, signal,
         });
@@ -2436,7 +2440,7 @@ export const api = {
         if (!res.ok) throw Object.assign(new Error(data.msg || 'Агент не ответил'), { code: data.code });
         return data;
       },
-      confirm: async (id: string): Promise<{ ok: boolean; text: string; undoable?: boolean }> => {
+      confirm: async (id: string): Promise<{ ok: boolean; text: string; queued?: boolean; undoable?: boolean }> => {
         const res = await fetchWithAuth(`${API_URL}/ai/assistant/actions/${encodeURIComponent(id)}/confirm`, { method: 'POST', timeout: 60000 });
         return res.json().catch(() => ({ ok: false, text: 'Не удалось выполнить' }));
       },

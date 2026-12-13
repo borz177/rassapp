@@ -1,10 +1,12 @@
 import SmoothDisclosureBody from './SmoothDisclosureBody';
-import React, { useState, useEffect, Suspense, lazy } from 'react';
-import { Sun, Moon, Monitor } from 'lucide-react';
+import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
+import { Sun, Moon, Monitor, LoaderCircle, WifiOff, CloudOff, CheckCircle2 } from 'lucide-react';
 import { AppSettings, ViewState, User, NotificationSettings, NotificationEventToggles } from '../types';
 import { ICONS, APP_VERSION, THEMES } from '../constants';
 import { PrivacyPolicy, DataProcessingAgreement, ClientDataTerms, PublicOffer } from './LegalDocs';
-import { api } from '../services/api';
+import { api, API_URL } from '../services/api';
+import GlassSheet from './GlassSheet';
+import { checkAppUpdateConnection, UpdateConnectionError, UPDATE_CONNECTION_MESSAGES, type UpdateConnectionIssue } from '../src/appUpdateConnection';
 import { offlineStorage } from '../services/offlineStorage';
 import { useTheme, ThemeMode } from '../src/theme/ThemeContext';
 import { isIOSApp, isDesktopShell } from '../src/platform';
@@ -310,9 +312,11 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
   const [showImportModal, setShowImportModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
 
-  // 🆕 СОСТОЯНИЕ ДЛЯ ОБНОВЛЕНИЯ ПРИЛОЖЕНИЯ
-  const [isUpdating, setIsUpdating] = useState(false);
-  const [updateProgress, setUpdateProgress] = useState(0);
+  const [updatePhase, setUpdatePhase] = useState<'idle' | 'checking' | 'ready' | 'error'>('idle');
+  const [updateIssue, setUpdateIssue] = useState<UpdateConnectionIssue>('network');
+  const updateRequest = useRef<AbortController | null>(null);
+  const isUpdating = updatePhase === 'checking' || updatePhase === 'ready';
+  useEffect(() => () => { updateRequest.current?.abort(); updateRequest.current = null; }, []);
 
   // Legal Docs View State
   const [legalView, setLegalView] = useState<'NONE' | 'PRIVACY' | 'AGREEMENT' | 'CLIENT_DATA' | 'OFFER'>('NONE');
@@ -370,27 +374,6 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
       setIsDeletingAccount(false);
     }
   };
-
-  // 🆕 ЭФФЕКТ ДЛЯ АНИМАЦИИ ПРОГРЕССА ОБНОВЛЕНИЯ
-  useEffect(() => {
-    if (isUpdating) {
-      const interval = setInterval(() => {
-        setUpdateProgress(prev => {
-          if (prev >= 100) {
-            clearInterval(interval);
-            // После завершения анимации — перезагружаем страницу
-            setTimeout(() => {
-              window.location.reload();
-            }, 500);
-            return 100;
-          }
-          return prev + 5; // Увеличиваем на 5% каждые 100мс = 2 секунды до 100%
-        });
-      }, 100);
-
-      return () => clearInterval(interval);
-    }
-  }, [isUpdating]);
 
   const handleSave = () => {
     onUpdateSettings({
@@ -452,10 +435,32 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
     }
   };
 
-  // 🆕 ОБНОВЛЁННАЯ ФУНКЦИЯ ОБНОВЛЕНИЯ ПРИЛОЖЕНИЯ
-  const handleForceUpdate = () => {
-      setUpdateProgress(0);
-      setIsUpdating(true);
+  const handleForceUpdate = async () => {
+      if (updateRequest.current) return;
+      const attempt = new AbortController();
+      updateRequest.current = attempt;
+      setUpdatePhase('checking');
+      try {
+          await checkAppUpdateConnection(`${API_URL}/health`, { signal: attempt.signal });
+          if (updateRequest.current !== attempt || attempt.signal.aborted) return;
+          setUpdatePhase('ready');
+          await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+          if (updateRequest.current !== attempt || attempt.signal.aborted) return;
+          if (!navigator.onLine) throw new UpdateConnectionError('offline');
+          window.location.reload();
+      } catch (error) {
+          if (updateRequest.current !== attempt || attempt.signal.aborted) return;
+          setUpdateIssue(error instanceof UpdateConnectionError ? error.issue : 'network');
+          setUpdatePhase('error');
+      } finally {
+          if (updateRequest.current === attempt) updateRequest.current = null;
+      }
+  };
+
+  const closeUpdate = () => {
+      updateRequest.current?.abort();
+      updateRequest.current = null;
+      setUpdatePhase('idle');
   };
 
   const handleCloseClearModal = () => {
@@ -497,7 +502,7 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
                         <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none"/>
                         <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
                     </svg>
-                    Обновление...
+                    {updatePhase === 'checking' ? 'Проверяем связь…' : 'Перезагружаем…'}
                 </>
             ) : (
                 <>
@@ -1266,64 +1271,27 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
         </Suspense>
       )}
 
-      {/* 🆕 МОДАЛКА ОБНОВЛЕНИЯ ПРИЛОЖЕНИЯ */}
-      {isUpdating && (
-          <div className="app-modal-portal fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-fade-in">
-              <div className="bg-white dark:bg-slate-800 w-full max-w-sm rounded-3xl shadow-2xl p-8 text-center animate-scale-in">
-                  {/* Анимированная иконка */}
-                  <div className="relative w-24 h-24 mx-auto mb-6">
-                      {/* Внешнее кольцо */}
-                      <div className="absolute inset-0 rounded-full border-4 border-indigo-100 dark:border-indigo-900/40"></div>
-                      {/* Вращающееся кольцо */}
-                      <div className="absolute inset-0 rounded-full border-4 border-transparent border-t-indigo-600 border-r-indigo-600 animate-spin"></div>
-                      {/* Центральная иконка */}
-                      <div className="absolute inset-0 flex items-center justify-center">
-                          <div className="w-16 h-16 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-2xl flex items-center justify-center shadow-lg">
-                              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                  <path d="M21 2v6h-6M3 12a9 9 0 0 1 15-6.7L21 8M3 22v-6h6M21 12a9 9 0 0 1-15 6.7L3 16"/>
-                              </svg>
-                          </div>
-                      </div>
+      {updatePhase !== 'idle' && (
+          <GlassSheet title="Обновление" fit="content" zIndex={100000}
+              cancelLabel={isUpdating ? 'Отмена' : 'Закрыть'}
+              onClose={closeUpdate}
+              confirmClose={() => { updateRequest.current?.abort(); return true; }}
+              footer={updatePhase === 'error' ? <button type="button" onClick={handleForceUpdate}
+                  className="w-full rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400">Повторить проверку</button> : undefined}>
+              <div className="px-2 py-6 text-center" aria-live="polite">
+                  <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300">
+                      {updatePhase === 'checking' ? <LoaderCircle size={26} className="animate-spin" aria-hidden="true"/>
+                          : updatePhase === 'ready' ? <CheckCircle2 size={26} aria-hidden="true"/>
+                          : updateIssue === 'offline' ? <WifiOff size={26} aria-hidden="true"/> : <CloudOff size={26} aria-hidden="true"/>}
                   </div>
-
-                  {/* Заголовок */}
-                  <h3 className="text-2xl font-bold text-slate-800 dark:text-white mb-2">
-                      Обновление приложения
+                  <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
+                      {updatePhase === 'checking' ? 'Проверяем соединение' : updatePhase === 'ready' ? 'Сервер доступен' : UPDATE_CONNECTION_MESSAGES[updateIssue].title}
                   </h3>
-                  <p className="text-slate-500 dark:text-slate-400 text-sm mb-6">
-                      Загружаем новую версию...
+                  <p className="mx-auto mt-2 max-w-xs text-sm leading-relaxed text-slate-500 dark:text-slate-400">
+                      {updatePhase === 'checking' ? 'Связываемся с сервером FinUchet…' : updatePhase === 'ready' ? 'Перезагружаем приложение…' : UPDATE_CONNECTION_MESSAGES[updateIssue].message}
                   </p>
-
-                  {/* Прогресс-бар */}
-                  <div className="w-full bg-slate-100 dark:bg-slate-700 rounded-full h-2 overflow-hidden mb-3">
-                      <div
-                          className="bg-gradient-to-r from-indigo-500 to-purple-600 h-full transition-all duration-100 ease-linear rounded-full"
-                          style={{ width: `${updateProgress}%` }}
-                      />
-                  </div>
-
-                  {/* Процент */}
-                  <p className="text-sm font-bold text-indigo-600">
-                      {updateProgress}%
-                  </p>
-
-                  {/* Статус */}
-                  <div className="mt-6 space-y-1">
-                      {updateProgress < 30 && (
-                          <p className="text-xs text-slate-400 animate-pulse">🔍 Проверка обновлений...</p>
-                      )}
-                      {updateProgress >= 30 && updateProgress < 60 && (
-                          <p className="text-xs text-slate-400 animate-pulse">📦 Загрузка файлов...</p>
-                      )}
-                      {updateProgress >= 60 && updateProgress < 90 && (
-                          <p className="text-xs text-slate-400 animate-pulse">⚙️ Применение изменений...</p>
-                      )}
-                      {updateProgress >= 90 && (
-                          <p className="text-xs text-emerald-600 font-medium">✅ Почти готово!</p>
-                      )}
-                  </div>
               </div>
-          </div>
+          </GlassSheet>
       )}
 
     </div>

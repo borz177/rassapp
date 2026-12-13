@@ -3,6 +3,7 @@ const { pathToFileURL } = require('node:url');
 const path = require('node:path');
 const modulePromise = import(pathToFileURL(path.resolve(__dirname, '../../shared/profit.js')).href);
 const fundingPromise = import(pathToFileURL(path.resolve(__dirname, '../../shared/funding.js')).href);
+const salePlanPromise = import(pathToFileURL(path.resolve(__dirname, '../../shared/salePlan.js')).href);
 const { hash } = require('../ai/canonical');
 const round = n => Math.round(n * 100) / 100;
 const fail = (status, message) => { throw Object.assign(new Error(message), { status, poolAccounting: true }); };
@@ -138,7 +139,7 @@ const applyCapitalChange = (P, investor, delta, date, sourceId, floor, at) => {
     investor.initialAmount = money(Number(investor.initialAmount) + delta);
 };
 function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, getInvestorLimitState, now = () => Date.now() }) {
-    const load = async (db, owner) => { const rows = (await db.query("SELECT type,data FROM data_items WHERE user_id=$1 AND type=ANY($2::text[])", [owner, ['accounts', 'investors', 'sales', 'expenses', 'settings', 'retailSales']])).rows; return Object.fromEntries(['accounts', 'investors', 'sales', 'expenses', 'settings', 'retailSales'].map(type => [type, rows.filter(r => r.type === type).map(r => r.data)])); };
+    const load = async (db, owner) => { const types = ['accounts', 'investors', 'sales', 'expenses', 'settings', 'retailSales', 'products', 'stockMovements']; const rows = (await db.query("SELECT type,data FROM data_items WHERE user_id=$1 AND type=ANY($2::text[])", [owner, types])).rows; return Object.fromEntries(types.map(type => [type, rows.filter(r => r.type === type).map(r => r.data)])); };
     const save = async (db, owner, type, item) => { item.userId = owner; const r = await db.query(`INSERT INTO data_items(id,user_id,type,data,updated_at) VALUES($1,$2,$3,$4,NOW()) ON CONFLICT(id) DO UPDATE SET data=EXCLUDED.data,updated_at=NOW() WHERE data_items.user_id=EXCLUDED.user_id AND data_items.type=EXCLUDED.type RETURNING id`, [item.id, owner, type, JSON.stringify(item)]); if (!r.rows.length)
         fail(409, 'Запись уже существует. Обновите данные.'); };
     const reports = async (data, account, at = now()) => { const P = await modulePromise, F = await fundingPromise; return P.poolMonthlyReports(account, data.investors, F.expandFundedSales(data.sales), data.expenses, at, !!data.settings[0]?.profitFromPaymentsOnly); };
@@ -334,6 +335,127 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
         const fingerprint = hash({ poolId: account.id, revision: config.revision || 0, month: P.poolMonth(at), investor: updated, journal, rows });
         return { updated, journal, entryDateCorrection: { previousDate: P.poolDay(originalTime), entryDate: input.entryDate, months, rows, fingerprint } };
     };
+    const poolRemovalPlan = async (source, accountId, input, deleteContract = false) => {
+        const P = await modulePromise, { reconcileSalePaymentPlan } = await salePlanPromise;
+        const original = source.sales.find(s => s.id === input.saleId && (s.type === 'INSTALLMENT' || deleteContract && s.type === 'CASH'));
+        const touches = a => original && (original.accountId === a.id || original.funding?.some(f => f.accountId === a.id));
+        if (!original || !source.accounts.some(a => a.id === accountId && P.isMonthlyPool(a) && touches(a)))
+            fail(404, 'Договор этого пула не найден.');
+        if (deleteContract && (String(original.customerId || '').startsWith('system_')
+            || original.type === 'CASH' && source.accounts.some(a => P.isMonthlyPool(a) && touches(a) && a.poolMemberIds.includes(original.customerId))))
+            fail(409, 'Операции капитала удаляются через учёт пула, а не как договор.');
+        if (deleteContract && (Number(original.partnerDebtPaidAmount || 0) > 0
+            || original.supplierId && original.isPartnerDebtPaid && Number(original.buyPrice) > 0
+            || source.expenses.some(e => e.saleId === original.id && (e.supplierId || e.category === 'Оплата партнёру'))))
+            fail(409, 'Сначала отмените связанные оплаты поставщику, затем удалите договор.');
+        const receipts = P.poolMoneyIn(original).filter(p => Number(p.amount) > 0 || Number(p.discountAmount) > 0);
+        const payment = deleteContract ? { date: receipts.map(p => p.date).sort((a, b) => P.poolTime(a) - P.poolTime(b))[0] || original.startDate,
+            amount: round(receipts.reduce((sum, p) => sum + Number(p.amount || 0), 0)),
+            discountAmount: round(receipts.reduce((sum, p) => sum + Number(p.discountAmount || 0), 0)) }
+            : original.paymentPlan?.find(p => p.id === input.paymentId && p.isPaid && p.isRealPayment !== false);
+        if (!payment) fail(404, 'Платёж уже удалён или не найден. Обновите данные.');
+        const data = structuredClone(source), at = now();
+        const updated = deleteContract ? null : reconcileSalePaymentPlan({ ...structuredClone(original),
+            paymentPlan: original.paymentPlan.filter(p => p.id !== payment.id), status: 'ACTIVE' }, 0);
+        if (updated) {
+            updated.poolRevision = Number(original.poolRevision || 0) + 1;
+            delete updated._poolWriteHash;
+            data.sales = data.sales.map(s => s.id === updated.id ? updated : s);
+        } else data.sales = data.sales.filter(s => s.id !== original.id);
+        const deleted = { sales: deleteContract ? [original.id] : [], expenses: [], stockMovements: [] }, products = [];
+        let purchaseAmount = 0;
+        if (deleteContract) {
+            const linked = data.expenses.filter(e => (e.id === `exp_sale_${original.id}` || e.id.startsWith(`exp_sale_${original.id}__`)
+                || e.saleId === original.id && e.category === 'Себестоимость') && !e.fromProfit && !e.payoutType && !e.isRefund);
+            deleted.expenses = linked.map(e => e.id);
+            purchaseAmount = round(linked.reduce((sum, e) => sum + Number(e.amount || 0), 0));
+            data.expenses = data.expenses.filter(e => !deleted.expenses.includes(e.id));
+            const movements = data.stockMovements.filter(m => m.contractId === original.id || m.saleId === original.id);
+            if (movements.some(m => m.type !== 'SALE' || !Number.isFinite(m.quantity) || m.quantity >= 0))
+                fail(409, 'Проверьте связанные складские движения перед удалением договора.');
+            const stockItems = original.stockItems || [];
+            if (stockItems.some(item => !movements.some(m => m.productId === item.productId)))
+                fail(409, 'Не найдена отгрузка по одной из позиций договора. Сначала сверьте склад.');
+            const { applyDelta } = require('../ai/stock');
+            const restore = (productId, warehouseId, quantity) => {
+                const index = data.products.findIndex(p => p.id === productId);
+                if (index < 0) fail(409, 'Товар договора не найден. Сначала восстановите карточку товара.');
+                const updated = applyDelta(data.products[index], warehouseId || 'main', quantity, new Date(at).toISOString());
+                data.products[index] = updated;
+                const changed = products.findIndex(p => p.id === productId);
+                if (changed < 0) products.push(updated);
+                else products[changed] = updated;
+            };
+            for (const movement of movements) restore(movement.productId, movement.warehouseId, -movement.quantity);
+            if (!movements.length && !stockItems.length && original.productId)
+                restore(original.productId, original.stockWarehouseId, 1);
+            deleted.stockMovements = movements.map(m => m.id);
+            data.stockMovements = data.stockMovements.filter(m => !deleted.stockMovements.includes(m.id));
+        }
+        const affected = data.accounts.filter(a => P.isMonthlyPool(a) && touches(a));
+        const rebuilding = new Set(affected.filter(a => !a.poolAccounting.excludedSaleIds.includes(original.id)
+            && a.poolAccounting.closed.some(r => P.poolTime(payment.date) < P.poolMonthStart(P.nextPoolMonth(r.month)))).map(a => a.id));
+        const changedIds = new Set(), rows = [], months = [];
+        // Сначала убираем только автоматически созданный капитал. Ручные
+        // вложения, выплаты и реинвестирование остаются фактическими операциями.
+        for (const account of affected) {
+            if (account.isArchived) fail(409, 'Сначала верните затронутый пул из архива.');
+            if (!rebuilding.has(account.id)) continue;
+            const config = account.poolAccounting;
+            const automatic = config.reinvestments.filter(r => r.month);
+            for (const entry of automatic) {
+                const investor = data.investors.find(i => i.id === entry.investorId);
+                const period = investor?.investmentPeriods?.find(p => p.capitalChanges?.some(c => c.sourceId === entry.id));
+                const changes = period?.capitalChanges.filter(c => c.sourceId === entry.id);
+                if (!period || changes.length !== 1 || money(changes[0].delta) !== money(entry.amount))
+                    fail(409, 'Проверьте журнал автоматического реинвестирования перед отменой платежа.');
+                period.initialAmount = round(period.initialAmount - entry.amount);
+                period.capitalChanges = period.capitalChanges.filter(c => c.sourceId !== entry.id);
+                investor.initialAmount = round(investor.initialAmount - entry.amount);
+                changedIds.add(investor.id);
+            }
+            config.reinvestments = config.reinvestments.filter(r => !r.month);
+            months.push(...config.closed.map(r => `${account.name}: ${r.month}`));
+            config.closed = [];
+            // После полного пересчёта даты входа уже входят в сами месяцы.
+            // Сохраняем прежнюю корректировку в журнале без второго начисления.
+            for (const entry of config.entryDateAdjustments || [])
+                if (!entry.supersededBy) entry.supersededBy = deleteContract ? `contract_delete_${input.saleId}` : `payment_undo_${input.saleId}_${input.paymentId}`;
+        }
+        for (const affectedAccount of affected) {
+            const before = await balances(source, source.accounts.find(a => a.id === affectedAccount.id));
+            if (rebuilding.has(affectedAccount.id)) {
+                const plan = await completedPlan(data, affectedAccount.id);
+                Object.assign(affectedAccount, plan.account);
+                for (const investor of plan.changedInvestors) {
+                    data.investors = data.investors.map(i => i.id === investor.id ? investor : i);
+                    changedIds.add(investor.id);
+                }
+            }
+            const after = await balances(data, affectedAccount);
+            for (const id of ['__manager__', ...affectedAccount.poolMemberIds]) {
+                const old = id === '__manager__' ? before.manager : before.investors[id];
+                const next = id === '__manager__' ? after.manager : after.investors[id];
+                rows.push({ accountId: affectedAccount.id, id, name: id === '__manager__' ? 'Моя прибыль' : data.investors.find(i => i.id === id)?.name,
+                    earnedBefore: old.earned, earnedAfter: next.earned, availableAfter: next.available });
+            }
+            const open = await reports(data, affectedAccount);
+            if (open.some(r => r.issues?.length || r.unallocated > 0))
+                fail(409, 'После отмены есть ошибки расчёта пула. Проверьте капитал и условия участников.');
+        }
+        for (const id of changedIds) {
+            const investor = data.investors.find(i => i.id === id);
+            const periods = investor.investmentPeriods || [investor];
+            if (investor.initialAmount < 0 || periods.some(p => p.initialAmount < 0 || (p.capitalChanges || []).some(c =>
+                round(p.initialAmount - p.capitalChanges.filter(next => P.poolTime(next.date) > P.poolTime(c.date))
+                    .reduce((sum, next) => sum + next.delta, 0)) < 0)))
+                fail(409, 'Отмена создаёт отрицательный капитал: ранее реинвестированная прибыль уже выведена. Сначала исправьте возврат капитала.');
+        }
+        return { data, accounts: affected, investors: data.investors.filter(i => changedIds.has(i.id)), sale: updated, products, deleted,
+            review: { productName: original.productName, amount: payment.amount, discountAmount: payment.discountAmount || 0, paymentDate: payment.date,
+                purchaseAmount, stockQuantity: deleted.stockMovements.length ? source.stockMovements.filter(m => deleted.stockMovements.includes(m.id)).reduce((sum, m) => sum - m.quantity, 0) : products.length,
+                months, rows, fingerprint: hash({ source, accountId, saleId: input.saleId, paymentId: input.paymentId, deleteContract, month: P.poolMonth(at) }) } };
+    };
     const previewData = async (data, id, options = {}, applyHistory) => {
         const P = await modulePromise, account = data.accounts.find(a => a.id === id && a.type === 'POOL');
         if (!account)
@@ -395,7 +517,9 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
         const entryDateCorrection = options.entryDateCorrection
             ? (await entryDatePlan(data, account, options.entryDateCorrection, now())).entryDateCorrection
             : undefined;
-        return { account, investors: data.investors.filter(i => account.poolMemberIds?.includes(i.id)), balances: account.poolAccounting ? await balances(data, account) : undefined, cash: account.poolAccounting ? await cashAvailable(data,account) : undefined, confirmation, entryDateCorrection,
+        const paymentUndo = options.paymentUndo ? (await poolRemovalPlan(data, id, options.paymentUndo)).review : undefined;
+        const contractDeletion = options.contractDeletion ? (await poolRemovalPlan(data, id, options.contractDeletion, true)).review : undefined;
+        return { account, investors: data.investors.filter(i => account.poolMemberIds?.includes(i.id)), balances: account.poolAccounting ? await balances(data, account) : undefined, cash: account.poolAccounting ? await cashAvailable(data,account) : undefined, confirmation, entryDateCorrection, paymentUndo, contractDeletion,
             historicalContracts, comparison,
             reports: account.poolAccounting ? (await reports(data, account)).map(r => ({ ...r, fingerprint: hash(r) })) : [] };
     };
@@ -440,8 +564,26 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
         } catch(e) { await db.query('ROLLBACK').catch(()=>{});throw e; }
         finally { db.release(); }
     };
+    const settlePaymentPools = async (owner, accountId, saleId) => {
+        const data = await load(pool, owner), sale = data.sales.find(s => s.id === saleId);
+        const ids = new Set([accountId, ...data.accounts.filter(a => sale
+            && (sale.accountId === a.id || sale.funding?.some(f => f.accountId === a.id))).map(a => a.id)]);
+        const changed = { accounts: [], investors: [] }, issues = [];
+        for (const id of ids) {
+            const result = await settleOwner(owner, id);
+            issues.push(...result.issues);
+            for (const type of ['accounts', 'investors'])
+                for (const item of result.changed[type]) {
+                    const index = changed[type].findIndex(previous => previous.id === item.id);
+                    if (index < 0) changed[type].push(item);
+                    else changed[type][index] = item;
+                }
+        }
+        return { changed, issues };
+    };
     const preview = async (owner, id, options = {}) => {
-        const automatic = await settleOwner(owner,id);
+        const removal = options.paymentUndo || options.contractDeletion;
+        const automatic = removal ? await settlePaymentPools(owner, id, removal.saleId) : await settleOwner(owner,id);
         return { ...await previewData(await load(pool,owner),id,options), settlementIssues:automatic.issues,
             ...(automatic.changed.accounts.length?{changed:automatic.changed}:{}) };
     };
@@ -456,11 +598,15 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
             fail(409, 'Оформите выход инвестора через «Учёт общего пула». Его карточка нужна для сохранения истории.');
     };
     const guardWrite = async (owner, type, item, previous = null, isDelete = false) => {
-        if (!['accounts', 'investors', 'sales', 'expenses', 'settings', 'retailSales'].includes(type))
+        if (!['accounts', 'investors', 'sales', 'expenses', 'settings', 'retailSales', 'stockMovements'].includes(type))
             return;
         const P = await modulePromise;
         await settleOwner(owner);
         const data = await load(pool, owner), active = data.accounts.filter(P.isMonthlyPool);
+        if (!isDelete && item && active.some(a => (a.poolAccounting.contractDeletions || []).some(entry =>
+            type === 'sales' ? entry.saleId === item.id : type === 'stockMovements' ? entry.saleId === item.contractId || entry.saleId === item.saleId
+                : type === 'expenses' && entry.expenseIds?.includes(item.id))))
+            fail(409, 'Договор уже удалён. Обновите данные; для нового договора создайте новую запись.');
         if (previous?.id) previous = data[type]?.find(r=>r.id===previous.id) || previous;
         if (type === 'settings' && !previous)
             previous = data.settings[0];
@@ -600,7 +746,8 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
             fail(400, 'Обновите идентификатор операции.');
         if (accountId === 'new' && action === 'addInvestor' && input.newPoolName)
             accountId = `pool_${crypto.createHash('sha256').update(JSON.stringify([owner, input.requestId])).digest('hex').slice(0, 20)}`;
-        const automatic = await settleOwner(owner,accountId);
+        const isRemoval = action === 'undoPayment' || action === 'deleteContract';
+        const automatic = isRemoval ? await settlePaymentPools(owner, accountId, input.saleId) : await settleOwner(owner,accountId);
         if (automatic.issues.length) fail(409,automatic.issues[0].message);
         const P = await modulePromise, F = await fundingPromise, db = await pool.connect();
         let done = false, released = false;
@@ -640,9 +787,12 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
                 done = true;
                 db.release();
                 released = true;
-                return { ...await previewData(data, accountId), replayed: true, changed: { accounts: [account], investors: data.investors.filter(i => account.poolMemberIds.includes(i.id)), sales: data.sales.filter(s => s.accountId === account.id || s.funding?.some(f => f.accountId === account.id)), expenses: data.expenses.filter(e => e.accountId === account.id) } };
+                return { ...await previewData(data, accountId), replayed: true, changed: { accounts: isRemoval ? data.accounts : [account], investors: isRemoval ? data.investors : data.investors.filter(i => account.poolMemberIds.includes(i.id)), sales: data.sales.filter(s => s.accountId === account.id || s.funding?.some(f => f.accountId === account.id)), expenses: data.expenses.filter(e => e.accountId === account.id),
+                    ...(action === 'deleteContract' ? { products: data.products.filter(p => previousRequest.refs?.products?.includes(p.id)), deleted: previousRequest.refs.deleted } : {}) } };
             }
             const changedInvestors = data.investors.filter(i=>automatic.changed.investors.some(c=>c.id===i.id)), changedSales = [], changedExpenses = [];
+            let changedAccounts = [account];
+            let changedProducts = [], deleted = { sales: [], expenses: [], stockMovements: [] };
             const stamp = new Date(now()).toISOString();
             const initialize = month => { if (!validMonth(month))
                 fail(400, 'Выберите месяц перехода.'); if (data.expenses.some(e => e.accountId === account.id && e.payoutType === 'PROFIT' && !e.investorId))
@@ -650,7 +800,44 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
                 fail(409, 'Проверьте повторяющихся участников.'); if ((account.managerShareSplit || []).some(s => !Number.isFinite(Number(s.percent)) || Number(s.percent) < 0 || Number(s.percent) > 100) || (account.managerShareSplit || []).reduce((n, s) => n + Number(s.percent), 0) > 100)
                 fail(409, 'Проверьте доли за управление перед переходом.'); const members = Object.fromEntries((account.poolMemberIds || []).map(id => { const i = data.investors.find(i => i.id === id); if (!i)
                 fail(409, 'В пуле есть отсутствующий участник. Сначала проверьте состав.'); return [id, { rate: rate(Number(i.profitPercentage)), disposition: 'PAYABLE' }]; })); const openingTerms = { date: new Date(P.poolMonthStart(month)).toISOString(), members, managerShareSplit: account.managerShareSplit || [] }; account.poolAccounting = { version: 1, startMonth: month, profitFromPaymentsOnly: !!data.settings[0]?.profitFromPaymentsOnly, openingTerms, terms: [openingTerms], closed: [], excludedSaleIds: [], reinvestments: [], requests: [] }; };
-            if (action === 'enableHistory') {
+            if (isRemoval) {
+                if (input.confirmed !== true || typeof input.fingerprint !== 'string')
+                    fail(400, 'Сначала проверьте расчёт и подтвердите удаление.');
+                const plan = await poolRemovalPlan(data, accountId, input, action === 'deleteContract');
+                if (plan.review.fingerprint !== input.fingerprint)
+                    fail(409, 'Данные изменились. Подтвердите удаление по новому расчёту.');
+                if (getInvestorLimitState) {
+                    const limits = await getInvestorLimitState(owner);
+                    if (plan.accounts.some(a => limits.lockedAccountIds.includes(a.id)))
+                        fail(403, 'Затронутый пул заблокирован по лимиту тарифа.');
+                }
+                Object.assign(data, plan.data);
+                account = data.accounts.find(a => a.id === accountId);
+                changedAccounts = plan.accounts;
+                for (const other of changedAccounts) {
+                    if (other.id !== accountId) other.poolAccounting.revision = Number(other.poolAccounting.revision || 0) + 1;
+                    if (action === 'deleteContract') {
+                        other.poolAccounting.excludedSaleIds = other.poolAccounting.excludedSaleIds.filter(id => id !== input.saleId);
+                        other.poolAccounting.contractDeletions = [...(other.poolAccounting.contractDeletions || []), {
+                            id: input.requestId, date: stamp, saleId: input.saleId, productName: plan.review.productName,
+                            amount: plan.review.amount, purchaseAmount: plan.review.purchaseAmount, expenseIds: plan.deleted.expenses,
+                        }];
+                    } else other.poolAccounting.paymentUndos = [...(other.poolAccounting.paymentUndos || []), {
+                            id: input.requestId, date: stamp, saleId: input.saleId,
+                            paymentId: input.paymentId, paymentDate: plan.review.paymentDate,
+                            amount: plan.review.amount, discountAmount: plan.review.discountAmount,
+                        }];
+                }
+                for (const investor of plan.investors) {
+                    const index = changedInvestors.findIndex(i => i.id === investor.id);
+                    if (index < 0) changedInvestors.push(investor);
+                    else changedInvestors[index] = investor;
+                }
+                if (plan.sale) changedSales.push(plan.sale);
+                changedProducts = plan.products;
+                deleted = plan.deleted;
+            }
+            else if (action === 'enableHistory') {
                 if (account.poolAccounting) fail(409, 'Месячный учёт уже включён.');
                 if (input.confirmed !== true || typeof input.fingerprint !== 'string') fail(400, 'Сначала сравните историю и подтвердите условия.');
                 let historyConfig;
@@ -940,6 +1127,7 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
                     fail(400, 'Неизвестная операция.');
             }
             const refs = { investors: changedInvestors.map(i => i.id), sales: changedSales.map(s => s.id), expenses: changedExpenses.map(e => e.id) };
+            if (action === 'deleteContract') Object.assign(refs, { products: changedProducts.map(p => p.id), deleted });
             if (account.poolAccounting) {
                 account.poolAccounting.revision = (account.poolAccounting.revision || 0) + 1;
                 account.poolAccounting.requests.push({ id: input.requestId, hash: requestHash, action, refs });
@@ -954,12 +1142,18 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
                 await save(db, owner, 'sales', item);
             for (const item of changedExpenses)
                 await save(db, owner, 'expenses', item);
-            await save(db, owner, 'accounts', account);
+            for (const item of changedProducts)
+                await save(db, owner, 'products', item);
+            for (const type of ['sales', 'expenses', 'stockMovements'])
+                if (deleted[type].length) await db.query('DELETE FROM data_items WHERE user_id=$1 AND type=$2 AND id=ANY($3::text[])', [owner, type, deleted[type]]);
+            for (const changedAccount of changedAccounts)
+                await save(db, owner, 'accounts', changedAccount);
             await db.query('COMMIT');
             done = true;
             db.release();
             released = true;
-            return { ...await previewData(data, accountId), changed: { accounts: [account], investors: changedInvestors, sales: changedSales, expenses: changedExpenses } };
+            return { ...await previewData(data, accountId), changed: { accounts: changedAccounts, investors: changedInvestors, sales: changedSales, expenses: changedExpenses,
+                ...(action === 'deleteContract' ? { products: changedProducts, deleted } : {}) } };
         }
         catch (e) {
             if (!done)

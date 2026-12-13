@@ -217,6 +217,7 @@ export interface PoolTerms {
 type PoolProfitPart = { id: string; amount: number };
 type PoolEntryDateAdjustment = {
   id: string; date: string; investorId: string; previousDate: string; entryDate: string;
+  supersededBy?: string;
   months: string[]; parts: PoolProfitPart[]; managerOrigins: PoolProfitPart[];
 };
 type PoolProfitSourceParts = { parts?: PoolProfitPart[]; managerOrigins?: PoolProfitPart[] };
@@ -235,11 +236,13 @@ export interface PoolMonthReport {
 }
 export interface PoolAccounting {
   revision?: number; version: 1; startMonth: string; profitFromPaymentsOnly?: boolean; openingTerms: PoolTerms; terms: (Partial<PoolTerms> & {date:string})[];
+  paymentUndos?: { id: string; date: string; saleId: string; paymentId: string; paymentDate: string; amount: number; discountAmount: number }[];
+  contractDeletions?: { id: string; date: string; saleId: string; productName: string; amount: number; purchaseAmount: number; expenseIds: string[] }[];
   adjustments?: { id: string; date: string; amount: number; reason: string; saleId?: string }[];
   entryDateAdjustments?: PoolEntryDateAdjustment[];
   excludedSaleIds: string[]; closed: PoolMonthReport[];
   reinvestments: { id: string; investorId: string; date: string; amount: number; month?: string }[];
-  requests?: { id: string; hash: string; action: string; refs?: { investors:string[]; sales:string[]; expenses:string[] } }[];
+  requests?: { id: string; hash: string; action: string; refs?: { investors:string[]; sales:string[]; expenses:string[]; products?: string[]; deleted?: { sales: string[]; expenses: string[]; stockMovements: string[] } } }[];
 }
 export interface Account {
   id: string;
@@ -1003,6 +1006,7 @@ export interface AppSettings {
  * Значение -1 у числовых полей означает «без ограничений».
  */
 export interface PlanLimits {
+  customerPortal?: boolean;
   contracts: number;
   investors: number;
   employees: number;

@@ -66,7 +66,7 @@ module.exports = ({ pool }) => {
       answer TEXT,
       detail TEXT,
       reviewed BOOLEAN NOT NULL DEFAULT FALSE,
-      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS ai_signals_created ON ai_signals (created_at);
     ALTER TABLE ai_signals ADD COLUMN IF NOT EXISTS run_id TEXT;
@@ -78,26 +78,35 @@ module.exports = ({ pool }) => {
       kinds TEXT,
       cases INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed', 'active', 'rejected', 'removed')),
-      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-      decided_at TIMESTAMP
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      decided_at TIMESTAMPTZ
     );
     CREATE TABLE IF NOT EXISTS ai_quality_settings (
       id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
       auto_apply BOOLEAN NOT NULL DEFAULT FALSE,
-      last_review_at TIMESTAMP
+      last_review_at TIMESTAMPTZ
     );
     ALTER TABLE ai_lessons ADD COLUMN IF NOT EXISTS validation JSONB;
     CREATE TABLE IF NOT EXISTS ai_lesson_versions(id BIGSERIAL PRIMARY KEY,lesson_id BIGINT,action TEXT,actor TEXT,rules JSONB,created_at TIMESTAMPTZ DEFAULT NOW());
     INSERT INTO ai_quality_settings (id) VALUES (1) ON CONFLICT DO NOTHING;
+    ALTER TABLE ai_signals ADD COLUMN IF NOT EXISTS diagnostics JSONB;
+    ALTER TABLE ai_signals ADD COLUMN IF NOT EXISTS turn_id TEXT;
+    DO $quality_tz$ DECLARE item TEXT[]; BEGIN
+      FOREACH item SLICE 1 IN ARRAY ARRAY[['ai_signals','created_at'],['ai_lessons','created_at'],['ai_lessons','decided_at'],['ai_quality_settings','last_review_at']] LOOP
+        IF EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=item[1] AND column_name=item[2] AND data_type='timestamp without time zone') THEN
+          EXECUTE format('ALTER TABLE %I ALTER COLUMN %I TYPE TIMESTAMPTZ USING %I AT TIME ZONE ''Europe/Moscow''',item[1],item[2],item[2]);
+        END IF;
+      END LOOP;
+    END $quality_tz$;
   `).catch(e => console.error('❌ AI quality tables:', e.message));
 
   /** Отметить сигнал. Ошибки записи не мешают ответу агента */
-  const signal = (userId, kind, { tool, question, answer, detail, outcome } = {}) => {
+  const signal = (userId, kind, { tool, question, answer, detail, outcome, diagnostics } = {}) => {
     const run = context.getStore();
     const status = Object.hasOwn(OUTCOMES,outcome) ? outcome : kind.startsWith('guard_') ? 'protected' : kind === 'stop' ? 'cancelled' : 'unknown';
     const write = ready.then(() => pool.query(
-      `INSERT INTO ai_signals (user_id, kind, tool, question, answer, detail, run_id, outcome) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-      [userId || run?.userId || null, kind, tool ? String(tool).slice(0, 60) : null, question ? mask(question) : null, answer ? mask(answer, 700) : null, detail ? mask(detail, 300) : null, run?.id || null, status],
+      `INSERT INTO ai_signals (user_id, kind, tool, question, answer, detail, run_id, outcome, diagnostics, turn_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+      [userId || run?.userId || null, kind, tool ? String(tool).slice(0, 60) : null, question ? mask(question) : null, answer ? mask(answer, 700) : null, detail ? mask(detail, 300) : null, run?.id || null, status, diagnostics ? JSON.stringify(require('./modelFailure').safeDiagnostics(diagnostics)) : null, run?.turnId || null],
     )).catch(e => { console.error('ai signal:', e.message); return null; });
     if (run) run.events.push({kind,write,status});
   };
@@ -107,11 +116,12 @@ module.exports = ({ pool }) => {
   };
   const trackReply = fn => async args => {
     if(args.silent) return fn(args);
-    const run={id:randomUUID(),userId:args.user?.id,events:[],resolved:{}};
+    const turn=require('./conversations').turnContext.getStore();
+    const run={id:randomUUID(),turnId:turn && turn.userId===args.user?.id?turn.id:null,userId:args.user?.id,events:[],resolved:{}};
     return context.run(run,async()=>{
       let result, failure;
       try { result=await fn(args); return result; }
-      catch(e) { failure=e; signal(args.user?.id,'request_error',{detail:e.message,outcome:args.signal?.aborted?'cancelled':'failed'}); throw e; }
+      catch(e) { failure=e; signal(args.user?.id,'request_error',{detail:e.message,diagnostics:e.diagnostics,outcome:args.signal?.aborted?'cancelled':'failed'}); throw e; }
       finally {
         // Сигнал не доказывает ошибочную операцию. Старые записи не переоцениваем.
         const finish = Promise.allSettled(run.events.map(async event=>{
@@ -202,19 +212,19 @@ module.exports = ({ pool }) => {
   const report = async () => {
     await ready;
     const byDay = (await pool.query(
-      `SELECT to_char((created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Moscow', 'YYYY-MM-DD') AS day, kind, count(*)::int AS n
-         FROM ai_signals WHERE created_at >= ((((NOW() AT TIME ZONE 'Europe/Moscow')::date - 13)::timestamp AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'UTC') GROUP BY 1, 2 ORDER BY 1`)).rows;
+      `SELECT to_char(created_at AT TIME ZONE 'Europe/Moscow', 'YYYY-MM-DD') AS day, kind, count(*)::int AS n
+         FROM ai_signals WHERE created_at >= (((NOW() AT TIME ZONE 'Europe/Moscow')::date - 13)::timestamp AT TIME ZONE 'Europe/Moscow') GROUP BY 1, 2 ORDER BY 1`)).rows;
     const recent = (await pool.query(
-      `SELECT kind, tool, question, answer, detail, outcome, run_id, created_at AT TIME ZONE 'UTC' AS created_at FROM ai_signals WHERE kind <> ALL($1) ORDER BY id DESC LIMIT 50`, [WISH_KINDS])).rows;
+      `SELECT id, kind, tool, question, answer, detail, outcome, run_id, turn_id, diagnostics, created_at FROM ai_signals WHERE kind <> ALL($1) ORDER BY id DESC LIMIT 200`, [WISH_KINDS])).rows;
     // Чего агент не умеет — за полгода: по ним решают, какие умения добавлять
     const wishes = (await pool.query(
-      `SELECT kind, tool, question, answer, created_at AT TIME ZONE 'UTC' AS created_at FROM ai_signals WHERE kind = ANY($1) ORDER BY id DESC LIMIT 100`, [WISH_KINDS])).rows;
+      `SELECT kind, tool, question, answer, created_at FROM ai_signals WHERE kind = ANY($1) ORDER BY id DESC LIMIT 100`, [WISH_KINDS])).rows;
     const lessons = (await pool.query(
-      `SELECT id, rule, why, kinds, cases, status, created_at AT TIME ZONE 'UTC' AS created_at, decided_at AT TIME ZONE 'UTC' AS decided_at, validation FROM ai_lessons WHERE status <> 'removed' ORDER BY (status = 'proposed') DESC, id DESC LIMIT 50`)).rows;
-    const settings = (await pool.query("SELECT auto_apply, last_review_at AT TIME ZONE 'UTC' AS last_review_at FROM ai_quality_settings WHERE id = 1")).rows[0] || {};
+      `SELECT id, rule, why, kinds, cases, status, created_at, decided_at, validation FROM ai_lessons WHERE status <> 'removed' ORDER BY (status = 'proposed') DESC, id DESC LIMIT 50`)).rows;
+    const settings = (await pool.query("SELECT auto_apply, last_review_at FROM ai_quality_settings WHERE id = 1")).rows[0] || {};
     const pendingReview = (await pool.query('SELECT count(*)::int AS n FROM ai_signals WHERE NOT reviewed AND kind <> ALL($1)', [WISH_KINDS])).rows[0].n;
     const versions = (await pool.query('SELECT id,lesson_id,action,actor,created_at FROM ai_lesson_versions ORDER BY id DESC LIMIT 30')).rows;
-    return { versions, kinds: KIND_LABELS, kindGroups: KIND_GROUPS, outcomeLabels: OUTCOMES, autoReviewMinSignals: 3, byDay, recent, wishes, lessons: rules.markDuplicates(lessons), autoApply: false, lastReviewAt: settings.last_review_at, pendingReview };
+    return { regressionScenarios:require('./regressionCatalog'), versions, kinds: KIND_LABELS, kindGroups: KIND_GROUPS, outcomeLabels: OUTCOMES, autoReviewMinSignals: 3, byDay, recent, wishes, lessons: rules.markDuplicates(lessons), autoApply: false, lastReviewAt: settings.last_review_at, pendingReview };
   };
 
   const decide = async (id, action, actor = null) => {
@@ -270,7 +280,7 @@ module.exports = ({ pool }) => {
       cleanup();
       const hour = Number(new Date().toLocaleString('en-GB', { timeZone: 'Europe/Moscow', hour: '2-digit', hour12: false }));
       if (hour !== 3) return;
-      const last = (await pool.query("SELECT last_review_at AT TIME ZONE 'UTC' AS last_review_at FROM ai_quality_settings WHERE id = 1")).rows[0]?.last_review_at;
+      const last = (await pool.query("SELECT last_review_at FROM ai_quality_settings WHERE id = 1")).rows[0]?.last_review_at;
       if (last && Date.now() - new Date(last).getTime() < 20 * 60 * 60 * 1000) return;
       const r = await review({ callModel, staticPrompt });
       console.log(`🧠 AI self-review: случаев ${r.cases}, новых выводов ${r.proposed}`);

@@ -124,7 +124,8 @@ test('память разговора: «он оплатил» знает дог
     const empty = await ask('А он оплатил?', [], 't2');
     assert.match(empty.reply, /Уточните/);
 
-    await ask('Найди Новикова', [{ tool: 'customer_overview', args: { query: 'Новиков' } }, { content: 'Нашёл совпадения.' }], 't3');
+    const choices=await ask('Найди Новикова', [{ tool: 'customer_overview', args: { query: 'Новиков' } }], 't3');
+    assert.equal(choices.actions[0].options.length,2);assert.match(choices.actions[0].options[0].description,/Тел/);
     const names = await ask('Сколько он должен?', [], 't3');
     assert.equal(names.reply, 'О каком клиенте речь?');
     assert.deepEqual(names.actions[0].options.map(o => o.ref), ['nov1', 'nov2']);

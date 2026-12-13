@@ -1,17 +1,27 @@
 import { API_URL,api } from './api';
 import { offlineStorage, sessionOwnerId } from './offlineStorage';
+import {createSigningDocumentCache} from '../src/signingDocumentCache';
 import { saveContractPdf } from '../src/contractPdf';
 import type { SigningRequest, SigningChatShare } from '../src/contractSigning';
-const request=async(path:string,body?:BodyInit)=>{
+const request=async(path:string,body?:BodyInit,options:{headers?:Record<string,string>;conditional?:boolean;renew?:boolean}={})=>{
   const token=localStorage.getItem('token');if(!token)throw new Error('Войдите в аккаунт заново.');
   let response:Response;
   try{
-    response=await fetch(API_URL+'/contract-signing'+path,{method:body===undefined?'GET':'POST',cache:'no-store',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(45000):undefined,headers:{'x-auth-token':token,...(typeof body==='string'?{'Content-Type':'application/json'}:{})},body});
+    response=await fetch(API_URL+'/contract-signing'+path,{method:body===undefined?'GET':'POST',cache:'no-store',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(45000):undefined,headers:{'x-auth-token':token,...options.headers,...(typeof body==='string'?{'Content-Type':'application/json'}:{})},body});
   }catch{throw new Error('Ответ сервера не получен. Проверьте интернет. Сначала обновите сведения о подписи — запрос мог быть выполнен.');}
-  if(!response.ok){const data=await response.json().catch(()=>({}));throw Object.assign(new Error(data.error||'Не удалось получить сведения о подписи.'),{status:response.status});}
-  const renewed=response.headers.get('x-renewed-token');if(renewed)localStorage.setItem('token',renewed);
+  if(!response.ok&&!(options.conditional&&response.status===304)){if([401,403,404,410].includes(response.status))documents.clear();const data=await response.json().catch(()=>({}));throw Object.assign(new Error(data.error||'Не удалось получить сведения о подписи.'),{status:response.status});}
+  const renewed=response.headers.get('x-renewed-token');if(renewed&&options.renew!==false&&localStorage.getItem('token')===token)localStorage.setItem('token',renewed);
   return response;
 };
+const documentScope=()=>{const token=localStorage.getItem('token'),user=sessionOwnerId();return token&&user?JSON.stringify([user,token]):'';};
+const documents=createSigningDocumentCache({scope:documentScope,load:async(id,signed,etag)=>{
+ const response=await request('/requests/'+encodeURIComponent(id)+'/'+(signed?'signed':'original'),undefined,{headers:etag?{'If-None-Match':etag}:{},conditional:true,renew:false});
+ return {status:response.status,etag:response.headers.get('etag'),...(response.status===200?{blob:await response.blob()}:{})};
+}});
+if(typeof window!=='undefined'){
+ window.addEventListener('storage',event=>{if(event.key===null||['token','user'].includes(event.key))documents.clear();});
+ window.addEventListener('finuchet-session-cleared',()=>documents.clear());
+}
 export type SellerSignatureResult={signature:import('../types').AppSettings['sellerSignature'];revision:number;ownerId:string};
 const sellerRequest=async(body?:string):Promise<SellerSignatureResult>=>{
   const owner=sessionOwnerId();
@@ -32,7 +42,16 @@ export const contractSigningApi={
     form.append('number',input.number);form.append('operationKey',input.operationKey);form.append('sendWhatsApp',String(input.sendWhatsApp));
     return (await request('/sales/'+encodeURIComponent(saleId),form)).json();
   },
-  async download(id:string,signed:boolean){const blob=await(await request('/requests/'+encodeURIComponent(id)+'/'+(signed?'signed':'original'))).blob();await saveContractPdf(blob,signed?'Договор с подтверждением подписи.pdf':'Договор.pdf');},
+  async download(id:string,signed:boolean,expectedHash?:string|null){
+    const session=documentScope(),cached=documents.peek(id,signed,expectedHash?'"'+expectedHash+'"':undefined);
+    if(cached){
+      void documents.revalidate(id,signed).then(result=>{
+        if(result?.changed&&documentScope()===session)window.dispatchEvent(new CustomEvent('contract-signing-document-updated',{detail:{requestId:id}}));
+      }).catch(()=>{ /* Фоновая ошибка не прерывает открытие ранее сохранённой версии. */ });
+      await saveContractPdf(cached,'Договор с подтверждением подписи.pdf');return;
+    }
+    const blob=await documents.get(id,signed);await saveContractPdf(blob,signed?'Договор с подтверждением подписи.pdf':'Договор.pdf');
+  },
   revoke:async(id:string,signerRole='buyer')=>(await request('/requests/'+encodeURIComponent(id)+'/revoke',JSON.stringify({signerRole}))).json(),
   send:async(id:string,signerRole='buyer')=>(await request('/requests/'+encodeURIComponent(id)+'/send',JSON.stringify({signerRole}))).json(),
   share:async(id:string,signerRole='buyer'):Promise<SigningChatShare>=>(await request('/requests/'+encodeURIComponent(id)+'/share',JSON.stringify({signerRole}))).json(),

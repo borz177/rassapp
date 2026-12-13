@@ -9,7 +9,7 @@ test('повторное открытие и параллельные карто
  let calls=0,now=100000;const gate=deferred(),cache=createSigningStatusCache({load:()=>{calls++;return gate.promise;},now:()=>now});
  const a=cache.refresh('owner','sale','source'),b=cache.refresh('owner','sale','source');assert.equal(calls,1);
  gate.resolve({items:signed});await Promise.all([a,b]);assert.deepEqual(cache.get('owner','sale','source').items,signed);
- await cache.refresh('owner','sale','source');assert.equal(calls,1);now+=16000;await cache.refresh('owner','sale','source');assert.equal(calls,2);
+ await cache.refresh('owner','sale','source');assert.equal(calls,1);now+=61000;await cache.refresh('owner','sale','source');assert.equal(calls,2);
 });
 test('обрыв связи сохраняет последний статус, отказ в доступе убирает его',async()=>{
  let failure;const cache=createSigningStatusCache({load:async()=>{if(failure)throw failure;return {items:signed};}});
@@ -35,4 +35,14 @@ test('офлайн без сохранённого статуса показыв
  const cache=createSigningStatusCache({load:async()=>({items:signed})});cache.unavailable('owner','sale','source','Нет интернета');
  assert.equal(cache.get('owner','sale','source').items,null);assert.equal(cache.get('owner','sale','source').error,'Нет интернета');
  await cache.refresh('owner','sale','source',true);assert.equal(cache.get('owner','sale','source').error,'');assert.deepEqual(cache.get('owner','sale','source').items,signed);
+});
+
+test('подписанная версия проверяется раз в минуту; ожидающая и неполная подпись — через 15 секунд',async()=>{
+ let now=10000,calls=0,items=[{...signed[0],completed:true}];const cache=createSigningStatusCache({load:async()=>{calls++;return {items};},now:()=>now});
+ await cache.refresh('owner','sale','source');now+=16000;await cache.refresh('owner','sale','source');assert.equal(calls,1);
+ now+=45000;await cache.refresh('owner','sale','source');assert.equal(calls,2);
+ items=pending;cache.set('owner','sale','source',items);now+=16000;await cache.refresh('owner','sale','source');assert.equal(calls,3);
+ items=[{...signed[0],completed:false,parties:[{status:'signed'},{status:'pending'}]}];cache.set('owner','sale','source',items);now+=16000;await cache.refresh('owner','sale','source');assert.equal(calls,4);
+ await cache.refresh('owner','sale','source',true);assert.equal(calls,5);
+ cache.clear();assert.equal(cache.get('owner','sale','source').items,null);
 });
