@@ -5,7 +5,8 @@ export interface CustomerPortalContract {
  schedule:{id:string;date:string;amount:number;overdue:boolean}[];
  fullSchedule:{id:string;date:string;amount:number;due:number;status:'DUE'|'COVERED';overdue:boolean}[];
  receipts:{id:string;date:string;amount:number;discount:number;kind:string}[];
- document:{kind:'published'|'signed';label:string;date:string}|null;
+ // Совместимость старых клиентов API; документы в кабинете не выдаются.
+ document:null;
 }
 export interface CustomerPortalView {
  customer:{name:string};seller:{name:string;phone:string;paymentDetails:string;transferNumber:string;paymentMethods:PortalPaymentMethod[]};

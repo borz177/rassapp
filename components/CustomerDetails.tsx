@@ -1,12 +1,13 @@
 import {customerPaymentSchedule} from '../shared/customerPortal.js';
-import {canManageCustomerPortal} from '../shared/customerPortalAccess.js';
+import {canManageCustomerPortal,customerPortalPlanAllowed} from '../shared/customerPortalAccess.js';
+import {isIOSApp} from '../src/platform';
 import GuarantorCard from './GuarantorCard';
 import CopyablePhone from './CopyablePhone';
 import { isContractSigningEnabled } from '../shared/contractSigning.js';
 import React, { useState, useMemo, useEffect, useRef, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import SaleActionsMenu from './SaleActionsMenu';
-import { FileText, MessageCircle, Printer, UserX, History, ChevronRight, MessageSquarePlus, Link2 } from 'lucide-react';
+import { FileText, MessageCircle, Printer, UserX, History, ChevronRight, MessageSquarePlus, Link2, LockKeyhole } from 'lucide-react';
 import GlassSheet, { SheetToggle } from './GlassSheet';
 import { appConfirm } from '../src/dialogs';
 import { toast } from '../src/toast';
@@ -64,6 +65,7 @@ interface CustomerDetailsProps {
   onDeleteCustomerRecord?:(id:string)=>Promise<void>;
   /** Вторая печатная форма доступна со «Стандарта» */
   contractTemplatesAllowed?: boolean;
+  onOpenTariffs?: () => void;
   /** Покупки клиента в магазине. Пусто, когда магазин выключен. */
   retailSales?: RetailSale[];
   /** Открывает «Приход» с подставленным долгом магазина */
@@ -77,11 +79,13 @@ const CustomerDetails: React.FC<CustomerDetailsProps> = ({
     customer, customers, sales, accounts, investors, appSettings, onBack,
     onInitiatePayment, onUndoPayment, onEditPayment, onUpdateCustomer, onChangeReminders,
     initialSaleId, initialSaleDirect = true, onDeleteCustomer, user, watchlistStatus, suppliers, onPaySupplier, onCreateTask,
-    onDeleteSale, onEditSale, onSaveGuarantor, contractTemplatesAllowed, customerRecords=[],onAddCustomerRecord,onDeleteCustomerRecord,
+    onDeleteSale, onEditSale, onSaveGuarantor, contractTemplatesAllowed, onOpenTariffs, customerRecords=[],onAddCustomerRecord,onDeleteCustomerRecord,
     retailSales = [], onInitiateRetailPayment
 }) => {
     const supplierList: Supplier[] = suppliers || [];
     const isEmployee = user?.role === 'employee';
+    const portalAllowed=canManageCustomerPortal(user);
+    const portalLockedLabel=isIOSApp()?'Недоступно':customerPortalPlanAllowed(user?.subscription?.plan)?'Продлить':'Со Стандарта';
     const watchlistAllowed = watchlistCanRequestAccess(user) && watchlistCanSubmit(watchlistStatus);
     const [watchlistOpen, setWatchlistOpen] = useState(false);
     const canWatchlist = watchlistAllowed && !customer.id.startsWith('system_');
@@ -923,7 +927,7 @@ ${customer.name}!
                         </svg>
                     </button>
 
-                    {canManageCustomerPortal(user)&&!customer.id.startsWith('system_')&&<button type="button" onClick={()=>setShowPortal(true)} className="flex min-h-16 w-full items-center gap-3 rounded-xl border border-slate-100 bg-white p-4 text-left shadow-sm transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"><span className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300"><Link2 size={20}/></span><span className="flex-1 text-sm font-semibold text-slate-800 dark:text-white">Кабинет клиента</span><ChevronRight size={18} className="text-slate-400"/></button>}
+                    {!user?.blocked&&(user?.role==='manager'||user?.role==='admin')&&!customer.id.startsWith('system_')&&<button type="button" disabled={!portalAllowed&&(isIOSApp()||!onOpenTariffs)} onClick={()=>portalAllowed?setShowPortal(true):onOpenTariffs?.()} className="flex min-h-16 w-full items-center gap-3 rounded-xl border border-slate-100 bg-white p-4 text-left shadow-sm transition-colors hover:bg-slate-50 disabled:cursor-default dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300"><Link2 size={20} aria-hidden="true"/></span><span className="min-w-0 flex-1 text-sm font-semibold text-slate-800 dark:text-white">Кабинет клиента</span>{portalAllowed?<ChevronRight size={18} className="shrink-0 text-slate-400" aria-hidden="true"/>:<span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-primary-50 px-2 py-1 text-[10px] font-semibold text-primary-700 dark:bg-slate-700 dark:text-primary-300"><LockKeyhole size={12} aria-hidden="true"/>{portalLockedLabel}</span>}</button>}
 
                     {user?.role!=='investor'&&<section aria-label="История общения" className="overflow-hidden rounded-xl border border-slate-100 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800">
                       <button type="button" aria-label="История общения" onClick={()=>setShowCommunicationHistory(true)} className="flex min-h-16 w-full items-center gap-3 p-4 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-700">

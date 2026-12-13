@@ -4391,7 +4391,7 @@ contractSigningService = require('./contractSigning/routes').registerContractSig
   directory: path.join(uploadDir, '..', 'contract-signing'),
   publicOrigin: process.env.PUBLIC_APP_ORIGIN || 'https://rassrochka.pro',
 });
-require('./customerPortal/routes').registerCustomerPortalRoutes(app,{pool,auth,getSubscriptionState,checkFeatureAccess,signing:contractSigningService,directory:process.env.CUSTOMER_PORTAL_DIRECTORY,publicOrigin:process.env.PUBLIC_APP_ORIGIN||'https://rassrochka.pro'});
+require('./customerPortal/routes').registerCustomerPortalRoutes(app,{pool,auth,getSubscriptionState,checkFeatureAccess,publicOrigin:process.env.PUBLIC_APP_ORIGIN||'https://rassrochka.pro'});
 require('./pools/routes').registerPoolRoutes(app, { pool, auth, service: poolAccountingService });
 
 /**

@@ -1,7 +1,6 @@
 const {test,before,after}=require('node:test'),assert=require('node:assert/strict'),crypto=require('node:crypto'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 const {Pool}=require('pg'),express=require('express'),{PDFDocument}=require('pdf-lib');
 const {createCustomerPortal}=require('./service'),{registerCustomerPortalRoutes}=require('./routes');
-const {portalDocumentSource}=require('../../shared/portalDocumentSource.js');
 const {signingSource}=require('../../shared/contractSigning.js');
 const {customerPaymentSchedule}=require('../../shared/customerPortal.js');
 const {canManageCustomerPortal}=require('../../shared/customerPortalAccess.js');
@@ -115,61 +114,25 @@ test('номер клиента совпадает с продавцом и пе
 test('подбор идентификатора договора/платежа и изменение тела запроса не расширяют доступ',async()=>{
  const secret=token(await portal.issue('owner','client'));
  for(const id of ['another-sale','other-sale','draft','cash'])assert.equal((await request('/public/document',{token:secret,saleId:id,kind:'receipt',paymentId:'paid'})).status,404);
- assert.equal((await request('/public/document',{token:secret,saleId:'sale',kind:'receipt',paymentId:'old-paid'})).status,404);
+ assert.equal((await request('/public/document',{token:secret,saleId:'sale',kind:'receipt',paymentId:'old-paid'})).status,410);
  assert.equal((await request('/public/view',{token:secret,ownerId:'other'})).status,400);
  assert.equal((await request('/public/view',{token:'A'.repeat(22)})).status,404);
  const response=await request('/public/view',{token:secret});assert.equal(response.status,200);assert.match(response.headers.get('cache-control'),/no-store/);assert.equal(response.headers.get('referrer-policy'),'no-referrer');
  const cross=await fetch(base+'/public/view',{method:'POST',headers:{'Content-Type':'application/json',Origin:'https://evil.example'},body:JSON.stringify({token:secret})});assert.equal(cross.status,403);
  for(const user of ['employee','investor','other'])assert([403,404].includes((await request('/customers/client/link',{},user)).status));
 });
-test('публикуется существующая печатная форма; изменившийся договор не отдаёт устаревший PDF',async()=>{
- const secret=token(await portal.issue('owner','client'));const before=await snapshot();
- const {contractNumbers}=require('../../shared/contractNumbers.js'),rows=(await pool.query("SELECT type,data FROM data_items WHERE user_id='owner'")).rows;
- const numbers=contractNumbers(rows.filter(r=>r.type==='sales').map(r=>r.data),rows.filter(r=>r.type==='customers').map(r=>r.data));
- await portal.publish('owner','client','sale',{pdf,source:portalDocumentSource(sale,customer,settings),number:numbers.sale});
- const view=await portal.view(secret);assert.equal(view.contracts.find(s=>s.id==='sale').document.kind,'published');
- assert.deepEqual(await portal.document(secret,'sale','contract'),pdf);
- const files=await fs.readdir(path.join(dir,'files'));assert(files.every(name=>name.endsWith('.enc')));assert(!(await fs.readFile(path.join(dir,'files',files[0]))).includes(Buffer.from('%PDF-')));
- await assert.rejects(portal.publish('owner','client','sale',{pdf,source:{},number:numbers.sale}),{status:409});
- await save('owner','sales',{...sale,productName:'Обновлённый товар'});assert.equal((await portal.view(secret)).contracts.find(s=>s.id==='sale').document,null);
- await assert.rejects(portal.document(secret,'sale','contract'),{status:404});await save('owner','sales',sale);assert.deepEqual(await snapshot(),before);
-});
-test('публикация через настоящий multipart-маршрут принимает PDF, снимок данных и номер',async()=>{
- const rows=(await pool.query("SELECT type,data FROM data_items WHERE user_id='owner'")).rows;
- const number=require('../../shared/contractNumbers.js').contractNumbers(rows.filter(r=>r.type==='sales').map(r=>r.data),rows.filter(r=>r.type==='customers').map(r=>r.data)).sale;
- const form=new FormData();form.append('document',new Blob([pdf],{type:'application/pdf'}),'contract.pdf');form.append('source',JSON.stringify(portalDocumentSource(sale,customer,settings)));form.append('number',number);
- const response=await fetch(base+'/customers/client/documents/sale',{method:'POST',headers:{'x-test-user':'owner'},body:form});assert.equal(response.status,200,await response.text());
-});
-test('подтверждение оплаты строится из фактического поступления; плановая строка не становится чеком',async()=>{
- const secret=token(await portal.issue('owner','client')),before=await snapshot();
- const bytes=await portal.document(secret,'sale','receipt','paid');assert(bytes.subarray(0,5).equals(Buffer.from('%PDF-')));assert((await PDFDocument.load(bytes)).getPageCount()>0);
- await assert.rejects(portal.document(secret,'sale','receipt','due1'),{status:404});assert.deepEqual(await snapshot(),before);
-});
-test('после удаления платежа история, долг, график и подтверждение совпадают с сохранённым учётом; устаревший неподписанный PDF скрыт',async()=>{
+test('после удаления платежа история, долг и график сразу совпадают с сохранённым учётом',async()=>{
  const compiled=await require('esbuild').build({entryPoints:[path.resolve(__dirname,'../../src/salePlan.ts')],bundle:true,platform:'node',format:'esm',write:false,logLevel:'silent'}),{reconcileSalePaymentPlan}=await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].contents).toString('base64'));
  const source={...sale,installments:2,paymentDay:1},secret=token(await portal.issue('owner','client'));await save('owner','sales',source);
  try{
   const current=await portal.contract(secret,'sale');assert(current.receipts.some(p=>p.id==='paid'));
-  const number=current.number;await portal.publish('owner','client','sale',{pdf,source:portalDocumentSource(source,customer,settings),number});
   const removed={...reconcileSalePaymentPlan({...source,paymentPlan:source.paymentPlan.filter(p=>p.id!=='paid')}),status:'ACTIVE'};await save('owner','sales',removed);
   const detail=await portal.contract(secret,'sale'),brief=(await portal.view(secret,true)).contracts.find(s=>s.id==='sale');
   assert.equal(detail.remaining,100000);assert.equal(brief.remaining,100000);assert.equal(brief.nextPayment.amount,50000);assert(!detail.receipts.some(p=>p.id==='paid'));assert.equal(detail.schedule[0].amount,50000);assert.equal(detail.document,null);
-  await assert.rejects(portal.document(secret,'sale','receipt','paid'),{status:404});await assert.rejects(portal.document(secret,'sale','contract'),{status:404});
-  await assert.rejects(portal.publish('owner','client','sale',{pdf,source:portalDocumentSource(source,customer,settings),number}),{status:409},'Старый PDF нельзя опубликовать после удаления оплаты');
-  const noDown=reconcileSalePaymentPlan({...removed,downPayment:0});await save('owner','sales',noDown);assert(!(await portal.contract(secret,'sale')).receipts.some(p=>p.id==='sale_dp'));await assert.rejects(portal.document(secret,'sale','receipt','sale_dp'),{status:404});assert.equal((await portal.contract(secret,'sale')).remaining,120000);
+  const noDown=reconcileSalePaymentPlan({...removed,downPayment:0});await save('owner','sales',noDown);assert(!(await portal.contract(secret,'sale')).receipts.some(p=>p.id==='sale_dp'));assert.equal((await portal.contract(secret,'sale')).remaining,120000);
   const settled={...reconcileSalePaymentPlan({...source,paymentPlan:[...source.paymentPlan.filter(p=>p.isRealPayment!==true),{id:'discounted',date:'2026-12-01',amount:90000,discountAmount:10000,isPaid:true,isRealPayment:true}]}),status:'COMPLETED'};await save('owner','sales',settled);assert.equal((await portal.contract(secret,'sale')).remaining,0);
   const reopened={...reconcileSalePaymentPlan({...settled,paymentPlan:settled.paymentPlan.filter(p=>p.id!=='discounted')}),status:'ACTIVE'};await save('owner','sales',reopened);const restored=await portal.contract(secret,'sale');assert.equal(restored.remaining,100000);assert.equal(restored.status,'ACTIVE');assert.equal(restored.schedule.length,2);assert(!restored.receipts.some(p=>p.id==='discounted'));
  }finally{await save('owner','sales',sale);}
-});
-test('платёж, удалённый во время подготовки подтверждения, не отдаёт уже устаревший PDF',async()=>{
- const secret=token(await portal.issue('owner','client')),guarded=createCustomerPortal({pool,keyFile:path.join(dir,'key'),directory:path.join(dir,'files'),buildReceiptPdf:async()=>{await save('owner','sales',{...sale,remainingAmount:100000,paymentPlan:sale.paymentPlan.filter(p=>p.id!=='paid')});return pdf;}});
- try{await assert.rejects(guarded.document(secret,'sale','receipt','paid'),{status:404});}finally{await save('owner','sales',sale);}
-});
-test('неподписанный PDF, устаревший во время чтения файла, не отдаётся клиенту',async()=>{
- const secret=token(await portal.issue('owner','client')),guarded=createCustomerPortal({pool,keyFile:path.join(dir,'key'),directory:path.join(dir,'files')});
- const number=(await guarded.contract(secret,'sale')).number;await guarded.publish('owner','client','sale',{pdf,source:portalDocumentSource(sale,customer,settings),number});
- const original=guarded.storage.read;guarded.storage.read=async(...args)=>{const bytes=await original(...args);await save('owner','sales',{...sale,remainingAmount:100000,paymentPlan:sale.paymentPlan.filter(p=>p.id!=='paid')});return bytes;};
- try{await assert.rejects(guarded.document(secret,'sale','contract'),{status:409});}finally{await save('owner','sales',sale);}
 });
 test('новая рассрочка и новый платёж видны без перевыпуска ссылки',async()=>{
  const status=await portal.issue('owner','client');await save('owner','sales',{...sale,id:'new-sale'});
@@ -185,30 +148,21 @@ test('замена, отзыв, истечение срока, блокиров�
  const blocked=await portal.issue('owner','client',true);await pool.query("UPDATE users SET blocked=true WHERE id='owner'");await assert.rejects(portal.view(token(blocked)),{status:404});await pool.query("UPDATE users SET blocked=false WHERE id='owner'");
  await pool.query("DELETE FROM data_items WHERE id='client'");await assert.rejects(portal.view(token(blocked)),{status:404});await save('owner','customers',customer);await assert.rejects(portal.view(token(blocked)),{status:404});await portal.revokeOwner('owner');
 });
-test('подписанный договор доступен покупателю; смена клиента договора не раскрывает прежнюю подписанную копию',async()=>{
+test('подписанный оригинал остаётся в приложении продавца, но кабинет больше не читает и не выдаёт PDF',async()=>{
  const signed=require('../contractSigning/service').createSigningService({pool,key:crypto.randomBytes(32),directory:path.join(dir,'signing')});
- const request=await signed.create({owner:'owner',saleId:'sale',pdf,source:signingSource(sale,customer,settings),number:'0001',operationKey:crypto.randomUUID()});
- const secret=request.url.split('#')[1],review=await signed.review(secret,request.originalSha256);
- await signed.sign(secret,{...review,documentHash:request.originalSha256,strokes:[[[.1,.6],[.15,.3],[.2,.7],[.3,.3],[.4,.6],[.55,.4],[.65,.55],[.8,.4]]],consent:true,consentVersion:require('../../shared/contractSigning.js').SIGNING_CONSENT_VERSION},{});
+ const signing=await signed.create({owner:'owner',saleId:'sale',pdf,source:signingSource(sale,customer,settings),number:'0001',operationKey:crypto.randomUUID()});
+ const secret=signing.url.split('#')[1],review=await signed.review(secret,signing.originalSha256);
+ await signed.sign(secret,{...review,documentHash:signing.originalSha256,strokes:[[[.1,.6],[.15,.3],[.2,.7],[.3,.3],[.4,.6],[.55,.4],[.65,.55],[.8,.4]]],consent:true,consentVersion:require('../../shared/contractSigning.js').SIGNING_CONSENT_VERSION},{});
+ const original=await signed.ownerDocument('owner',signing.id,'signed'),before=await snapshot(),requests=(await pool.query('SELECT * FROM contract_signing_requests ORDER BY id')).rows;
  const withSigning=createCustomerPortal({pool,signing:signed,directory:path.join(dir,'files'),keyFile:path.join(dir,'key')});
- const buyer=token(await withSigning.issue('owner','client'));assert.equal((await withSigning.view(buyer)).contracts.find(s=>s.id==='sale').document.kind,'signed');
- const archived=await signed.ownerDocument('owner',request.id,'signed');
- assert.deepEqual(await withSigning.document(buyer,'sale','contract'),archived.bytes,'Кабинет отдаёт сохранённый подписанный PDF без пересоздания');
- await save('owner','settings',{...settings,sellerSignatureRevision:99});
- assert.deepEqual(await withSigning.document(buyer,'sale','contract'),archived.bytes,'Поздняя смена подписи продавца не переписывает подписанный PDF');await save('owner','settings',settings);
- await save('owner','sales',{...sale,customerId:'another-client'});const nextBuyer=token(await withSigning.issue('owner','another-client'));assert.equal((await withSigning.view(nextBuyer)).contracts.find(s=>s.id==='sale').document,null);
- await save('owner','sales',sale);
- const originalClosed=(await pool.query("SELECT data FROM data_items WHERE id='closed'")).rows[0].data;
- const guaranteed={...originalClosed,guarantorName:'Тестовый Поручитель',guarantorPhone:'79000000003'},autoSettings={...settings,contractSigning:{autoSendWhatsApp:true,autoSendGuarantorWhatsApp:true}};
- await save('owner','sales',guaranteed);await save('owner','settings',autoSettings);
- const both=await signed.create({owner:'owner',saleId:'closed',pdf,source:signingSource(guaranteed,customer,autoSettings),number:'0002',operationKey:crypto.randomUUID()});
- const guarantor=both.parties.find(p=>p.signerRole==='guarantor');assert(guarantor);
- const gToken=guarantor.url.split('#')[1],gReview=await signed.review(gToken,both.originalSha256);
- await signed.sign(gToken,{...gReview,documentHash:both.originalSha256,strokes:[[[.1,.6],[.15,.3],[.2,.7],[.3,.3],[.4,.6],[.55,.4],[.65,.55],[.8,.4]]],consent:true,consentVersion:require('../../shared/contractSigning.js').SIGNING_CONSENT_VERSION},{});
- assert.equal((await withSigning.view(buyer)).contracts.find(s=>s.id==='closed').document.kind,'signed','Подпись поручителя видна, даже когда покупатель ещё не подписал');
- assert.deepEqual(await withSigning.document(buyer,'closed','contract'),(await signed.ownerDocument('owner',both.id,'signed')).bytes);
- await save('owner','sales',originalClosed);await save('owner','settings',settings);
+ const buyer=token(await withSigning.issue('owner','client'));
+ assert.equal((await withSigning.contract(buyer,'sale')).document,null);
+ await assert.rejects(withSigning.document(buyer,'sale','contract'),{status:410});
+ assert.deepEqual((await signed.ownerDocument('owner',signing.id,'signed')).bytes,original.bytes);
+ assert.deepEqual((await pool.query('SELECT * FROM contract_signing_requests ORDER BY id')).rows,requests);
+ assert.deepEqual(await snapshot(),before);
 });
+
 test('реквизиты шифруются отдельно; ключ не заменяется при потере существующих данных',async()=>{
  await portal.saveSettings('owner',{paymentDetails:'CARD_CONFIDENTIAL',sellerPhone:'79000000001'});const saved=(await pool.query("SELECT * FROM customer_portal_settings WHERE owner_id='owner'")).rows[0];assert(!JSON.stringify(saved).includes('CARD_CONFIDENTIAL'));
  const secret=token(await portal.issue('owner','client'));assert.equal((await portal.view(secret)).seller.paymentDetails,'CARD_CONFIDENTIAL');
@@ -311,4 +265,30 @@ test('тарифная политика кабинета не пропускае
  assert.equal(canManageCustomerPortal({role:'admin',blocked:true}),false);
  for(const subscription of [null,'{',{}, {...sub,expiresAt:'invalid'}, {...sub,expiresAt:'2000-01-01'}, {...sub,plan:'TRIAL'}, {...sub,plan:'START'}])assert.equal(canManageCustomerPortal({role:'manager',subscription}),false);
  assert.equal(canManageCustomerPortal({role:'manager',subscription:JSON.stringify(sub)}),true);
+});
+
+test('PDF отключены: старые загрузки/скачивание возвращают 410, суммы и архивы сохраняются',async()=>{
+ const secret=token(await portal.issue('owner','client')),id=crypto.randomUUID(),before=await snapshot();
+ await portal.storage.write(id,'original',pdf);
+ await pool.query('INSERT INTO customer_portal_documents(id,owner_id,customer_id,sale_id,source_hash,pdf_hash) VALUES($1,$2,$3,$4,$5,$6)',[id,'owner','client','sale','legacy-source',portal.storage.hash(pdf)]);
+ const rows=(await pool.query('SELECT * FROM customer_portal_documents ORDER BY id')).rows,bytes=await fs.readFile(path.join(dir,'files',id+'.original.enc'));
+ const reads=[],tracked={query:(sql,args)=>{reads.push(String(sql));return pool.query(sql,args);},connect:pool.connect.bind(pool)};
+ const noPdf=createCustomerPortal({pool:tracked,keyFile:path.join(dir,'key'),signing:{ensure:()=>{throw Error('Signing must not be loaded');}}});await noPdf.ensure();reads.length=0;
+ noPdf.storage.read=()=>{throw Error('PDF must not be read');};
+ assert.equal((await noPdf.ownerView('owner','client')).active,true);
+ assert.equal((await noPdf.view(secret)).contracts.find(s=>s.id==='sale').document,null);
+ assert.equal((await noPdf.contract(secret,'sale')).receipts.length,2);
+ assert(!reads.some(sql=>/FROM (customer_portal_documents|contract_signing_requests)/i.test(sql)),'Чтение кабинета не обращается к PDF и подписям');
+ for(const kind of ['contract','receipt']){
+  const response=await request('/public/document',{token:secret,saleId:'sale',kind,...(kind==='receipt'?{paymentId:'paid'}:{})});
+  assert.equal(response.status,410);assert.match(response.headers.get('content-type'),/json/);assert.match((await response.json()).error,/PDF/);
+ }
+ const form=new FormData();form.append('document',new Blob([pdf],{type:'application/pdf'}),'contract.pdf');
+ const upload=await fetch(base+'/customers/client/documents/sale',{method:'POST',headers:{'x-test-user':'owner'},body:form});assert.equal(upload.status,410);
+ assert.equal((await request('/customers/client/documents/sale',{},'other')).status,404);
+ assert.equal((await request('/customers/client/documents/sale',{},'employee')).status,403);
+ assert.deepEqual(await fs.readFile(path.join(dir,'files',id+'.original.enc')),bytes);
+ assert.deepEqual((await pool.query('SELECT * FROM customer_portal_documents ORDER BY id')).rows,rows);
+ assert.deepEqual(await snapshot(),before);
+ await pool.query('DELETE FROM customer_portal_documents WHERE id=$1',[id]);
 });

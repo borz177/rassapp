@@ -1,6 +1,5 @@
 @import "tailwindcss" source(none);
 @source "../components/PublicCustomerPortal.tsx";
-@source "../components/PublicSigningPdfViewer.tsx";
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* Кабинету достаточно системного шрифта и собственных утилит, без стилей учёта. */

@@ -1166,6 +1166,8 @@ if (BACK_TRACKED_VIEWS.includes(currentView) && previousView !== currentView) {
 }
 const backOf = (view: ViewState): ViewState => backOfView.current[view] || 'DASHBOARD';
 const settingsBack=useRef<ViewState>('MORE');
+const customerTariffsOpen=useRef(false);
+if(currentView!=='TARIFFS'&&currentView!=='CUSTOMER_DETAILS')customerTariffsOpen.current=false;
 const settingsParents=useRef<{CONTRACT_SETTINGS:ViewState;INTEGRATIONS:ViewState}>({CONTRACT_SETTINGS:'SETTINGS',INTEGRATIONS:'SETTINGS'});
 if(currentView==='SETTINGS'&&!['SETTINGS','CONTRACT_SETTINGS','INTEGRATIONS'].includes(previousView))settingsBack.current=previousView;
 // В том числе после горячего обновления: «назад» из настроек не замыкается на них же.
@@ -1178,7 +1180,8 @@ const viewChain: ViewState[] = (() => {
   const chain: ViewState[] = [currentView];
   let view = currentView;
   for (let i = 0; i < 5; i++) {
-    const next = view === 'SETTINGS' ? settingsBack.current
+    const next = view === 'TARIFFS'&&customerTariffsOpen.current ? 'CUSTOMER_DETAILS'
+      : view === 'SETTINGS' ? settingsBack.current
       : view === 'CONTRACT_SETTINGS'||view === 'INTEGRATIONS' ? settingsParents.current[view]
       : view === 'AI_ASSISTANT' ? aiBackRef.current
       : view === 'CUSTOMER_DETAILS' ? previousView
@@ -5391,8 +5394,8 @@ if (!user && !showSplash) {
                       isActive={currentView === 'CUSTOMERS'}
                   />
               )}
-              {currentView === 'CUSTOMER_DETAILS' && selectedCustomerId &&
-                  <PagePush onClose={() => setCurrentView(previousView)} scrollKey={`CUSTOMER_DETAILS:${selectedCustomerId}`}>
+              {(currentView === 'CUSTOMER_DETAILS'||currentView==='TARIFFS'&&customerTariffsOpen.current) && selectedCustomerId &&
+                  <ModalParkContext.Provider value={currentView!=='CUSTOMER_DETAILS'}><PagePush onClose={() => setCurrentView(previousView)} scrollKey={`CUSTOMER_DETAILS:${selectedCustomerId}`}>
                     {(requestClose: () => void) => (
                       <CustomerDetails customer={customers.find((c: Customer) => c.id === selectedCustomerId)!} customers={customers} sales={sales}
                                        accounts={accounts} investors={investors} onBack={requestClose}
@@ -5406,10 +5409,11 @@ if (!user && !showSplash) {
                                        onDeleteSale={handleDeleteSale}
                                        onEditSale={handleStartEditSale}
                                        contractTemplatesAllowed={checkAccess('CONTRACT_TEMPLATES')}
+                                       onOpenTariffs={isIOSApp()?undefined:()=>{customerTariffsOpen.current=true;setCurrentView('TARIFFS');}}
                                        retailSales={retailSales} onInitiateRetailPayment={handleInitiateRetailPayment}
                                        onCreateTask={checkAccess("TASKS") ? handleCreateTaskFor : undefined}/>
                     )}
-                  </PagePush>}
+                  </PagePush></ModalParkContext.Provider>}
               {currentView === 'MANAGE_PRODUCTS' &&
                   <Products products={products} onAddProduct={handleAddProduct} onUpdateProduct={handleUpdateProduct}
                             onDeleteProduct={handleDeleteProduct} appSettings={appSettings}
@@ -5605,7 +5609,7 @@ if (!user && !showSplash) {
               )}
 
               {currentView === 'TARIFFS' && (
-                <PagePush onClose={() => setCurrentView(previousView)} showBackButton>
+                <PagePush onClose={() => {if(customerTariffsOpen.current){customerTariffsOpen.current=false;setCurrentView('CUSTOMER_DETAILS');}else setCurrentView(previousView);}} showBackButton>
                   {/* Счётчики нужны, чтобы при понижении тарифа показать не абстрактное
                       «лимит станет меньше», а конкретное «4 из 5 инвесторов заблокируются» */}
                   <Tariffs

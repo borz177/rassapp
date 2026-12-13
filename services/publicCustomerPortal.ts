@@ -8,5 +8,4 @@ export const publicCustomerPortal={
  view:async(token:string,signal?:AbortSignal):Promise<CustomerPortalSummary>=>(await publicRequest('view',{token,summary:true},signal)).json(),
  contract:async(token:string,saleId:string,signal?:AbortSignal):Promise<CustomerPortalContract>=>(await publicRequest('contract',{token,saleId},signal)).json(),
  requisites:async(token:string,signal?:AbortSignal):Promise<{paymentMethods:PortalPaymentMethod[]}>=>(await publicRequest('requisites',{token},signal)).json(),
- document:async(token:string,saleId:string,kind:'contract'|'receipt',paymentId?:string,signal?:AbortSignal)=>(await publicRequest('document',{token,saleId,kind,...(paymentId?{paymentId}:{})},signal)).blob(),
 };

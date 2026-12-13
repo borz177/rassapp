@@ -31,7 +31,7 @@ Only managers on active STANDARD, BUSINESS or BUSINESS_PRO plans, and admins,
 manage their own customer links. TRIAL and START do not include this feature.
 The API checks the plan on every management request. Revocation remains available
 after downgrade or expiry. Employees/investors cannot
-create or publish a portal. Existing customer access survives subscription expiry,
+create a portal. Existing customer access survives subscription expiry,
 but owner blocking, deletion, link revocation or expiry prevents public reads.
 
 The public entry has no owner auth, IndexedDB or service worker initialization.
@@ -39,9 +39,9 @@ It loads only its own ~21 KB stylesheet, system fonts and the customer React
 entry. The main accounting CSS, splash image, custom fonts and PDF viewer/worker
 are not loaded for the initial customer screen.
 The browser requests /public/view with summary:true: balances, contract numbers,
-product/status and next payment only. Full history/signing metadata is omitted.
+product/status and next payment only. Full history is fetched on demand.
 /public/contract fetches the selected contract; /public/requisites runs only when
-the customer opens payment details; PDFs still load only on a document click.
+the customer opens payment details.
 All endpoints recheck link validity and owner/customer/sale access. The former
 full /public/view response remains available for old clients.
 Visible-page refresh runs every minute; overlapping focus/pageshow events are
@@ -60,19 +60,20 @@ coalesces concurrent builds, and bypasses cache for write transactions. A build
 that races a renumbering is retried. Balances, payments, access and receipts are
 always read fresh. Warm summary uses 5 SQL reads versus 8 for a cold build.
 GET APIs do not accept tokens. Public projection omits passports, notes, uploaded
-customer files, account/investor IDs, cost and profit. PDFs are owner-published
-copies of the existing print form; a changed source hides an unsigned stale PDF.
-Unsigned print-source fingerprints include all printed payment rows, so deleting
-or editing an actual payment invalidates an older published copy and an old
-publication attempt. Seller prepares the fresh PDF with Update contracts.
-A signed copy is shown only if its saved customer ID matches this portal customer.
-The archived signed PDF is returned byte-for-byte, including a seller signature
-that was present in the original PDF. Adding/changing the seller signature later
-never rewrites an already signed file. A guarantor signature is available even
-before the buyer signs; the latest saved signed file is used.
-Receipts use real saved payments, never schedule rows; they do not create payments.
-Receipt existence/date/amount/discount are checked again after PDF generation;
-a concurrently deleted payment cannot return an obsolete confirmation.
+customer files, account/investor IDs, cost and profit.
+
+The portal no longer offers any PDF: no contract preview, signed copy, receipt
+PDF, download link or manual publication. Account balances, schedules and actual
+payment history still update from saved accounting records. Reading the portal
+never reads signing tables, private PDFs or print-template/seller-signature data.
+For old browser tabs, /public/document returns 410 after fresh token/sale access
+checks. The old owner upload endpoint also returns 410 without parsing the PDF.
+The legacy documents:null and owner zero document counters remain for old shells.
+Existing customer_portal_documents rows and encrypted files are retained untouched;
+there is no deletion or migration of archived PDFs. Retain their backups and key.
+Contract printing and signed originals in the seller application are unaffected.
+No background renderer, publication queue, browser dependency or PDF worker is
+started by the customer portal. The public bundle loads no PDF viewer/worker.
 
 Payment details support up to 10 paymentMethods: id, bank, recipient, type
 (card / sbp / account), number and note. All are in the same encrypted box.
@@ -86,13 +87,12 @@ entire list for all of that customer's loans, without falling back to common
 details. Returning to common deletes the override.
 The seller WhatsApp contact remains global. No financial/accounting writes.
 
-Publishing replaces previous unsigned copies. Daily cleanup removes unreferenced
-encrypted copies older than a day (up to 200 per pass). Nothing is auto-sent.
+Nothing is auto-sent.
 Owner WhatsApp button opens a prepared chat after confirmation.
 
 Free tests: npm run test:portal:offline
 
-Production release stores the key at /var/www/env/customer-portal.key and PDFs at
+Production release stores the key at /var/www/env/customer-portal.key and legacy PDFs at
 /var/www/env/customer-portal-files (CUSTOMER_PORTAL_KEY_FILE / CUSTOMER_PORTAL_DIRECTORY).
 Both are included as separate members alongside uploads in the existing encrypted
 nightly uploads archive. Restore those members to their private configured paths.

@@ -1,5 +1,5 @@
 import React,{useRef} from 'react';
-import {ArrowRight,Link2,Wallet,FileText} from 'lucide-react';
+import {ArrowRight,Link2,Wallet,History} from 'lucide-react';
 import GlassSheet from './GlassSheet';
 
 export const RELEASE_NOTES_ID='customer-portal-20261213-v1';
@@ -15,10 +15,9 @@ export default function ReleaseNotesSheet({onClose,onOpenCustomers}:{onClose:()=
       <div><h3 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">Кабинет клиента</h3><p className="mt-2 text-sm leading-relaxed text-slate-500 dark:text-slate-400">Отправьте персональную ссылку — клиент увидит свои рассрочки без регистрации.</p></div>
       <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-800">
         <div className="flex items-start gap-3"><Wallet size={19} className="mt-0.5 shrink-0 text-primary-600 dark:text-primary-300" aria-hidden="true"/><p className="text-sm leading-relaxed text-slate-700 dark:text-slate-200">Остаток долга, следующий платёж и график по всем рассрочкам.</p></div>
-        <div className="flex items-start gap-3"><FileText size={19} className="mt-0.5 shrink-0 text-primary-600 dark:text-primary-300" aria-hidden="true"/><p className="text-sm leading-relaxed text-slate-700 dark:text-slate-200">Договоры, чеки и реквизиты для оплаты.</p></div>
+        <div className="flex items-start gap-3"><History size={19} className="mt-0.5 shrink-0 text-primary-600 dark:text-primary-300" aria-hidden="true"/><p className="text-sm leading-relaxed text-slate-700 dark:text-slate-200">История оплат и реквизиты для перевода.</p></div>
         <div className="flex items-start gap-3"><Link2 size={19} className="mt-0.5 shrink-0 text-primary-600 dark:text-primary-300" aria-hidden="true"/><p className="text-sm leading-relaxed text-slate-700 dark:text-slate-200">Клиент → Информация → Кабинет клиента.</p></div>
       </div>
-      <p className="text-xs text-slate-500 dark:text-slate-400">Доступно на тарифах «Стандарт», «Бизнес» и «Бизнес Pro».</p>
     </div>
   </GlassSheet>;
 }
