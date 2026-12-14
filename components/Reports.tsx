@@ -86,7 +86,7 @@ const KpiCard: React.FC<KpiCardProps> = ({ icon, label, value, badge, subtext, o
     return (
         <Tag type={onClick ? 'button' : undefined} onClick={onClick} aria-label={onClick ? `${label}: как считается` : undefined}
             style={{ '--dot': '#3b82f6' } as React.CSSProperties}
-            className={`rep-kpi group w-full text-left bg-white/90 dark:bg-slate-800/90 backdrop-blur-sm p-5 rounded-2xl shadow-sm hover:shadow-xl transition-all duration-300 border border-slate-100 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 hover:-translate-y-1 ${onClick ? 'cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500' : ''}`}>
+            className={`app-card rep-kpi group w-full text-left bg-white/90 dark:bg-slate-800/90 backdrop-blur-sm p-5 rounded-2xl shadow-sm hover:shadow-xl transition-all duration-300 border border-slate-100 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 hover:-translate-y-1 ${onClick ? 'cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500' : ''}`}>
             <div className="flex items-center justify-between mb-3">
                 <div className="rep-kpi-icon p-2.5 bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300 rounded-xl">{icon}</div>
                 <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">{badge}</span>

@@ -37,7 +37,7 @@ const SupportButton: React.FC<SupportButtonProps> = ({
     return (
       <button
         onClick={handleClick}
-        className="w-full bg-white dark:bg-slate-800 rounded-xl border border-slate-100 dark:border-slate-700 p-4
+        className="app-card w-full bg-white dark:bg-slate-800 rounded-xl border border-slate-100 dark:border-slate-700 p-4
                    flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-700
                    active:bg-slate-100 dark:active:bg-slate-600 transition-colors relative"
         aria-label={isAdmin ? "Панель поддержки" : "Открыть техподдержку"}

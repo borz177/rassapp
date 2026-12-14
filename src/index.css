@@ -1532,19 +1532,17 @@ html.shell-win .shell-window-head { padding-right: 152px !important; }
     box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.45), inset 0 0 0 1px rgba(255, 255, 255, 0.18), 0 12px 30px -6px rgba(0, 0, 0, 0.6);
   }
 
-  /* Мягкие карточки: ровное белое стекло 72 % — серый фон окна просвечивает, и
-     карточки не «бьют» белым (вариант А, выбран владельцем 27.10.2026; раньше —
-     почти непрозрачный белый градиент 95 → 90 %) */
+  /* Карточки Mac используют ту же светлую поверхность, что и остальные экраны. */
   .shell-floating:not(.dark) :is(.shell-main, .page-push-layer) :is(
     :is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(.bg-white, [class*="bg-white/8"], [class*="bg-white/9"]):not(.sticky),
     .mac-card, .dash-stat
-  ):not(:where(.dashboard-card)) {
-    background: rgba(255, 255, 255, 0.72) !important;
-    border: 1px solid rgba(255, 255, 255, 0.45) !important;
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.85),
-      0 1px 2px rgba(2, 6, 23, 0.1),
-      0 16px 36px -20px rgba(2, 6, 23, 0.55) !important;
+  ):not(:where(.dashboard-card, button:not(.app-card), a:not(.app-card), input, select, textarea, form,
+      [role="dialog"], [role="group"], [role="tablist"], [role="radiogroup"],
+      .support-message, .ai-message-bubble, .absolute, .fixed, .sticky,
+      .border-indigo-500, .border-blue-500, .ring-2, [aria-selected="true"], [data-selected="true"])):not(:has(> svg:only-child), :has(> input), :has(> select), :has(> textarea)) {
+    background: var(--app-card-background) !important;
+    border-color: var(--app-card-border) !important;
+    box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--app-card-shadow) !important;
   }
 
   /* Плитки Главной: подпись и сумма по центру */
@@ -1888,9 +1886,101 @@ html.vv-reflow body { padding-bottom: 1px; }
   .ai-busy-ring { animation-duration: 3s; }
 }
 
-/* Одинаковая светлая поверхность карточек кассы и главной, без градиента. */
-html:not(.dark) :is(.cash-card, .cash-page-card, .dashboard-card) {
-  background: #f1f5fb;
-  border-color: color-mix(in srgb, var(--color-primary-500) 5%, #e6ebf2);
-  box-shadow: inset 0 1px rgb(255 255 255 / 85%), 0 2px 4px rgb(30 50 80 / 3%), 0 10px 24px -18px rgb(30 50 80 / 28%);
+/* Общая светлая поверхность карточек приложения. */
+html:not(.dark) {
+  --app-card-background: #f1f5fb;
+  --app-card-border: color-mix(in srgb, var(--color-primary-500) 5%, #e6ebf2);
+  --app-card-shadow: inset 0 1px rgb(255 255 255 / 85%), 0 2px 4px rgb(30 50 80 / 3%), 0 10px 24px -18px rgb(30 50 80 / 28%);
+}
+
+html:not(.dark) :is(.cash-card, .cash-page-card, .dashboard-card, .app-card):not(.border-indigo-500, .border-blue-500, [aria-selected="true"], [data-selected="true"]) {
+  background: var(--app-card-background);
+  border-color: var(--app-card-border);
+  box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--app-card-shadow);
+}
+
+/* Обычные карточки существующих разделов. Поля, меню, сообщения и состояния выбора
+   сохраняют собственную поверхность. Публичные страницы сюда не входят. */
+html:not(.dark) :is(.shell-main, .page-push-layer, .app-modal-portal)
+  :is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(.bg-white, [class^="bg-white/"], [class*=" bg-white/"]):not(button, a, input, select, textarea, form,
+    [role="dialog"], [role="group"], [role="tablist"], [role="radiogroup"], [role="menu"],
+    .absolute, .fixed, .sticky, .support-message, .ai-message-bubble, [aria-hidden="true"],
+    .border-indigo-500, .border-blue-500, .ring-2, [aria-selected="true"], [data-selected="true"]):not(:has(> svg:only-child), :has(> input), :has(> select), :has(> textarea)) {
+  background: var(--app-card-background);
+  box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--app-card-shadow);
+
+  &:is([class^="border-slate-"], [class*=" border-slate-"], [class^="border-gray-"], [class*=" border-gray-"], [class*=" border-white/"]) {
+    border-color: var(--app-card-border);
+  }
+}
+
+/* Поля и нейтральные кнопки используют поверхность карточек.
+   Встроенные прозрачные поля остаются частью своей общей обёртки. */
+html:not(.dark) :is(.shell-main, .page-push-layer, .app-modal-portal)
+  :is(input:not([type="hidden"], [type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"]), textarea, select, [role="textbox"]):not(.bg-transparent),
+html:not(.dark) :is(.shell-main, .page-push-layer, .app-modal-portal)
+  :is(input, textarea, select).app-input:not([type="hidden"], [type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
+html:not(.dark) :is(.shell-main, .page-push-layer, .app-modal-portal)
+  :is(div, label):is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(.bg-white, .bg-slate-50, .bg-slate-100, .bg-gray-50, .bg-gray-100):has(> :is(input, textarea).bg-transparent) {
+  background-color: var(--app-card-background);
+  border-width: 1px;
+  border-style: solid;
+  box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), inset 0 1px rgb(255 255 255 / 85%);
+
+  &.app-input {
+    min-height: 44px;
+    padding: 8px 12px;
+    border-radius: 12px;
+
+    &[class*=" pr-"] { padding-right: revert-layer; }
+    &[class*=" pl-"] { padding-left: revert-layer; }
+  }
+
+  &:has(> :is(input, textarea).bg-transparent) {
+    background-image: none;
+  }
+
+  &::placeholder {
+    color: #5f6f85;
+    opacity: 1;
+  }
+
+  &:not([aria-invalid="true"], [class^="border-red-"], [class*=" border-red-"], [class^="border-rose-"], [class*=" border-rose-"]) {
+    border-color: var(--app-card-border);
+  }
+
+  &:is(:focus-visible, :focus-within):not([aria-invalid="true"], [class^="border-red-"], [class*=" border-red-"], [class^="border-rose-"], [class*=" border-rose-"]) {
+    border-color: var(--color-primary-600);
+    outline: 2px solid color-mix(in srgb, var(--color-primary-500) 22%, transparent);
+    outline-offset: 1px;
+  }
+}
+
+/* Подпись пустого поля даты выровнена по тексту ввода. */
+html:not(.dark) :is(.shell-main, .page-push-layer, .app-modal-portal) .app-input-placeholder {
+  padding-left: 12px;
+  color: #5f6f85;
+}
+
+/* Активные вкладки, переключатели и цветные действия сохраняют своё выделение. */
+html:not(.dark) :is(.shell-main, .page-push-layer, .app-modal-portal)
+  :is(button, a):is(.bg-white, .bg-slate-50, .bg-gray-50, .bg-slate-100, .bg-gray-100, [class^="bg-white/"], [class*=" bg-white/"]):not(.app-card, .glass-surface, .cash-action,
+    [role="tab"], [role="radio"], [aria-pressed="true"], [aria-selected="true"], [aria-checked="true"], [data-selected="true"], .border-indigo-500, .border-blue-500):not(:where([role="group"] *, [role="radiogroup"] *, [role="tablist"] *, .flex.bg-slate-100 > *)) {
+  background-color: var(--app-card-background);
+  box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--app-card-shadow);
+
+  &:not([class^="border-red-"], [class*=" border-red-"], [class^="border-rose-"], [class*=" border-rose-"]) {
+    border-color: var(--app-card-border);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--color-primary-600);
+    outline-offset: 2px;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover:not(:disabled, [aria-disabled="true"]) {
+      background-color: color-mix(in srgb, var(--color-primary-500) 3%, var(--app-card-background));
+    }
+  }
 }

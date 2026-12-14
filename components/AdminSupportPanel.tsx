@@ -294,8 +294,9 @@ const AdminSupportPanel: React.FC<AdminSupportPanelProps> = ({ onBack }) => {
     return (
       <button
         key={ticket.id}
+        data-selected={isActive || undefined}
         onClick={() => openTicket(ticket)}
-        className={`w-full text-left p-3 rounded-xl border transition-colors ${
+        className={`app-card w-full text-left p-3 rounded-xl border transition-colors ${
           isActive
             ? 'border-indigo-300 bg-indigo-50/70 dark:border-indigo-800 dark:bg-indigo-900/20'
             : unread > 0

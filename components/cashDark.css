@@ -1,5 +1,12 @@
 /* В настройках задаётся базовая палитра, а без неё тёмная тема меняет
    светлые и тёмные ступени местами. Средний тон одинаков в обоих случаях. */
+html:not(.dark) .cash-income-action { background: #059669; color: white; }
+html:not(.dark) .cash-expense-action { background: #e11d48; color: white; }
+@media (hover: hover) and (pointer: fine) {
+  html:not(.dark) .cash-income-action:hover { background: #047857; }
+  html:not(.dark) .cash-expense-action:hover { background: #be123c; }
+}
+
 html.dark {
   --cash-accent: color-mix(in srgb, var(--color-primary-500) 52%, white);
 }

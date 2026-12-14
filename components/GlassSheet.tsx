@@ -64,7 +64,7 @@ export const SheetSection: React.FC<{ title?: React.ReactNode; hint?: React.Reac
       <div className="px-4 pb-1.5 text-[12px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">{title}</div>
     )}
     {plain ? children : (
-      <div className="rounded-2xl bg-white dark:bg-slate-800 ring-1 ring-slate-200/70 dark:ring-slate-700/70 divide-y divide-slate-100 dark:divide-slate-700/70 overflow-hidden">
+      <div className="app-card rounded-2xl bg-white dark:bg-slate-800 ring-1 ring-slate-200/70 dark:ring-slate-700/70 divide-y divide-slate-100 dark:divide-slate-700/70 overflow-hidden">
         {children}
       </div>
     )}
@@ -81,13 +81,13 @@ export const SheetField: React.FC<{ label: React.ReactNode; hint?: React.ReactNo
   </label>
 );
 
-/** Стиль ввода внутри SheetField: без рамки, 16px — iOS не увеличивает страницу при фокусе */
+/** Общий ввод внутри SheetField. Размер 16px сохраняет масштаб при фокусе на iOS. */
 export const sheetInputClass =
-  'mt-0.5 w-full bg-transparent outline-none text-[16px] text-slate-900 dark:text-white placeholder:text-slate-300 dark:placeholder:text-slate-600';
+  'app-input mt-0.5 w-full bg-transparent outline-none text-[16px] text-slate-900 dark:text-white placeholder:text-slate-300 dark:placeholder:text-slate-600';
 
 /**
  * Поле даты в SheetField с подписью, пока пусто («Не указана»). Пустое поле даты на
- * iPhone — пустая полоса без подсказки, поэтому подпись лежит под прозрачным полем.
+ * iPhone — пустая полоса без подсказки, поэтому подпись расположена поверх поля.
  * В фокусе подпись прячется, а разметка браузера «дд.мм.гггг» становится видна: на
  * компьютере выделенное «дд» иначе ложилось поверх «Не указана» кашей с синей плашкой.
  */
@@ -104,7 +104,7 @@ export const SheetDateInput: React.FC<{ value: string; onChange: (value: string)
       </button>
     )}
     {!value && (
-      <span className="pointer-events-none absolute inset-0 flex items-center text-[16px] text-slate-300 dark:text-slate-600 peer-focus:hidden">{placeholder}</span>
+      <span className="app-input-placeholder pointer-events-none absolute inset-0 flex items-center text-[16px] text-slate-300 dark:text-slate-600 peer-focus:hidden">{placeholder}</span>
     )}
   </span>
 );

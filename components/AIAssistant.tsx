@@ -1323,7 +1323,7 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
             {m.role === 'assistant' && <AIOrb size={28} static className="mt-1" />}
             <div className={`${(m.actions?.some(a=>a.kind==='accounting_audit') || m.role === 'assistant' && hasReportTable(m.text)) ? 'w-full min-w-0' : 'max-w-[85%]'} space-y-2 ${m.role === 'user' ? 'items-end' : ''}`}>
               {(m.text || m.image || m.voice) && (
-                <div className={`rounded-3xl px-4 py-2.5 text-[15px] leading-snug whitespace-pre-wrap [overflow-wrap:anywhere] ${
+                <div className={`ai-message-bubble rounded-3xl px-4 py-2.5 text-[15px] leading-snug whitespace-pre-wrap [overflow-wrap:anywhere] ${
                   m.role === 'user'
                     ? 'bg-gradient-to-br from-indigo-500 to-violet-600 text-white rounded-br-lg'
                     : m.error

@@ -245,7 +245,7 @@ const SupportChat: React.FC<SupportChatProps> = ({ user, onClose, onUnreadChange
                     <button
                       key={ticket.id}
                       onClick={() => openTicket(ticket)}
-                      className="w-full text-left p-4 bg-gray-50 dark:bg-slate-700/50 rounded-lg hover:bg-gray-100 dark:hover:bg-slate-700 transition-colors border dark:border-slate-700 relative"
+                      className="app-card w-full text-left p-4 bg-gray-50 dark:bg-slate-700/50 rounded-2xl hover:bg-gray-100 dark:hover:bg-slate-700 transition-colors border dark:border-slate-700 relative"
                     >
                       <div className="flex justify-between items-start">
                         <div>

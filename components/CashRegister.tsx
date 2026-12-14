@@ -206,22 +206,22 @@ const SharedAccountDetails = ({ account, sales, expenses, investors, onClose, ap
 
                 <div className="p-6 space-y-6 overflow-y-auto">
                     <div className="grid grid-cols-2 gap-4">
-                        <div className="bg-gradient-to-br from-emerald-50 to-emerald-100 dark:from-emerald-900/30 dark:to-emerald-900/20 p-4 rounded-2xl">
+                        <div className="app-card bg-gradient-to-br from-emerald-50 to-emerald-100 dark:from-emerald-900/30 dark:to-emerald-900/20 p-4 rounded-2xl">
                             <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium mb-1">Кэш в кассе</p>
                             <p className="text-xl font-bold text-emerald-800 dark:text-emerald-300">{formatCurrency(cashBalance, appSettings.showCents)} ₽</p>
                         </div>
-                        <div className="bg-gradient-to-br from-amber-50 to-amber-100 dark:from-amber-900/30 dark:to-amber-900/20 p-4 rounded-2xl">
+                        <div className="app-card bg-gradient-to-br from-amber-50 to-amber-100 dark:from-amber-900/30 dark:to-amber-900/20 p-4 rounded-2xl">
                             <p className="text-xs text-amber-700 dark:text-amber-400 font-medium mb-1">В товаре (Долги)</p>
                             <p className="text-xl font-bold text-amber-800 dark:text-amber-300">{formatCurrency(receivables, appSettings.showCents)} ₽</p>
                         </div>
                     </div>
 
-                    <div className="bg-gradient-to-br from-slate-800 to-slate-900 text-white p-5 rounded-2xl">
-                        <p className="text-slate-400 text-sm mb-2">Общая стоимость активов</p>
+                    <div className="app-card bg-gradient-to-br from-slate-800 to-slate-900 text-slate-900 dark:text-white p-5 rounded-2xl">
+                        <p className="text-slate-500 dark:text-slate-400 text-sm mb-2">Общая стоимость активов</p>
                         <p className="text-3xl font-bold mb-3">{formatCurrency(totalAccountEquity, appSettings.showCents)} ₽</p>
-                        <div className="flex justify-between text-xs border-t border-slate-700 pt-3">
-                            <span className="text-slate-400">Вложено: <span className="text-white font-medium">{formatCurrency(totalNetCapital, appSettings.showCents)} ₽</span></span>
-                            <span className="text-emerald-400">Прибыль: +{formatCurrency(totalProfitGenerated, appSettings.showCents)} ₽</span>
+                        <div className="flex justify-between text-xs border-t border-slate-200 dark:border-slate-700 pt-3">
+                            <span className="text-slate-400">Вложено: <span className="text-slate-900 dark:text-white font-medium">{formatCurrency(totalNetCapital, appSettings.showCents)} ₽</span></span>
+                            <span className="text-emerald-600 dark:text-emerald-400">Прибыль: +{formatCurrency(totalProfitGenerated, appSettings.showCents)} ₽</span>
                         </div>
                     </div>
 
@@ -909,18 +909,18 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
         </button>}
       </header>
       {!!visibleAccounts.length && <>
-        <section className={cashBalanceCard+' cash-balance @container flex flex-col justify-between gap-5 md:flex-row md:flex-wrap md:items-center'}>
-          <div className="min-w-0">
+        <section className={cashBalanceCard+' cash-balance @container flex flex-col gap-5'}>
+          <div className="min-w-0 text-center">
             <p className="text-sm text-slate-500 dark:text-slate-400">Всего в кассе</p>
-            <div className="mt-1 flex items-center gap-2">
-              <strong className="min-w-0 break-words text-3xl font-bold tracking-tight tabular-nums @3xl:text-4xl">{hideTotal?'••••••':balanceText(total)}</strong>
+            <div className="mt-1 grid grid-cols-[2.5rem_minmax(0,1fr)_2.5rem] items-center gap-1">
+              <strong className="col-start-2 min-w-0 break-words text-3xl font-bold tracking-tight tabular-nums @3xl:text-4xl">{hideTotal?'••••••':balanceText(total)}</strong>
               <button type="button" className="shrink-0 p-2 text-slate-400" aria-label={hideTotal?'Показать сумму':'Скрыть сумму'}
                 onClick={toggleHideTotal}>{hideTotal?<EyeOff size={20}/>:<Eye size={20}/>}</button>
             </div>
           </div>
-          {isManager && <div className="flex gap-2 max-sm:[&>button]:flex-1 max-sm:[&>button]:flex-col max-sm:[&>button]:px-1 max-sm:[&>button]:py-2.5 max-sm:[&>button]:text-xs">
-            <button type="button" className={cashAction} onClick={()=>onAction('INCOME')}><ArrowDownLeft size={18} className="cash-in"/>Приход</button>
-            <button type="button" className={cashAction} onClick={()=>onAction('EXPENSE')}><ArrowUpRight size={18} className="cash-out"/>Расход</button>
+          {isManager && <div className="flex justify-center gap-2 max-sm:[&>button]:flex-1 max-sm:[&>button]:flex-col max-sm:[&>button]:px-1 max-sm:[&>button]:py-2.5 max-sm:[&>button]:text-xs">
+            <button type="button" className={cashAction+' cash-income-action'} onClick={()=>onAction('INCOME')}><ArrowDownLeft size={18} className="cash-in"/>Приход</button>
+            <button type="button" className={cashAction+' cash-expense-action'} onClick={()=>onAction('EXPENSE')}><ArrowUpRight size={18} className="cash-out"/>Расход</button>
             {personalAccounts.length>1 && onPoolChanged && <button type="button" className={cashAction} onClick={()=>setCashMode('TRANSFER')}><ArrowLeftRight size={18} className="cash-accent"/>Перевод</button>}
           </div>}
         </section>
@@ -973,7 +973,7 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
 
       {/* Account Cards */}
       {accounts.length === 0 ? (
-        <div className="bg-gradient-to-br from-slate-50 to-indigo-50 dark:from-slate-800 dark:to-indigo-950/30 rounded-3xl p-8 sm:p-12 text-center border-2 border-dashed border-indigo-200 dark:border-indigo-900/50">
+        <div className="app-card bg-gradient-to-br from-slate-50 to-indigo-50 dark:from-slate-800 dark:to-indigo-950/30 rounded-3xl p-8 sm:p-12 text-center border-2 border-dashed border-indigo-200 dark:border-indigo-900/50">
           <div className="w-16 h-16 sm:w-20 sm:h-20 bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl flex items-center justify-center mx-auto mb-4 ">
             <span className="text-2xl sm:text-3xl text-indigo-400">{ICONS.Wallet}</span>
           </div>

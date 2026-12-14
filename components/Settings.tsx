@@ -154,7 +154,7 @@ const SettingsLink: React.FC<{
   const inGroup = React.useContext(GroupContext);
   return (
   <button onClick={onClick}
-          className={`${ROW} ${inGroup ? 'active:bg-slate-50 dark:active:bg-slate-700/50' : 'bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 active:scale-[0.99] transition-transform'}`}>
+          className={`${ROW} ${inGroup ? 'active:bg-slate-50 dark:active:bg-slate-700/50' : 'app-card bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 active:scale-[0.99] transition-transform'}`}>
     <span className={`${ROW_ICON} ${tone}`}>{icon}</span>
     <span className="min-w-0 flex-1">
       <span className={ROW_TITLE}>{title}</span>

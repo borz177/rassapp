@@ -50,10 +50,10 @@ const PartnerEarnings: React.FC = () => {
       </div>
 
       {/* Главное число — то, ради чего сюда заходят */}
-      <div className="rounded-2xl p-5 bg-gradient-to-br from-emerald-600 to-emerald-500 text-white shadow-lg shadow-emerald-200 dark:shadow-emerald-900/30">
-        <p className="text-xs uppercase tracking-wider text-emerald-100 font-bold">К выплате</p>
+      <div className="app-card rounded-2xl p-5 bg-gradient-to-br from-emerald-600 to-emerald-500 text-slate-900 dark:text-white shadow-lg shadow-emerald-200 dark:shadow-emerald-900/30">
+        <p className="text-xs uppercase tracking-wider text-slate-500 dark:text-emerald-100 font-bold">К выплате</p>
         <p className="text-4xl font-bold mt-1">{money(pending)} ₽</p>
-        <p className="text-emerald-100 text-sm mt-1">
+        <p className="text-slate-500 dark:text-emerald-100 text-sm mt-1">
           заработано {money(earned)} ₽ · выплачено {money(paid)} ₽
         </p>
       </div>

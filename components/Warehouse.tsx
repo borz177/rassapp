@@ -973,7 +973,7 @@ const Warehouse: React.FC<WarehouseProps> = ({
           строка чипсов превращалась в ленту, где текущий склад ещё поискать. */}
       {!selection && !reorder && shownWarehouses.length > 1 && (
         <button type="button" onClick={() => setWhPickerOpen(true)}
-                className="w-full flex items-center gap-3 p-3 pr-5 rounded-[28px] border border-indigo-100 dark:border-indigo-900/40 bg-white/70 dark:bg-slate-800/60 text-left active:scale-[0.99] transition-transform">
+                className="app-card w-full flex items-center gap-3 p-3 pr-5 rounded-[28px] border border-indigo-100 dark:border-indigo-900/40 bg-white/70 dark:bg-slate-800/60 text-left active:scale-[0.99] transition-transform">
           <span className="shrink-0 w-14 h-14 rounded-2xl bg-indigo-50 dark:bg-slate-900 flex items-center justify-center text-indigo-500 dark:text-indigo-300">
             <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M3 10.5 12 4l9 6.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" />
