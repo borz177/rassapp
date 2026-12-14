@@ -210,7 +210,7 @@ export interface LossEvent {
 export type PoolProfitBasis = 'MONTH' | 'SCHEDULE_PERIOD';
 export interface PoolTerms {
   date: string;
-  members: Record<string, { rate: number; disposition: 'PAYABLE' | 'REINVEST' }>;
+  members: Record<string, { rate: number; disposition: 'PAYABLE' | 'REINVEST' | 'REINVEST_ALL' }>;
   managerShareSplit: { investorId: string; percent: number }[];
   profitBasis?: PoolProfitBasis;
 }
@@ -241,10 +241,21 @@ export interface PoolAccounting {
   adjustments?: { id: string; date: string; amount: number; reason: string; saleId?: string }[];
   entryDateAdjustments?: PoolEntryDateAdjustment[];
   excludedSaleIds: string[]; closed: PoolMonthReport[];
-  reinvestments: { id: string; investorId: string; date: string; amount: number; month?: string }[];
+  reinvestments: { id: string; investorId: string; date: string; amount: number; managerAmount?: number; month?: string }[];
   requests?: { id: string; hash: string; action: string; refs?: { investors:string[]; sales:string[]; expenses:string[]; products?: string[]; deleted?: { sales: string[]; expenses: string[]; stockMovements: string[] } } }[];
 }
+export interface CashEntry {
+  id: string;
+  date: string;
+  amount: number;
+  kind: 'REINVEST' | 'IN' | 'OUT';
+  peerId?: string;
+  investorId?: string;
+  month?: string;
+}
 export interface Account {
+  reinvestPlan?: {id:string; month:string; investor:boolean; manager:boolean};
+  cashEntries?: CashEntry[];
   id: string;
   userId: string; // Owner (Manager)
   name: string;
@@ -1081,14 +1092,20 @@ export interface WhatsAppReminderPayload {
   template?: 'overdue';
 }
 
-export interface CustomerRecord {
+export interface CustomerRecordContent {
+  kind: 'CALL' | 'MESSAGE' | 'NOTE';
+  text: string;
+  outcome?: 'PROMISE' | 'MISSED' | 'CALLBACK' | 'SENT' | 'OTHER';
+  dueDate?: string;
+  amount?: number;
+}
+
+export interface CustomerRecord extends CustomerRecordContent {
   id: string;
   userId: string;
   customerId: string;
   saleId?: string;
   saleTitle?: string;
-  kind: 'CALL' | 'MESSAGE' | 'NOTE';
-  text: string;
   createdAt: string;
   createdByUserId: string;
   createdByName: string;

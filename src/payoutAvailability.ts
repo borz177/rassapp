@@ -1,12 +1,14 @@
-import type {Account,Expense,Investor,RetailSale,Sale} from '../types';
+import type {Account,Expense,Investor,RetailSale,Sale,PoolMonthReport} from '../types';
+import {investorCashProfit,isInvestorCash,poolProfitTransfer} from '../shared/profit.js';
 import {accountInvestment,computeAccountBalances,getActivePeriodAt} from './utils';
 import {turnoverBreakdown} from './turnoverBreakdown';
 import {canReturnOwnCapital,type ExpensePreview} from './expensePreview';
 
+type PoolBalance = { available:number; pending:number; earned:number; paid:number; reinvested:number };
 export interface PoolPayoutSnapshot{
   account:Account;investors:Investor[];cash:number;
-  balances:{investors:Record<string,{available:number;pending:number}>;manager:{available:number;pending:number}};
-  reports?:{carryOut:number;issues?:unknown[];unallocated?:number}[];
+  balances:{investors:Record<string,PoolBalance>;manager:PoolBalance};
+  reports:PoolMonthReport[];
   settlementIssues?:{message:string}[];
 }
 export interface PayoutAvailability{
@@ -15,8 +17,8 @@ export interface PayoutAvailability{
 }
 /** Доступная сумма ограничена правом на выплату и деньгами выбранного счёта.
  * Доли и прибыль берём из расчёта кассы, для месячного пула — из его API. */
-export function payoutAvailability({account,investor,accounts,sales,expenses,investors,retailSales=[],profitFromPaymentsOnly=false,pool,date,now=Date.now()}:{
- account:Account;investor?:Investor;accounts:Account[];sales:Sale[];expenses:Expense[];investors:Investor[];retailSales?:RetailSale[];profitFromPaymentsOnly?:boolean;pool?:PoolPayoutSnapshot;date:number;now?:number;
+export function payoutAvailability({account,investor,accounts,sales,expenses,investors,retailSales=[],profitFromPaymentsOnly=false,pool,includeManagement=false,date,now=Date.now()}:{
+ account:Account;investor?:Investor;accounts:Account[];sales:Sale[];expenses:Expense[];investors:Investor[];retailSales?:RetailSale[];profitFromPaymentsOnly?:boolean;pool?:PoolPayoutSnapshot;includeManagement?:boolean;date:number;now?:number;
 }):PayoutAvailability{
   let cash:number,profit:number,preliminary=false;
   if(pool){
@@ -24,10 +26,21 @@ export function payoutAvailability({account,investor,accounts,sales,expenses,inv
     const balance=investor?pool.balances.investors[investor.id]:pool.balances.manager;
     if(!balance||!Number.isFinite(balance.available))throw new Error('Не удалось получить остаток выбранного участника.');
     profit=balance.available;preliminary=balance.pending>0;
+    if (includeManagement && investor && pool.investors.some(i => i.id === investor.id && i.isOwner)) {
+      profit = poolProfitTransfer(balance, pool.balances.manager, false).available;
+      preliminary ||= pool.balances.manager.pending > 0;
+    }
   }else{
     const accountBalances=computeAccountBalances(accounts,sales,expenses,retailSales);
     const totals=turnoverBreakdown({accounts,accountIds:[account.id],accountBalances,sales,expenses,investors,retailSales,profitFromPaymentsOnly,now});
     cash=totals.cash;profit=!investor||investor.isOwner?totals.manager.toWithdraw:totals.perInvestor.find(row=>row.id===investor.id)?.toPay||0;
+    // В общем обороте владелец объединён с менеджером. Для выплаты нужно
+    // проверить именно выбранный источник, иначе возможна повторная выплата.
+    const member=investors.find(i=>i.id===account.ownerId);
+    if (member && isInvestorCash(account) && (account.reinvestPlan || account.cashEntries?.length)) {
+      const limits=investorCashProfit(account,member,sales,expenses,profitFromPaymentsOnly,now);
+      profit=investor ? limits.investor : limits.manager;
+    }
   }
   const member=investor&&(pool?.investors.find(row=>row.id===investor.id)||investor);
   const active=member&&getActivePeriodAt(member,date);

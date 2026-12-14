@@ -1,3 +1,4 @@
+import AIMyDay, {type DayActions} from './AIMyDay';
 import AIWorkflowStatus from './AIWorkflowStatus';
 import AIMessageContent from './AIMessageContent';
 import { hasReportTable } from '../src/aiMessageBlocks';
@@ -57,6 +58,7 @@ interface Msg {
 }
 
 interface Props {
+  dayActions:Omit<DayActions,"onShowContract">;
   auditRequest?: AccountingAuditRequest | null;
   onAuditConsumed?: () => void;
   onShowAuditContract?: (id: string, customerId?: string) => Promise<void>;
@@ -281,8 +283,9 @@ const ChatMenu: React.FC<{ hasChat: boolean; busy: boolean; onNew: () => void; o
   );
 };
 
-const AIAssistant: React.FC<Props> = ({ userId, onBack, onOpenContract, onCreateContract, onSendDocument, onDeleteContract, onShowContract, onExportReport, onExportCustomers, whatsappEnabled, onDataChanged, onOpenTariffs, contractAccountName, onOpenWhatsApp, onOpenTemplate, onReschedule, auditRequest, onAuditConsumed, onShowAuditContract }) => {
+const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContract, onCreateContract, onSendDocument, onDeleteContract, onShowContract, onExportReport, onExportCustomers, whatsappEnabled, onDataChanged, onOpenTariffs, contractAccountName, onOpenWhatsApp, onOpenTemplate, onReschedule, auditRequest, onAuditConsumed, onShowAuditContract }) => {
   const [status, setStatus] = useState<any>(null);
+  const [dayRequest,setDayRequest]=useState(0);
   const [messages, setMessages] = useState<Msg[]>(() => readStore(userId));
   const [currentSubject, setCurrentSubject] = useState<AIConversationFocus | null>(null);
   // Сообщения, что были при открытии, — без анимации появления: иначе вся
@@ -815,7 +818,7 @@ const AIAssistant: React.FC<Props> = ({ userId, onBack, onOpenContract, onCreate
   // на невысоком экране телефона уводила заголовок и тариф под верхнюю панель
   const emptyRef = useRef(true);
   const shortScreen = useMemo(() => typeof window !== 'undefined' && window.innerHeight < 720, []);
-  emptyRef.current = !messages.length && !sending;
+  emptyRef.current = !messages.length && !sending && !dayRequest;
   const scrollToEnd = (smooth: boolean) => {
     const el = scroller();
     const behavior: ScrollBehavior = smooth ? 'smooth' : 'auto';
@@ -913,6 +916,10 @@ const AIAssistant: React.FC<Props> = ({ userId, onBack, onOpenContract, onCreate
   const send = async (payload: { text?: string; image?: string | null; images?: string[]; audio?: { data: string; format: string }; voice?: number; note?: string; forceConfirm?: boolean; auditReportId?: string }) => {
     if (sending) return;
     if (status && !status.consent) { setConsentOpen(true); return; }
+    if(!payload.audio&&!payload.image&&!payload.images?.length&&!payload.auditReportId&&/^(мой день|уч[её]т за сегодня)[.!?]*$/iu.test(payload.text?.trim()||'')){
+      setText(''); setDayRequest(x=>x+1); return;
+    }
+    setDayRequest(0);
     const sentImages = payload.images?.length ? payload.images : payload.image ? [payload.image] : [];
     const userMsg: Msg = { id: newId(), role: 'user', text: payload.text || '', image: sentImages[0], images: sentImages.length > 1 ? sentImages : undefined, voice: payload.voice, note: payload.note };
     const history = toHistory(messages);
@@ -1223,6 +1230,7 @@ const AIAssistant: React.FC<Props> = ({ userId, onBack, onOpenContract, onCreate
     setCurrentSubject(null);
     writeStore(userId, status?.sharedHistory ? [] : messages, true);
     setPrevChat(status?.sharedHistory ? [] : messages);
+    setDayRequest(0);
     setMessages([]);
   };
   const restorePrev = () => {
@@ -1238,11 +1246,12 @@ const AIAssistant: React.FC<Props> = ({ userId, onBack, onOpenContract, onCreate
     }
     historyGeneration.current++;
     setCurrentSubject(null);
+    setDayRequest(0);
     setMessages([]);
     setClearOpen(false);
   };
   const iosApp = isIOSApp();
-  const empty = messages.length === 0;
+  const empty = messages.length === 0 && !dayRequest;
 
   return (
     <div ref={rootRef} className="ai-chat-root flex flex-col min-h-[calc(100dvh-9rem)] md:min-h-[calc(100dvh-6rem)] max-w-3xl mx-auto w-full">
@@ -1263,6 +1272,11 @@ const AIAssistant: React.FC<Props> = ({ userId, onBack, onOpenContract, onCreate
             ? <button type="button" onClick={() => onShowContract(currentSubject.contractId!, currentSubject.customerId)} className="mt-1 block max-w-full truncate text-left text-xs text-violet-700 hover:underline dark:text-violet-300" title="Открыть договор">{currentSubject.name} · {currentSubject.product}</button>
             : <p className="mt-1 truncate text-xs text-slate-600 dark:text-slate-300">Клиент · {currentSubject.name}</p>)}
         </div>
+        {status?.allowedRole&&<button type="button" disabled={sending} onClick={()=>{
+          if(!status.consent){setConsentOpen(true);return;}
+          inputRef.current?.blur();
+          setDayRequest(x=>x+1);
+        }} className="shrink-0 rounded-xl bg-indigo-50 px-3 py-2.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:bg-indigo-400/15 dark:text-indigo-300">Мой день</button>}
         {/* Меню «⋯»: на телефоне — в верхней панели (не уезжает при прокрутке), на компьютере — в закреплённой шапке */}
         {topbarSlot && phone
           ? createPortal(<ChatMenu inTopbar hasChat={!empty} busy={sending} onNew={newChat} onClear={() => setClearOpen(true)} onJournal={() => setJournalOpen(true)} onSettings={() => setSettingsOpen(true)} />, topbarSlot)
@@ -1388,6 +1402,7 @@ const AIAssistant: React.FC<Props> = ({ userId, onBack, onOpenContract, onCreate
           </div>
         ))}
 
+        {!!dayRequest&&<AIMyDay key={dayRequest} {...dayActions} onShowContract={onShowContract}/>}
         {sending && (
           <div className="ai-msg-in flex gap-2">
             <AIOrb size={28} className="mt-1" />

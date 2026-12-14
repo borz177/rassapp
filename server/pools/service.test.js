@@ -1109,3 +1109,133 @@ test('удаление договора с двумя пулами убирае�
     assert.equal(after.changed.deleted.expenses.length, 2);
     assert.deepEqual((await f.svc.load(db, f.owner)).expenses, []);
 });
+
+async function combinedOwner(split = 0) {
+    const f = await fixture({ now: '2026-11-25T10:00:00+03:00' });
+    await f.call('profile', { investorId: f.iid, name: 'Владелец', isOwner: true });
+    const terms = { investorId: f.iid, rate: 50, month: '2026-12', disposition: 'REINVEST_ALL' };
+    await assert.rejects(f.call('terms', { ...terms, investorId: f.bid }), { status: 409 });
+    await f.call('terms', terms);
+    if (split) await f.call('management', { month: terms.month, split: [{ investorId: f.bid, percent: split }] });
+    await db.query('UPDATE data_items SET data=$1 WHERE id=$2', [{ ...f.sale, startDate: '2026-12-01',
+        paymentPlan: [{ ...f.sale.paymentPlan[0], date: '2026-12-20' }] }, f.sale.id]);
+    const service = date => createPoolService({ pool: db, now: () => Date.parse(date + 'T09:00:00+03:00') });
+    return { ...f, service, svc: service('2027-01-05') };
+}
+
+test('вся прибыль владельца одним переводом увеличивает капитал и не доступна для повторной выплаты', async () => {
+    const f = await combinedOwner();
+    await Promise.all(Array.from({length: 4}, () => f.svc.preview(f.owner, f.id)));
+    const v = await f.svc.preview(f.owner, f.id);
+    assert.equal(v.cash, 2200000);
+    assert.equal(v.account.poolAccounting.reinvestments.length, 1);
+    assert.equal(v.account.poolAccounting.reinvestments[0].amount, 75000);
+    assert.equal(v.balances.manager.reinvested, 50000);
+    assert.equal(v.balances.manager.available, 0);
+    assert.equal(v.balances.investors[f.iid].reinvested, 25000);
+    assert.equal(v.balances.investors[f.iid].available, 0);
+    assert.equal(v.balances.investors[f.bid].available, 25000);
+    assert.equal(v.investors.find(i => i.id === f.iid).initialAmount, 1075000);
+    await assert.rejects(f.svc.guardWrite(f.owner,'expenses',{id:req(),accountId:f.id,category:'Моя выплата',amount:1,date:'2027-01-03'}), {status:409});
+    await save(f.owner,'sales',{...f.sale,id:req(),paymentPlan:[{...f.sale.paymentPlan[0],id:'jan',date:'2027-01-02'}]});
+    const jan = await f.svc.preview(f.owner,f.id);
+    assert.equal(jan.balances.investors[f.iid].pending,25903.61);
+    const undo = await previewPaymentUndo(f);
+    const after = await f.svc.mutate(f.owner,f.id,'undoPayment',{requestId:req(),...undo.input});
+    assert.equal(after.investors.find(i=>i.id===f.iid).initialAmount,1000000);
+    assert.equal(after.balances.manager.reinvested,0);
+    assert.equal(after.balances.investors[f.iid].pending,25000);
+});
+
+test('совместный режим учитывает долю второго управляющего, выплаты и личные расходы', async () => {
+    const f = await combinedOwner(20);
+    for (const e of [{category:'Моя выплата',amount:10000},{fromProfit:true,profitSource:'MANAGER',amount:3000},
+        {payoutType:'PROFIT',investorId:f.iid,amount:5000}])
+        await save(f.owner,'expenses',{id:req(),accountId:f.id,date:'2026-12-24',...e});
+    const v=await f.svc.preview(f.owner,f.id);
+    assert.equal(v.balances.investors[f.bid].available,35000);
+    assert.equal(v.balances.manager.reinvested,27000);
+    assert.equal(v.balances.investors[f.iid].reinvested,20000);
+    assert.equal(v.balances.manager.available,0);
+    assert.equal(v.investors.find(i=>i.id===f.iid).initialAmount,1047000);
+});
+
+test('снятие отметки владельца отключает совместный режим без изменения закрытой истории',async()=>{
+    const f=await combinedOwner();
+    const before=await f.svc.preview(f.owner,f.id);
+    const v=await f.svc.mutate(f.owner,f.id,'profile',{requestId:req(),investorId:f.iid,name:'Первый',isOwner:false});
+    assert.equal(P.poolProfitDisposition(v.account,f.iid,'2026-12-15'),'REINVEST_ALL');
+    assert.equal(P.poolProfitDisposition(v.account,f.iid,'2027-01-10'),'REINVEST');
+    assert.deepEqual(v.account.poolAccounting.closed,before.account.poolAccounting.closed);
+});
+
+test('только один владелец получает управленческую прибыль, частичное обновление профиля сохраняет режим',async()=>{
+    const f=await combinedOwner(100);
+    await assert.rejects(f.call('profile',{investorId:f.bid,name:'Второй',isOwner:true}),{status:409});
+    const profile=await f.call('profile',{investorId:f.iid,name:'Обновлено'});
+    assert.equal(profile.investors.find(i=>i.id===f.iid).isOwner,true);
+    const v=await f.svc.preview(f.owner,f.id);
+    assert.equal(v.balances.manager.reinvested,0);
+    assert.equal(v.balances.investors[f.bid].available,75000);
+    assert.equal(v.investors.find(i=>i.id===f.iid).initialAmount,1025000);
+});
+
+test('прошлая прибыль владельца переносится сегодня, без текущих начислений и движения кассы', async () => {
+    const f = await fixture();
+    await f.call('profile', { investorId: f.iid, name: 'Я', isOwner: true });
+    await save(f.owner,'sales',{...f.sale,id:req(),paymentPlan:[{...f.sale.paymentPlan[0],id:'current',date:'2026-12-01T08:00:00+03:00'}]});
+    const before = await f.svc.preview(f.owner, f.id);
+    const input = { investorId:f.iid, includeManagement:true, historical:true, confirmed:true, amount:75000, managerAmount:50000 };
+    await assert.rejects(f.call('reinvest',{...input,amount:75001}),{status:409});
+    await assert.rejects(f.call('reinvest',{...input,investorId:f.bid}),{status:403});
+    const v=await f.call('reinvest',input);
+    assert.deepEqual(v.account.poolAccounting.closed,before.account.poolAccounting.closed);
+    assert.equal(v.cash,before.cash);
+    assert.equal(v.balances.manager.available,50000);
+    assert.equal(v.balances.investors[f.iid].available,25000);
+    assert.equal(v.investors.find(i=>i.id===f.iid).initialAmount,1075000);
+    assert.equal(P.poolDay(v.account.poolAccounting.reinvestments[0].date),'2026-12-01');
+    await assert.rejects(f.call('reinvest',input),{status:409});
+});
+
+test('единая выплата владельцу списывает обе части ровно один раз и уменьшает доступное за прошлые месяцы',async()=>{
+    const f=await fixture();
+    const before=await f.call('profile',{investorId:f.iid,name:'Я',isOwner:true});
+    const input={requestId:req(),investorId:f.iid,amount:35000,managerAmount:10000,confirmed:true};
+    await assert.rejects(f.call('ownerPayout',{...input,confirmed:false}),{status:409});
+    await assert.rejects(f.call('ownerPayout',{...input,investorId:f.bid}),{status:403});
+    const v=await f.call('ownerPayout',input);
+    assert.equal(v.cash,before.cash-35000);
+    assert.equal(v.balances.manager.available,40000);
+    assert.equal(v.balances.investors[f.iid].available,0);
+    assert.equal(v.changed.expenses.length,2);
+    assert.equal((await f.call('ownerPayout',input)).cash,v.cash);
+    const after=await f.call('reinvest',{investorId:f.iid,amount:40000,managerAmount:40000,confirmed:true,historical:true,includeManagement:true});
+    assert.equal(after.cash,v.cash);
+    assert.equal(after.balances.manager.available,0);
+    assert.equal(after.balances.investors[f.iid].available,0);
+});
+
+test('прогноз капитала и доли совпадает с закрытием месяца при обоих режимах и выплате', async () => {
+    for (const mode of ['PAYABLE', 'REINVEST', 'REINVEST_ALL']) {
+        const f = await combinedOwner();
+        await f.call('terms', { investorId: f.iid, rate: 50, month: '2026-12', disposition: mode });
+        await f.call('terms', { investorId: f.bid, rate: 50, month: '2026-12', disposition: 'REINVEST' });
+        await save(f.owner, 'expenses', { id: req(), accountId: f.id, date: '2026-12-22',
+            category: 'Моя выплата', managerPayoutSource: 'PROFIT', amount: 10000 });
+        const december = f.service('2026-12-25');
+        await december.mutate(f.owner, f.id, 'terms', {requestId:req(), investorId:f.iid, rate:50,
+            month:'2027-01', disposition:mode==='PAYABLE'?'REINVEST_ALL':'PAYABLE'});
+        const before = await december.preview(f.owner, f.id);
+        const forecast = P.poolCapitalForecast(before.account, before.investors, before.balances, Date.parse('2026-12-25'));
+        const after = await f.svc.preview(f.owner, f.id);
+        assert.equal(forecast.projections.find(row=>row.id===f.iid).reinvestAmount,
+            {PAYABLE:0,REINVEST:25000,REINVEST_ALL:65000}[mode]);
+        assert.equal(forecast.total, after.investors.reduce((n,i)=>n+i.initialAmount,0));
+        for (const row of forecast.projections) {
+            assert.equal(row.capital,after.investors.find(i=>i.id===row.id).initialAmount);
+            const share=P.getCapitalShares(after.account,after.investors,forecast.start).find(r=>r.investor.id===row.id);
+            assert.ok(Math.abs(share.percentage - row.capital/forecast.total*100)<1e-9);
+        }
+    }
+});

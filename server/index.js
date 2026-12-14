@@ -1045,6 +1045,16 @@ const poolTransactions = require('./pools/transactions').createPoolTransactions(
   connectionString: process.env.DATABASE_URL || undefined,
 }));
 const pool = poolTransactions.db;
+const { settleInvestorCash } = require('./investorCash');
+const cashDeps = {pool, getSubscriptionState, getInvestorLimitState};
+let settlingCash = false;
+setInterval(async () => {
+  if (settlingCash) return;
+  settlingCash = true;
+  try { await settleInvestorCash(cashDeps); }
+  catch (error) { console.error('Проверка реинвестирования', error.code || error.message); }
+  finally { settlingCash = false; }
+}, 60000).unref();
 const poolAccountingService = require('./pools/service').createPoolService({ pool, checkFeatureAccess, getSubscriptionState, getInvestorLimitState });
 
 // Force Postgres Session Timezone
@@ -3368,7 +3378,9 @@ app.get('/api/data', auth, async (req, res) => {
       return res.status(403).json({ error: 'Доступ запрещён' });
     }
 
-    await poolAccountingService.settleOwner(req.user.role === 'investor' ? req.user.managerId : targetUserId);
+    const cashOwner = req.user.role === 'investor' ? req.user.managerId : targetUserId;
+    if (cashOwner) await settleInvestorCash(cashDeps, cashOwner);
+    await poolAccountingService.settleOwner(cashOwner);
 
     let query;
     let params;
@@ -4392,6 +4404,7 @@ contractSigningService = require('./contractSigning/routes').registerContractSig
   publicOrigin: process.env.PUBLIC_APP_ORIGIN || 'https://rassrochka.pro',
 });
 require('./customerPortal/routes').registerCustomerPortalRoutes(app,{pool,auth,getSubscriptionState,checkFeatureAccess,publicOrigin:process.env.PUBLIC_APP_ORIGIN||'https://rassrochka.pro'});
+require('./personalCash').registerCashRoutes(app, { pool, auth, getSubscriptionState, getInvestorLimitState });
 require('./pools/routes').registerPoolRoutes(app, { pool, auth, service: poolAccountingService });
 
 /**
@@ -4706,6 +4719,20 @@ app.post('/api/ai/assistant/client-actions/:id/finish', auth, async (req,res) =>
   try { res.json({ result:await aiClientActions.finish(req.user.id,req.params.id,req.body) }); }
   catch { res.status(503).json({msg:'Не удалось подтвердить результат. Проверьте запись в приложении.'}); }
 });
+const loadMyDay = require('./ai/myDay').createMyDay(pool);
+app.get('/api/ai/assistant/my-day', auth, async (req,res) => {
+  res.set('Cache-Control','private, no-store');
+  try {
+    const state=await aiAssistantState(req.user.id);
+    if(!state?.allowedRole||!state.consent||(await getSubscriptionState(req.user.id)).expired)
+      return res.status(403).json({msg:'Нет доступа к сводке.'});
+    res.json(await loadMyDay(req.user.id));
+  } catch(e) {
+    console.error('My day:',e.message);
+    res.status(500).json({msg:'Не удалось получить сводку.'});
+  }
+});
+
 app.get('/api/ai/assistant/history', auth, async (req, res) => {
   try {
     const history = await aiConversations.list(req.user.id);
@@ -5322,6 +5349,9 @@ app.post('/api/users/manage', auth, require('./profileSecurity').guardSelfCreden
   const managerId = req.user.id;
   try {
     await poolAccountingService.guardMemberDeletion(pool, managerId, investorId);
+    const capital = await pool.query(`SELECT 1 FROM data_items WHERE user_id=$1 AND type='accounts'
+      AND data->>'ownerId'=$2 AND data->'cashEntries'->0 IS NOT NULL LIMIT 1`,[managerId,investorId]);
+    if (capital.rowCount) return res.status(409).json({msg:'Сохраните счёт с историей реинвестирования. Его можно скрыть.'});
   } catch (error) {
     if (error.status === 409) return res.status(409).json({ code: 'POOL_MEMBER_DELETE_BLOCKED', msg: error.message });
     throw error;

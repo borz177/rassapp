@@ -14,6 +14,8 @@ import { investorMoneyAccounts, resolveInvestorMoneyAccount, moneyOperationIssue
 import PayoutAvailabilityCard from './PayoutAvailabilityCard';
 import {payoutAvailability,poolPayoutPreview} from '../src/payoutAvailability';
 import {usePoolPayoutSnapshot} from '../src/hooks/usePoolPayoutSnapshot';
+import {api} from '../services/api';
+import {poolProfitTransfer} from '../shared/profit.js';
 import {moneyOperationTime} from '../src/poolMoneyForms';
 
 interface NewExpenseProps {
@@ -32,6 +34,7 @@ interface NewExpenseProps {
   userId?: string;
   onPoolChanged?:(data:any)=>void;
   initialData?: {
+    sourceType?: 'INVESTOR' | 'OTHER';
     accountId?: string;
     supplierId?: string;
     saleId?: string;
@@ -46,6 +49,7 @@ interface NewExpenseProps {
     profitSource?: ExpenseChoice;
     /** Закят за инвестора: выплата инвестору из его прибыли */
     investorId?: string;
+    poolPayout?: boolean;
     payoutType?: 'INVESTMENT' | 'PROFIT';
     /** Комментарий, например «Закят» */
     description?: string;
@@ -91,7 +95,7 @@ const NewExpense: React.FC<NewExpenseProps> = ({
   const saleList: Sale[] = sales || [];
   const isSupplierPayment = !!initialData?.saleId;
 
-  const [sourceType, setSourceType] = useState<'INVESTOR' | 'OTHER'>(initialData?.investorId ? 'INVESTOR' : 'OTHER');
+  const [sourceType, setSourceType] = useState<'INVESTOR' | 'OTHER'>(initialData?.sourceType || (initialData?.investorId ? 'INVESTOR' : 'OTHER'));
 
   // Form States
   const [selectedInvestorId, setSelectedInvestorId] = useState(initialData?.investorId || '');
@@ -134,11 +138,17 @@ const NewExpense: React.FC<NewExpenseProps> = ({
   const selectedAccount = accounts.find(a => a.id === sourceAccountId);
   const payoutContext=!isSupplierPayment&&(sourceType==='INVESTOR'&&!!selectedInvestor||sourceType==='OTHER'&&category==='Моя выплата');
   const poolSnapshot=usePoolPayoutSnapshot(selectedAccount,payoutContext,onPoolChanged);
+  const poolPayout = !!initialData?.poolPayout;
+  const snapshot = poolSnapshot.data;
+  const ownerPayout = poolPayout && !!snapshot?.investors.some(i => i.id === selectedInvestorId && i.isOwner);
+  const ownerProfit = ownerPayout && payoutType === 'PROFIT';
+  const poolReady = !poolPayout || !!(snapshot && snapshot.account.id === initialData?.accountId
+    && snapshot.investors.some(i => i.id === selectedInvestorId));
   const payout=useMemo(()=>{
     if(!payoutContext||!selectedAccount||poolSnapshot.monthly&&!poolSnapshot.data)return {value:null,error:''};
-    try{return {value:payoutAvailability({account:selectedAccount,investor:sourceType==='INVESTOR'?selectedInvestor:undefined,accounts,sales:saleList,expenses:expenses||[],investors,retailSales,profitFromPaymentsOnly:!!appSettings?.profitFromPaymentsOnly,pool:poolSnapshot.data||undefined,date:moneyOperationTime(date)}),error:''};}
+    try{return {value:payoutAvailability({account:selectedAccount,investor:sourceType==='INVESTOR'?selectedInvestor:undefined,accounts,sales:saleList,expenses:expenses||[],investors,retailSales,profitFromPaymentsOnly:!!appSettings?.profitFromPaymentsOnly,pool:poolSnapshot.data||undefined,includeManagement:ownerPayout,date:moneyOperationTime(date)}),error:''};}
     catch(error:any){return {value:null,error:error.message||'Не удалось проверить доступную сумму.'};}
-  },[payoutContext,selectedAccount,selectedInvestor,sourceType,accounts,sales,expenses,investors,retailSales,date,appSettings?.profitFromPaymentsOnly,poolSnapshot.data,poolSnapshot.monthly]);
+  },[payoutContext,selectedAccount,selectedInvestor,sourceType,accounts,sales,expenses,investors,retailSales,date,appSettings?.profitFromPaymentsOnly,poolSnapshot.data,poolSnapshot.monthly,ownerPayout]);
   const availabilityCard=<PayoutAvailabilityCard showCents={appSettings?.showCents} value={payout.value} source={sourceType==='INVESTOR'?(payoutType==='INVESTMENT'?'CAPITAL':payoutType):managerPayoutSource} loading={poolSnapshot.loading} error={poolSnapshot.error||payout.error} onReload={poolSnapshot.reload} onFill={value=>setAmount(String(value))}/>;
 
   const previewOf = (data: any) => {
@@ -188,8 +198,10 @@ const NewExpense: React.FC<NewExpenseProps> = ({
   // Связанный счёт подставляется автоматически при выборе инвестора.
   // Общий счёт из соседней вкладки не переносится в выплату инвестору.
   useEffect(() => {
+    if (poolPayout) return;
     if (sourceType === 'INVESTOR') {
-      const next = resolveInvestorMoneyAccount(investorAccounts, sourceAccountId);
+      if (!selectedInvestorId) return;
+      const next = resolveInvestorMoneyAccount(investorAccounts, sourceAccountId || (initialData?.sourceType === 'INVESTOR' ? initialData.accountId : '') || '');
       if (next !== sourceAccountId) {
         setSourceAccountId(next);
         setPayoutType(null);
@@ -250,6 +262,7 @@ const NewExpense: React.FC<NewExpenseProps> = ({
   },[sourceAccountId,accounts,managerPayoutSource]);
 
   const prepareConfirmation = (data: any) => {
+    if (!poolReady || (poolPayout && !payout.value)) return;
     if(payoutContext&&poolSnapshot.monthly&&!poolSnapshot.data){alert(poolSnapshot.error||'Дождитесь проверки остатков пула.');return;}
     const issue = moneyOperationIssue(data, accounts, investors);
     if (issue) { alert(issue); return; }
@@ -383,7 +396,12 @@ const NewExpense: React.FC<NewExpenseProps> = ({
             accountId: sourceAccountId,
             title: payoutType === 'INVESTMENT' ? "Возврат инвестиций" : "Выплата прибыли",
             category: "Выплата инвестора",
-            payoutType: payoutType
+            payoutType,
+            ...(ownerProfit && snapshot ? {
+              date: now.toISOString(),
+              description: undefined,
+              ownerSplit: poolProfitTransfer(snapshot.balances.investors[selectedInvestorId], snapshot.balances.manager, false, numAmount),
+            } : {}),
         };
         } else {
         if (!title && category !== 'Моя выплата' && category !== 'Salary' && category !== 'Оплата партнёру' || !sourceAccountId) {
@@ -480,7 +498,13 @@ const NewExpense: React.FC<NewExpenseProps> = ({
     
     try {
       // 🔥 ОТПРАВКА НА СЕРВЕР
-      await onSubmit(pendingExpenseData);
+      if (pendingExpenseData.ownerSplit) {
+        const { accountId, investorId, amount, ownerSplit } = pendingExpenseData;
+        const result = await api.poolRequest(accountId, 'ownerPayout', {
+          investorId, amount, managerAmount: ownerSplit.managerAmount, confirmed: true,
+        });
+        onPoolChanged?.(result.changed);
+      } else await onSubmit(pendingExpenseData);
       if(pendingExpenseData.fromProfit) {
         const key=expenseChoiceKey(userId,pendingExpenseData.accountId,pendingExpenseData.category);
         try{if(key)localStorage.setItem(key,pendingExpenseData.profitSource);}catch{}
@@ -536,7 +560,7 @@ const NewExpense: React.FC<NewExpenseProps> = ({
       )}
 
       {/* Switcher */}
-      {!isSupplierPayment && (
+      {!isSupplierPayment && !poolPayout && (
       <div className="relative flex p-1 rounded-[22px] bg-white/60 dark:bg-slate-800/60 border border-white/70 dark:border-slate-700 shadow-sm">
         {/* Вкладка инвестора есть не всегда: без неё ряд из одной кнопки, и
             капсула не рисуется — подсвечивать нечего. */}
@@ -578,6 +602,13 @@ const NewExpense: React.FC<NewExpenseProps> = ({
         {/* INVESTOR FORM */}
         {!isSupplierPayment && sourceType === 'INVESTOR' && (
             <div className="space-y-4 bg-white dark:bg-slate-800 p-4 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm animate-fade-in">
+                {poolPayout ? <div className="flex items-center gap-3">
+                  <span aria-hidden="true" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-indigo-50 font-bold text-indigo-600 dark:bg-slate-700 dark:text-slate-100">{selectedInvestor?.name.charAt(0).toUpperCase()}</span>
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold">{selectedInvestor?.name}</div>
+                    <div className="truncate text-sm text-slate-500 dark:text-slate-400">{selectedAccount?.name}</div>
+                  </div>
+                </div> : <>
                 <div>
                      <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Выберите инвестора</label>
                      <select
@@ -595,7 +626,24 @@ const NewExpense: React.FC<NewExpenseProps> = ({
                          {!selectedInvestor ? 'Сначала выберите инвестора' : selectedAccount?.name || 'Нет связанных счетов'}
                      </div>
                  </div>
-                 <div className="pt-2">
+                 </>}
+                 {poolPayout ? <fieldset>
+                   <legend className="mb-2 text-sm font-medium">Источник выплаты</legend>
+                   <div className="grid grid-cols-2 gap-1 rounded-2xl bg-slate-100 p-1 dark:bg-slate-900">
+                     {(['INVESTMENT', 'PROFIT'] as const).map(source =>
+                       <button key={source} type="button" aria-pressed={payoutType === source}
+                         onClick={() => {
+                           if (source === payoutType) return;
+                           setPayoutType(source);
+                           setAmount('');
+                           setDate(toInputDate(new Date()));
+                         }}
+                         className="min-h-12 rounded-xl px-2 text-sm font-semibold text-slate-500 aria-pressed:bg-white aria-pressed:text-indigo-600 aria-pressed:shadow-sm dark:text-slate-400 dark:aria-pressed:bg-slate-700 dark:aria-pressed:text-white">
+                         {source === 'INVESTMENT' ? 'Вернуть вложения' : 'Из прибыли'}
+                       </button>)}
+                   </div>
+                   {ownerProfit && <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">Прибыль инвестора и за управление · выплата сегодня</p>}
+                 </fieldset> : <div className="pt-2">
                       <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Источник выплаты · обязательно</label>
                       <div className="grid grid-cols-2 gap-2">
                           <button type="button" aria-pressed={payoutType === 'INVESTMENT'} onClick={() => setPayoutType('INVESTMENT')} className={`p-4 rounded-xl border-2 text-center ${payoutType === 'INVESTMENT' ? 'border-purple-600 bg-purple-50 dark:bg-purple-900/30' : 'border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900'}`}>
@@ -607,7 +655,7 @@ const NewExpense: React.FC<NewExpenseProps> = ({
                               <span className="text-xs text-slate-500 dark:text-slate-400 block">Выплатить доход</span>
                           </button>
                       </div>
-                 </div>
+                 </div>}
                  {selectedInvestor&&selectedAccount&&availabilityCard}
             </div>
         )}
@@ -812,6 +860,7 @@ const NewExpense: React.FC<NewExpenseProps> = ({
                     />
                 </div>
             </div>
+            {!ownerProfit && <>
             <div>
                 <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">Дата</label>
                 <input
@@ -834,6 +883,7 @@ const NewExpense: React.FC<NewExpenseProps> = ({
                     onChange={e => setComment(e.target.value)}
                 />
             </div>
+            </>}
         </div>
 
         {formPreview && <ExpenseBeforeAfter preview={formPreview} showCents={appSettings?.showCents} />}
@@ -855,7 +905,7 @@ const NewExpense: React.FC<NewExpenseProps> = ({
 
         <button
           type="submit"
-          disabled={isSubmitting || !sourceAccountId || !readyForPreview || sourceType === 'INVESTOR' && !selectedInvestor || !!formPreview?.errors.length}
+          disabled={isSubmitting || !poolReady || (poolPayout && !payout.value) || !sourceAccountId || !readyForPreview || sourceType === 'INVESTOR' && !selectedInvestor || !!formPreview?.errors.length}
           className={`w-full disabled:opacity-50 disabled:cursor-not-allowed text-white py-4 rounded-xl font-bold transition-transform active:scale-95 flex items-center justify-center gap-2 ${
             isSubmitting 
               ? 'bg-slate-400 cursor-not-allowed' 
@@ -940,6 +990,10 @@ const NewExpense: React.FC<NewExpenseProps> = ({
                 </div>
               )}
 
+              {pendingExpenseData.ownerSplit && <>
+                <div className="flex justify-between gap-2"><span>Как инвестору</span><strong>{formatCurrency(pendingExpenseData.ownerSplit.investorAmount, true)} ₽</strong></div>
+                <div className="flex justify-between gap-2"><span>За управление</span><strong>{formatCurrency(pendingExpenseData.ownerSplit.managerAmount, true)} ₽</strong></div>
+              </>}
               {pendingExpenseData.employeeId && (
                 <div className="flex justify-between">
                   <span className="text-slate-500 dark:text-slate-400">Сотрудник:</span>

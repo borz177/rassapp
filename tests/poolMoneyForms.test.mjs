@@ -60,3 +60,12 @@ test('подтверждение моей прибыли и возврата к�
   const result=A.poolPayoutPreview(P.expensePreview({...setup(),expense:e}),e,v);assert.equal(result.rows.find(r=>r.key==='manager').before,7000);assert.equal(result.errors.length,0);
   const capital=expense({payoutType:'INVESTMENT',amount:26000});const base=P.expensePreview({...setup(),expense:capital});assert(A.poolPayoutPreview(base,capital,A.payoutAvailability(setup())).errors.includes('Сумма больше доступной выплаты.'));
 });
+test('выплата из карточки владельца учитывает обе части прибыли только по явному выбору',()=>{
+  const owner={...investor,isOwner:true};
+  const input=setup({investor:owner,pool:snapshot({investors:[owner]})});
+  assert.equal(A.payoutAvailability(input).profitAvailable,15000);
+  assert.equal(A.payoutAvailability({...input,includeManagement:true}).profitAvailable,22000);
+  assert.equal(A.payoutAvailability(setup({includeManagement:true})).profitAvailable,15000);
+  input.pool.cash=18000;
+  assert.equal(A.payoutAvailability({...input,includeManagement:true}).profitAvailable,18000);
+});

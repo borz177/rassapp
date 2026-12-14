@@ -183,23 +183,30 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
             return n + (P.poolTime(e.date) < start ? Number(e.amount || 0) * P.getManagerSharePercent(account, data.investors, e.date) / 100 : 0);
         }, 0);
         const managerPaid = scoped.filter(e => e.category === 'Моя выплата' && e.managerPayoutSource !== 'CAPITAL').reduce((n, e) => n + Number(e.amount || 0), 0);
-        return { investors: investorBalances, manager: { earned: round(managerEarned + managerPending), pending: round(managerPending), confirmed: round(managerEarned), paid: round(managerPaid), other: round(managerOut - managerPaid), available: round(managerEarned + managerPending - managerOut) } };
+        const reinvested = round(P.poolReinvested(account, '__manager__', -Infinity, at));
+        return { investors: investorBalances, manager: { reinvested, earned: round(managerEarned + managerPending), pending: round(managerPending), confirmed: round(managerEarned), paid: round(managerPaid), other: round(managerOut - managerPaid), available: round(managerEarned + managerPending - managerOut - reinvested) } };
     };
     const closeReport = async (data, account, report, changedInvestors, P, at) => {
         if (report?.issues?.length) fail(409, `${report.month}: ${report.issues[0]}`);
         if (!report || report.unallocated > 0 || ![report.gross, report.costs, report.distributable, report.carryOut, ...report.allocations.map(r => r.amount)].every(Number.isFinite))
             fail(409, 'Проверьте капитал участников: есть нераспределённая прибыль.');
         account.poolAccounting.closed.push({ ...report, status: 'CLOSED' });
+        const end = P.poolMonthStart(P.nextPoolMonth(report.month)) - 1;
+        const management = report.allocations.find(r => r.id === '__manager__')?.amount || 0;
+        let endBalances;
         for (const row of report.allocations) {
-            if (row.id === '__manager__' || row.amount <= 0 || P.poolProfitDisposition(account, row.id, P.poolMonthStart(P.nextPoolMonth(report.month)) - 1) !== 'REINVEST') continue;
+            if (row.id === '__manager__') continue;
+            const mode = P.poolProfitDisposition(account, row.id, end);
+            if (mode !== 'REINVEST' && mode !== 'REINVEST_ALL') continue;
             const investor = data.investors.find(i => i.id === row.id), date = new Date(P.poolMonthStart(P.nextPoolMonth(report.month))).toISOString();
             if (!P.isPoolMemberActiveAt(investor, P.poolTime(date))) continue;
-            const balanceAtEnd = (await balances(data, account, P.poolTime(date) - 1)).investors[row.id];
-            const reinvestAmount = round(Math.min(row.amount, Math.max(0, balanceAtEnd?.available || 0)));
+            endBalances ??= await balances(data, account, end);
+            const { reinvestAmount, managerAmount } = P.poolAutoTransfer(mode, row.amount, management,
+                endBalances.investors[row.id], endBalances.manager);
             if (!reinvestAmount) continue;
             applyCapitalChange(P, investor, reinvestAmount, date, `reinvest_${report.month}_${row.id}`, P.poolMonthStart(report.month), at);
             if (!changedInvestors.includes(investor)) changedInvestors.push(investor);
-            account.poolAccounting.reinvestments.push({ id: `reinvest_${report.month}_${row.id}`, investorId: row.id, date, amount: reinvestAmount, month: report.month });
+            account.poolAccounting.reinvestments.push({ id: `reinvest_${report.month}_${row.id}`, investorId: row.id, date, amount: reinvestAmount, ...(managerAmount ? { managerAmount } : {}), month: report.month });
         }
     };
     // Просмотр и подтверждение проходят одни и те же месяцы последовательно.
@@ -608,6 +615,45 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
                 : type === 'expenses' && entry.expenseIds?.includes(item.id))))
             fail(409, 'Договор уже удалён. Обновите данные; для нового договора создайте новую запись.');
         if (previous?.id) previous = data[type]?.find(r=>r.id===previous.id) || previous;
+        if (type === 'accounts' && !isDelete) {
+            const saved = data.accounts.find(a => a.id === (item || previous)?.id);
+            if (hash(item?.reinvestPlan ?? null) !== hash(saved?.reinvestPlan ?? null))
+                fail(409, 'Настройки реинвестирования изменились. Обновите данные.');
+            if (hash(item?.cashEntries ?? null) !== hash(saved?.cashEntries ?? null))
+                fail(409, 'История счёта изменилась. Обновите данные.');
+            if (saved?.ownerId && (saved.cashEntries?.length || saved.reinvestPlan)) {
+                if (!P.isInvestorCash(item) || item.ownerId !== saved.ownerId)
+                    fail(409, 'Счёт связан с капиталом инвестора.');
+            } else if (saved?.cashEntries?.length && (item.ownerId || item.poolMemberIds?.length || item.partners?.length || !['MAIN','CUSTOM'].includes(item.type)))
+                fail(409, 'Для инвестора выберите счёт без личных переводов.');
+        }
+        if (type === 'accounts' && isDelete && previous?.cashEntries?.length)
+            fail(409, 'Счёт с историей переводов или реинвестирования можно скрыть.');
+        if (type === 'expenses' && item && !previous) {
+            const a = data.accounts.find(a=>a.id===item.accountId);
+            if (P.isInvestorCash(a) && (a.cashEntries?.length || a.reinvestPlan)) {
+                const i = data.investors.find(i=>i.id===a.ownerId);
+                const own = item.category === 'Моя выплата';
+                if (own && item.managerPayoutSource==='CAPITAL') {
+                    const {accountInvestment} = await import('../../shared/accountInvestment.js');
+                    if (item.amount > accountInvestment(a,[],data.expenses).left + 0.005)
+                        fail(409, 'Сумма больше капитала управляющего.');
+                } else if (i && (own || item.payoutType==='PROFIT')) {
+                    const F = await fundingPromise;
+                    const balance = P.investorCashProfit(a,i,F.expandFundedSales(data.sales),data.expenses,!!data.settings[0]?.profitFromPaymentsOnly,now());
+                    if (item.amount > (own ? balance.manager : balance.investor))
+                        fail(409, 'Сумма больше доступной прибыли. Обновите данные.');
+                }
+            }
+        }
+        if (type === 'investors' && previous) {
+            const journal = (record,id) => (record?.investmentPeriods || []).flatMap(p=>p.capitalChanges || []).find(c=>c.sourceId===id);
+            for (const a of data.accounts.filter(a=>a.ownerId===previous.id)) {
+                for (const r of a.cashEntries || []) if (r.investorId===previous.id &&
+                    hash(journal(item,r.id) ?? null) !== hash(journal(previous,r.id) ?? null))
+                    fail(409, 'Капитал инвестора изменился. Обновите данные.');
+            }
+        }
         if (type === 'settings' && !previous)
             previous = data.settings[0];
         if (type === 'accounts' && (hash(item?.poolAccounting ?? null) !== hash(previous?.poolAccounting ?? null) || hash(item?.poolRequests ?? null) !== hash(previous?.poolRequests ?? null)))
@@ -642,6 +688,8 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
             if (type === 'investors' && a.poolMemberIds?.includes((item || previous)?.id)) {
                 if (isDelete)
                     fail(409, 'Оформите выход инвестора через общий пул. История должна сохраниться.');
+                if (!!item?.isOwner !== !!previous?.isOwner)
+                    fail(409, 'Измените отметку владельца в карточке участника пула.');
                 for (const key of ['id', 'initialAmount', 'profitPercentage', 'joinedDate', 'leftPoolDate', 'investmentPeriods'])
                     if (hash(item?.[key] ?? null) !== hash(previous?.[key] ?? null))
                         fail(409, 'Капитал, даты и условия изменяются в окне общего пула.');
@@ -991,7 +1039,22 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
                     }
                     else if (email)
                         await db.query("INSERT INTO users(id,name,email,password,role,manager_id,phone,permissions) VALUES($1,$2,$3,$4,'investor',$5,$6,$7)", [i.id, name, email, await require('bcryptjs').hash(input.password, 10), owner, input.phone || '', JSON.stringify(input.permissions || {})]);
-                    Object.assign(i, { name, phone: input.phone || '', email, permissions: input.permissions || {}, isOwner: !!input.isOwner });
+                    const ownerFlag = input.isOwner === undefined ? !!i.isOwner : input.isOwner === true;
+                    if (ownerFlag && !i.isOwner && data.investors.some(other => other.isOwner && account.poolMemberIds.includes(other.id)))
+                        fail(409, 'В этом пуле уже отмечен владелец. Сначала снимите отметку у него.');
+                    if (i.isOwner && !ownerFlag) {
+                        // Удаление отметки не меняет условия уже завершённых месяцев.
+                        const start = P.poolMonthStart(P.poolMonth(now()));
+                        const current = P.poolTermsAt(account, start)?.members?.[i.id];
+                        for (const patch of config.terms) {
+                            const member = patch.members?.[i.id];
+                            if (P.poolTime(patch.date) >= start && member?.disposition === 'REINVEST_ALL')
+                                member.disposition = 'REINVEST';
+                        }
+                        if (current?.disposition === 'REINVEST_ALL')
+                            config.terms.push({ date: new Date(start).toISOString(), members: { [i.id]: { ...current, disposition: 'REINVEST' } } });
+                    }
+                    Object.assign(i, { name, phone: input.phone || '', email, permissions: input.permissions || {}, isOwner: ownerFlag });
                     changedInvestors.push(i);
                 }
                 else if (action === 'reentry') {
@@ -1018,7 +1081,11 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
                     if (!i)
                         fail(404, 'Инвестор не найден.');
                     rate(input.rate);
-                    disposition(input.disposition);
+                    if (input.disposition === 'REINVEST_ALL') {
+                        if (!i.isOwner || account.poolMemberIds.some(id => id !== i.id && data.investors.find(m => m.id === id)?.isOwner))
+                            fail(409, 'Для этого режима отметьте одного участника пула как «Это я — владелец».');
+                        if (!P.isPoolMemberActiveAt(i, now())) fail(409, 'Сначала оформите повторный вход в пул.');
+                    } else disposition(input.disposition);
                     const month = input.month || P.nextPoolMonth(P.poolMonth(now()));
                     if (!validMonth(month) || P.poolMonthStart(month) < Math.max(floor, P.poolMonthStart(P.nextPoolMonth(P.poolMonth(now())))))
                         fail(409, 'Новые условия применяются со следующего открытого месяца.');
@@ -1107,21 +1174,40 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
                         fail(409, 'Данные изменились. Обновите расчёт перед закрытием.');
                     await closeReport(data, account, report, changedInvestors, P, now());
                 }
-                else if (action === 'reinvest') {
-                    if (!i)
-                        fail(404, 'Инвестор не найден.');
+                else if (action === 'reinvest' || action === 'ownerPayout') {
+                    if (!i) fail(404, 'Инвестор не найден.');
+                    const payout = action === 'ownerPayout', combined = payout || input.includeManagement === true;
+                    if (combined && (!i.isOwner || data.investors.some(other => other.id !== i.id && other.isOwner && account.poolMemberIds.includes(other.id))))
+                        fail(403, 'Выберите единственного владельца пула.');
                     const amount = money(input.amount);
-                    if (amount <= 0)
-                        fail(400, 'Укажите положительную сумму.');
-                    const date = P.poolEntryDate(input.date, now());
+                    if (amount <= 0) fail(400, 'Укажите положительную сумму.');
+                    const date = payout ? stamp : P.poolEntryDate(input.date, now());
                     if (P.poolTime(date) < Math.max(floor, now() - 60000))
-                        fail(409, 'Реинвестирование доступной прибыли оформляется текущей датой.');
-                    const available = (await balances(data, account)).investors[i.id]?.available || 0;
-                    if (!Number.isFinite(available) || amount > available)
+                        fail(409, 'Операция доступна только текущей датой.');
+                    if ((await reports(data, account)).some(r => r.issues?.length || r.unallocated > 0))
+                        fail(409, 'Сначала проверьте расчёт пула.');
+                    const totals = await balances(data, account);
+                    const split = P.poolProfitTransfer(totals.investors[i.id], combined ? totals.manager : null, input.historical === true, amount);
+                    if (!Number.isFinite(split.available) || amount > split.available)
                         fail(409, 'Недостаточно доступной прибыли.');
-                    const id = `reinvest_${input.requestId}`;
-                    applyCapital(i, amount, date, id);
-                    config.reinvestments.push({ id, investorId: i.id, date, amount });
+                    if ((combined || input.historical) && (input.confirmed !== true || input.managerAmount !== split.managerAmount))
+                        fail(409, 'Проверьте суммы и подтвердите операцию заново.');
+                    if (payout) {
+                        if (amount > await cashAvailable(data, account)) fail(409, 'В кассе недостаточно денег.');
+                        for (const [kind, value] of [['investor', split.investorAmount], ['manager', split.managerAmount]]) {
+                            if (!value) continue;
+                            const expense = { id: `owner_${kind}_${input.requestId}`, accountId, date, amount: value, fromProfit: true,
+                                ...(kind === 'manager' ? { category: 'Моя выплата', title: 'Выплата за управление', managerPayoutSource: 'PROFIT' }
+                                    : { category: 'Выплата инвестора', title: 'Выплата прибыли владельцу', investorId: i.id, payoutType: 'PROFIT' }) };
+                            changedExpenses.push(expense);
+                            data.expenses.push(expense);
+                        }
+                    } else {
+                        const id = `reinvest_${input.requestId}`;
+                        applyCapital(i, amount, date, id);
+                        config.reinvestments.push({ id, investorId: i.id, date, amount,
+                            ...(split.managerAmount ? { managerAmount: split.managerAmount } : {}) });
+                    }
                 }
                 else
                     fail(400, 'Неизвестная операция.');

@@ -21,7 +21,7 @@ const ownerInvestment = async ({ accounts, sales, expenses, accountId = null }) 
     scope: 'owner', period: 'all_time', totals, accounts: rows,
     excludedAccounts: selected.length - personal.length,
     uncertainty: { withdrawalsWithoutSource: { count: uncertain.length, amount: round(uncertain.reduce((n,e) => n + (Number(e.amount)||0),0)) }, depositsWithoutAccount: { count: orphanDeposits.length, amount: round(orphanDeposits.reduce((n,s) => n + (Number(s.downPayment)||0),0)) } },
-    basis: 'За всё время: стартовый баланс личных счетов + приход «Прочее» − выплаты себе с источником «Из инвестиций». Прибыль, деньги инвесторов, пулов и партнёров не включены. Старые выплаты без источника не вычитаются: их назначение неизвестно. net — разность, left — сумма оставшихся вложений по счетам без отрицательных значений, как в карточке счёта. Это не доступные наличные.',
+    basis: 'За всё время: стартовый баланс личных счетов + приход «Прочее» + реинвестированная прибыль − выплаты себе с источником «Из инвестиций». Нереинвестированная прибыль, деньги инвесторов, пулов и партнёров не включены. Старые выплаты без источника не вычитаются: их назначение неизвестно. net — разность, left — сумма оставшихся вложений по счетам без отрицательных значений, как в карточке счёта. Это не доступные наличные.',
   };
 };
 module.exports = { ownerInvestment };

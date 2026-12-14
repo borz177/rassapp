@@ -455,6 +455,28 @@ export const api = {
         }
       });
     },
+    cashEntry: async (body: {requestId:string; accountId:string; destinationId?:string; amount:number; kind:'REINVEST'|'TRANSFER'; revision:number}
+      | {requestId:string;accountId:string;investorId:string;revision:number;planId:string;kind:'PLAN';manager:boolean;investor:boolean}
+      | {requestId:string;accountId:string;investorId:string;revision:number;planId:string;kind:'MANUAL';source:'manager'|'investor';amount:number}) => {
+      const owner = sessionOwnerId();
+      await requireSyncedAccountingAudit();
+      if (!owner || owner !== sessionOwnerId()) throw new Error('Обновите данные.');
+      const res = await fetchWithAuth(API_URL + (body.kind==='MANUAL'||body.kind==='PLAN' ? '/cash/investor' : '/cash/entries'), {
+        method: 'POST', timeout: 30000, body: JSON.stringify(body),
+      });
+      const changed = await res.json().catch(() => ({}));
+      if (!res.ok || !Array.isArray(changed.accounts) || owner !== sessionOwnerId())
+        throw new Error(changed.msg || 'Не удалось подтвердить операцию. Обновите данные.');
+      for (const investor of changed.investors || []) {
+        noteDelivered('investors', investor.id, investor);
+        rememberServer('investors', investor);
+      }
+      for (const account of changed.accounts) {
+        noteDelivered('accounts', account.id, account);
+        rememberServer('accounts', account);
+      }
+      return changed;
+    },
     poolRequest: async (accountId: string, action?: string, body: Record<string,unknown> = {}): Promise<any> => {
       await requireSyncedAccountingAudit();
       const owner=sessionOwnerId();
@@ -2319,6 +2341,13 @@ export const api = {
 
     /** ИИ-агент (server/ai/assistant.js) */
     aiAssistant: {
+      myDay: async () => {
+        await requireSyncedAccountingAudit();
+        const res=await fetchWithAuth(`${API_URL}/ai/assistant/my-day`,{cache:'no-store'});
+        const data=await res.json();
+        if(!res.ok)throw new Error(data.msg||'Не удалось получить сводку.');
+        return data;
+      },
       accountingAudit: {
         create: async (body: AccountingAuditRequest): Promise<any> => {
           await requireSyncedAccountingAudit();

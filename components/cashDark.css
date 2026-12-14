@@ -1,0 +1,45 @@
+/* В настройках задаётся базовая палитра, а без неё тёмная тема меняет
+   светлые и тёмные ступени местами. Средний тон одинаков в обоих случаях. */
+html.dark {
+  --cash-accent: color-mix(in srgb, var(--color-primary-500) 52%, white);
+}
+
+.dark .cash-card {
+  background: linear-gradient(155deg, #222d40, #192231 84%);
+  border-color: rgb(255 255 255 / 9%);
+  box-shadow: inset 0 1px rgb(255 255 255 / 4%), 0 8px 22px -16px #000;
+}
+
+.dark .cash-balance {
+  background:
+    radial-gradient(ellipse 65% 165% at 93% -25%, color-mix(in srgb, var(--color-primary-500) 48%, transparent), transparent),
+    linear-gradient(118deg, color-mix(in srgb, var(--color-primary-500) 24%, #172134), #172236 85%);
+  border-color: color-mix(in srgb, var(--cash-accent) 28%, transparent);
+  color: white;
+}
+.dark .cash-balance :is(h2, p, button).text-slate-400,
+.dark .cash-balance :is(h2, p).text-slate-500 { color: #d2dfef; }
+
+.dark .cash-action {
+  background: rgb(10 18 32 / 48%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 13%);
+}
+.dark .cash-action:hover { background: rgb(10 18 32 / 72%); }
+.dark .cash-action svg { stroke-width: 2.5; }
+
+.dark .cash-icon {
+  color: var(--cash-accent);
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.dark .cash-icon[data-kind="POOL"], .dark .cash-icon[data-kind="SHARED"] { color: #5eead4; }
+.dark .cash-icon[data-kind="INVESTOR"] { color: #fcd38d; }
+.dark .cash-icon[data-kind="CUSTOM"] { color: #b6c6df; }
+.dark article.cash-card:is(:hover, :focus-within) {
+  border-color: color-mix(in srgb, var(--cash-accent) 48%, transparent);
+  background: linear-gradient(155deg, color-mix(in srgb, var(--color-primary-500) 13%, #222d40), #192231);
+}
+
+.dark .cash-accent { color: var(--cash-accent); }
+.dark .cash-in { color: #6ee7b7; }
+.dark .cash-out { color: #fda4af; }
+.dark .cash-confirm { background: var(--cash-accent); color: #0b1321; }

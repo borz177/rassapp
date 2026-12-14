@@ -1,4 +1,4 @@
-import { isMonthlyPool, monthlyPoolApplies, poolMonthlyReports, inPoolProfitPeriod, paymentManagerOriginShares, monthlyManagerOriginShares, allocatePoolMoney, roundPoolProfitRows, poolAllocationDetails, poolTime } from '../shared/profit.js';
+import { isInvestorCash, isMonthlyPool, monthlyPoolApplies, poolMonthlyReports, inPoolProfitPeriod, paymentManagerOriginShares, monthlyManagerOriginShares, allocatePoolMoney, roundPoolProfitRows, poolAllocationDetails, poolTime } from '../shared/profit.js';
 import type { Account, Customer, Expense, Investor, Sale } from '../types';
 import { dateFromInput } from './saleMath';
 import {
@@ -126,8 +126,17 @@ export function cashProfitLedgers({sales,expenses,accounts,investors,customers,p
     }
     for(const r of account.poolAccounting!.reinvestments){
       if(poolTime(r.date)>Date.now()||!inPoolProfitPeriod(r.date,period))continue;
-      investorLedger(r.investorId).expenses.push({id:r.id,date:r.date,amount:r.amount,title:'Реинвестировано',kind:'reinvestment',accountId:account.id,accountName:account.name,investorId:r.investorId});
+      const entry={date:r.date,kind:'reinvestment' as const,accountId:account.id,accountName:account.name,investorId:r.investorId};
+      const investorAmount=round(r.amount-(r.managerAmount||0));
+      if(investorAmount)investorLedger(r.investorId).expenses.push({...entry,id:r.id,amount:investorAmount,title:'Реинвестировано'});
+      if(r.managerAmount)manager.expenses.push({...entry,id:r.id+':manager',amount:r.managerAmount,title:'В капитал владельца за управление'});
     }
+  }
+  for (const a of accounts) if (scoped(a.id)) for (const r of a.cashEntries || []) {
+    if (r.kind === 'REINVEST' && (r.month ? inPoolProfitPeriod(r.date,period) : inProfitPeriod(r.date,period)))
+      (r.investorId ? investorLedger(r.investorId) : manager).expenses.push({
+      id:r.id, investorId:r.investorId, date:r.date, kind:'reinvestment', title:'Из прибыли в капитал', amount:r.amount, accountId:a.id, accountName:a.name,
+    });
   }
   for(const e of expenses){
     const account=accountOf.get(e.accountId);
@@ -139,13 +148,14 @@ export function cashProfitLedgers({sales,expenses,accounts,investors,customers,p
       saleId:e.saleId,customerId,customerName:customerId?customerOf.get(customerId)?.name:undefined,
       productName:sale?.productName,note:e.description,fullAmount:Number(e.amount)||0};
     const append=(ledger:CashProfitLedger,amount:number,kind:CashProfitKind,recipient?:Investor)=>{
-      if(amount<=0.009)return;
+      if(amount<=0 || (amount<=0.009 && !isInvestorCash(account)))return;
       ledger.expenses.push({id:`expense:${e.id}:${recipient?.id||'manager'}`,...base,amount,kind,
         investorId:recipient?.id,investorName:recipient?.name});
     };
     // Адресная выплата имеет приоритет над устаревшим флагом fromProfit: одна запись — одно списание.
-    if(e.payoutType==='PROFIT'&&e.investorId){
-      const investor=investors.find(i=>i.id===e.investorId);
+    const recipientId=e.investorId || (isInvestorCash(account) ? account?.ownerId : undefined);
+    if(e.payoutType==='PROFIT'&&recipientId){
+      const investor=investors.find(i=>i.id===recipientId);
       if(investor)append(investorLedger(investor.id),Number(e.amount)||0,'payout',investor);
       continue;
     }
@@ -157,6 +167,29 @@ export function cashProfitLedgers({sales,expenses,accounts,investors,customers,p
     const kind=e.category===CLIENT_DISCOUNT?'discount':'other';
     append(manager,getManagerProfitDeduction(e,account,investors),kind);
     for(const {investor} of getAccountShares(account,investors,e.date))append(investorLedger(investor.id),getInvestorProfitDeduction(e,account,investors,investor.id),kind,investor);
+  }
+  // Как при реинвестировании: инвестору округляем его долю, управляющему
+  // достаётся разница. Иначе по половине копейки превращаются в две.
+  const byAccount = new Map<string, {income:CashProfitRow[];costs:CashProfitRow[]}>();
+  for(const ledger of [manager,...per.values()]){
+    for(const row of [...ledger.accruals,...ledger.expenses]){
+      if(!isInvestorCash(accountOf.get(row.accountId)) || row.includedInAccruals
+        || row.kind==='reinvestment' || row.kind==='payout')continue;
+      let group=byAccount.get(row.accountId);
+      if(!group){group={income:[],costs:[]};byAccount.set(row.accountId,group);}
+      (row.kind ? group.costs : group.income).push(row);
+    }
+  }
+  for(const {income,costs} of byAccount.values())for(const group of [income,costs]){
+    const members=group.filter(r=>r.investorId), own=group.filter(r=>!r.investorId);
+    const ownCents=Math.round((sum(group)-sum(members))*100);
+    const distribute=(rows:CashProfitRow[],target?:number)=>{
+      if(!rows.length)return;
+      const result=roundPoolProfitRows(rows,target);
+      rows.forEach((r,index)=>{r.amount=result[index].amount;});
+    };
+    distribute(members);
+    distribute(own,ownCents);
   }
   // Дробные копейки распределяем между источниками вместе, включая сторно.
   // Иначе два источника по 0,005 ₽ показывали бы по копейке при общей 0,01 ₽.

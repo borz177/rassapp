@@ -6,7 +6,7 @@ import { isMacShell } from '../src/platform';
 import { percentError } from '../src/investorPercent';
 import { Account, Investor, InvestorPermissions } from '../types';
 import { ICONS } from '../constants';
-import { getInvestorAccount, formatDate, formatCurrency, participationDates, participationDatesError, withParticipationDates } from '../src/utils';
+import { getInvestorProfileAccount, formatDate, formatCurrency, participationDates, participationDatesError, withParticipationDates } from '../src/utils';
 import { SuccessCheck, hapticSuccess, haptic } from './feedback';
 import GlassSheet, { SheetSection, SheetField, SheetToggle, SheetSegmented, SheetDateInput, sheetInputClass } from './GlassSheet';
 import { appConfirm } from '../src/dialogs';
@@ -83,7 +83,7 @@ const Investors: React.FC<InvestorsProps> = ({
   ), [accounts]);
 
   // Редактируем инвестора, который сейчас состоит в общем пуле — только тогда показываем поле "Дата выхода".
-  const editingAccount = editingId ? getInvestorAccount(editingId, accounts) : undefined;
+  const editingAccount = editingId ? getInvestorProfileAccount(editingId, accounts) : undefined;
   const isEditingPoolMember = editingAccount?.type === 'POOL';
 
   // 🔹 Для контекста при выборе существующего пула — сколько в нём уже вложено другими участниками
@@ -116,7 +116,7 @@ const Investors: React.FC<InvestorsProps> = ({
   };
 
   const handleStartEdit = (inv: Investor) => {
-      if(getInvestorAccount(inv.id,accounts)?.poolAccounting){alert('Условия и операции доступны в кассе: общий пул → Учёт общего пула. Контакты можно изменить в карточке инвестора.');return;}
+      if(getInvestorProfileAccount(inv.id,accounts)?.poolAccounting){alert('Условия и операции доступны в кассе: общий пул → Учёт общего пула. Контакты можно изменить в карточке инвестора.');return;}
       setFormName(inv.name);
       setFormPhone(inv.phone);
       setFormEmail(inv.email);
@@ -479,7 +479,7 @@ const Investors: React.FC<InvestorsProps> = ({
             return inv.name.toLowerCase().includes(q) || (inv.email || '').toLowerCase().includes(q) || (inv.phone || '').toLowerCase().includes(q);
         }).map(inv => {
             const palette = investorPalette(inv.id);
-            const acc = getInvestorAccount(inv.id, accounts);
+            const acc = getInvestorProfileAccount(inv.id, accounts);
             const isPoolMember = acc?.type === 'POOL';
             // Сверх лимита тарифа: данные сохранены, но работать с инвестором нельзя
             const isLocked = lockedInvestorIds.includes(inv.id);
@@ -499,7 +499,7 @@ const Investors: React.FC<InvestorsProps> = ({
                     {formatCurrency(inv.initialAmount || 0, false)} ₽
                 </p>
                 <p className="text-[12px] text-slate-500 dark:text-slate-400">
-                    вложено · <span className="font-semibold text-indigo-600 dark:text-indigo-300">{poolInvestorRate(getInvestorAccount(inv.id,accounts),inv)}% прибыли</span>
+                    вложено · <span className="font-semibold text-indigo-600 dark:text-indigo-300">{poolInvestorRate(acc,inv)}% прибыли</span>
                 </p>
                 {(isLocked || (isPoolMember && inv.leftPoolDate)) && (
                     <span className="mt-2 text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-100 dark:bg-amber-900/40 px-2 py-0.5 rounded-full">
@@ -531,7 +531,7 @@ const Investors: React.FC<InvestorsProps> = ({
                                     </span>
                                 )}
                                 {isPoolMember && (
-                                    <span className="text-[10px] font-bold text-fuchsia-600 dark:text-fuchsia-400 bg-fuchsia-50 dark:bg-fuchsia-900/30 px-2 py-0.5 rounded-full">Пул: {acc!.name}</span>
+                                    <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-900/30 px-2 py-0.5 rounded-full">Пул: {acc!.name}</span>
                                 )}
                                 {isPoolMember && inv.leftPoolDate && (
                                     new Date(inv.leftPoolDate) <= new Date()
@@ -544,7 +544,7 @@ const Investors: React.FC<InvestorsProps> = ({
                     <div className="flex items-center gap-2 shrink-0 ml-2">
                         <div className="text-right">
                             <p className="text-xs text-slate-400">Процент</p>
-                            <p className="text-sm font-bold text-indigo-600 dark:text-indigo-400">{poolInvestorRate(getInvestorAccount(inv.id,accounts),inv)}%</p>
+                            <p className="text-sm font-bold text-indigo-600 dark:text-indigo-400">{poolInvestorRate(acc,inv)}%</p>
                         </div>
                         <svg className="text-slate-300 dark:text-slate-600 shrink-0" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="9 18 15 12 9 6" /></svg>
                     </div>

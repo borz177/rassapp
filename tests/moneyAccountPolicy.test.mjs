@@ -88,3 +88,15 @@ test('сохранённые поля пополнения и возврата �
   assert.equal(returned.pool,before.pool);
   assert.equal(investors[1].initialAmount,100000);
 });
+
+test('профиль показывает месячный пул независимо от порядка личного счёта и пула', () => {
+  const personal = accounts[1], pool = {...accounts[2], poolAccounting:{version:1}};
+  for (const list of [[personal,pool],[pool,personal]]) {
+    assert.equal(U.getInvestorProfileAccount('a',list),pool);
+    assert.equal(U.getInvestorProfileAccount('b',list),pool);
+    assert.equal(U.getInvestorProfileAccount('none',list),undefined);
+  }
+  assert.equal(U.getInvestorProfileAccount('a',[personal,{...pool,isArchived:true}]),personal);
+  assert.equal(U.getInvestorProfileAccount('a',accounts),personal);
+  assert.equal(U.getInvestorAccount('a',[personal,pool]),personal);
+});

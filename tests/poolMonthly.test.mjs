@@ -171,3 +171,20 @@ test('досрочная оплата до входа инвестора не д
     assert.equal(amt(r, 'b'), 0);
     assert.equal(amt(r, 'a'), 50000);
 });
+
+test('в кассе совместный перевод разбит по источникам без двойного вычета', () => {
+    const old = Date.now;
+    Date.now = () => t('2026-12-10');
+    try {
+        const a = account(), ii = [investor('a'), investor('b')];
+        ii[0].isOwner = true;
+        a.poolAccounting.closed = [{ ...report(a), status: 'CLOSED' }];
+        a.poolAccounting.reinvestments = [{ id: 'ri', investorId: 'a', date: '2026-12-01T00:00:00+03:00', amount: 75000, managerAmount: 50000 }];
+        const ledgers = L.cashProfitLedgers({ accounts: [a], investors: ii, sales: [sale()], expenses: [], customers: [], period: { start: '2026-11-01', end: '2026-12-31' } });
+        assert.equal(ledgers.manager.reinvested, 50000);
+        assert.equal(ledgers.manager.available, 0);
+        assert.equal(ledgers.investors.get('a').reinvested, 25000);
+        assert.equal(ledgers.investors.get('a').available, 0);
+        assert.equal(ledgers.investors.get('b').available, 25000);
+    } finally { Date.now = old; }
+});

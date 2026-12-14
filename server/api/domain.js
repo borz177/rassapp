@@ -76,6 +76,10 @@ const accountBalances = (accounts, sales, expenses, retailSales = []) => {
   const balances = {};
   accounts.forEach(acc => {
     let total = Number(acc.initialBalance) || 0;
+    for (const entry of acc.cashEntries || []) {
+      if (entry.kind === 'IN') total += entry.amount;
+      if (entry.kind === 'OUT') total -= entry.amount;
+    }
 
     expandFundedSales(sales).filter(s => s.accountId === acc.id).forEach(s => {
       total += Number(s.downPayment) || 0;

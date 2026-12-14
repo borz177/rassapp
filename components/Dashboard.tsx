@@ -15,7 +15,7 @@ import { supplierSupplyDebt } from '../src/supplierLedger';
 import ModeSwitch from './ModeSwitch';
 import { ICONS } from '../constants';
 import SubscriptionExpiryBanner from './SubscriptionExpiryBanner';
-import TabPill from './TabPill';
+import GlassTabs from './GlassTabs';
 import MyBonusCard from './MyBonusCard';
 import { turnoverBreakdown, type TurnoverBreakdown } from '../src/turnoverBreakdown';
 import GlassSheet, { SheetSection } from './GlassSheet';
@@ -1596,38 +1596,9 @@ const getPaymentsByDate = useMemo(() => {
         )}
 
         {/* Tabs */}
-        {/* Обе вкладки flex-1, то есть равной ширины — капсуле хватает процентов,
-            мерить кнопки не нужно. Контейнер без backdrop-blur намеренно: элемент
-            с ним становится «корнем подложки», и стекло внутри перестало бы
-            размывать страницу. */}
-        <div className="relative flex p-1.5 rounded-[28px] bg-white/60 dark:bg-slate-800/60 border border-white/70 dark:border-slate-700 shadow-sm">
-          <TabPill index={activeTab === 'overview' ? 0 : 1} count={2} pad={6} />
-          <button
-            onClick={() => setActiveTab('overview')}
-            className={`relative z-10 flex-1 py-3 text-sm font-bold rounded-xl transition-colors duration-300 ${
-              activeTab === 'overview'
-                ? 'text-indigo-600 dark:text-indigo-300'
-                : 'text-slate-500 hover:text-indigo-600'
-            }`}
-          >
-            Обзор
-          </button>
-          <button
-            onClick={() => setActiveTab('upcoming')}
-            className={`relative z-10 flex-1 py-3 text-sm font-bold rounded-xl transition-colors duration-300 ${
-              activeTab === 'upcoming'
-                ? 'text-indigo-600 dark:text-indigo-300'
-                : 'text-slate-500 hover:text-indigo-600'
-            }`}
-          >
-            Платежи
-            {!hideBalance && periodSummary.contracts > 0 && (
-              <span className="absolute -top-1 -right-1 w-5 h-5 bg-rose-500 text-white text-[10px] rounded-full flex items-center justify-center border-2 border-white dark:border-slate-800 shadow-sm">
-                {periodSummary.contracts}
-              </span>
-            )}
-          </button>
-        </div>
+        <GlassTabs label="Главная" labels={['Обзор', 'Платежи']} second={activeTab === 'upcoming'}
+          onChange={second => setActiveTab(second ? 'upcoming' : 'overview')}
+          badge={!hideBalance && periodSummary.contracts > 0 ? periodSummary.contracts : undefined} />
 
         {showSupplierDebt && (
           <Sheet onClose={() => setShowSupplierDebt(false)} className="sm:max-w-sm max-h-[75vh] flex flex-col">

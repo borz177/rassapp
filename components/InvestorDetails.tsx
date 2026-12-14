@@ -1,15 +1,21 @@
 import {inPoolProfitPeriod,monthlyPoolApplies} from '../shared/profit.js';
-import { investorPalette, POOL_PARTICIPANT_PALETTE, POOL_PANEL_CLASS, POOL_COUNT_CLASS, POOL_PROGRESS_CLASS } from '../src/investorPalette';
+import { investorPalette } from '../src/investorPalette';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import Sheet from './Sheet';
+import PoolOwnerPage, {type OwnerActions} from './PoolOwnerPage';
+import PoolCashContributed from './PoolCashContributed';
 import { percentError } from '../src/investorPercent';
 import { createPortal } from 'react-dom';
 import { Investor, Sale, Expense, Account, Payment, AppSettings, Customer, InvestmentPeriod, LossEvent } from '../types';
 import { ICONS } from '../constants';
+import GlassTabs from './GlassTabs';
+import { ArrowDownLeft, ArrowUpRight, ChartNoAxesCombined, Clock3, HandCoins, ReceiptText, RefreshCw, WalletMinimal } from 'lucide-react';
+import { CardHeading, investorCard, investorLines, ProfitRow } from './InvestorCards';
 import TopBarBack from './TopBarBack';
-import { moneyInProfit, saleProfitMargin, isDownPaymentOf, formatCurrency, formatDate, getAccountShares, getManagerSharePercent, getCapitalShares, getActivePeriodAt, getInvestorProfitDeduction, paymentProfitShares, expectedProfitShares, participationDates, participationDatesError, withParticipationDates, investorProfitOutflows, investorProfitAccruals } from '../src/utils';
+import { moneyInProfit, saleProfitMargin, isDownPaymentOf, formatCurrency, formatDate, getAccountShares, getCapitalShares, getActivePeriodAt, getInvestorProfitDeduction, paymentProfitShares, expectedProfitShares, participationDates, participationDatesError, withParticipationDates, investorProfitOutflows, investorProfitAccruals } from '../src/utils';
 import GlassSheet, { SheetSection, SheetField, SheetToggle, SheetDateInput, sheetInputClass } from './GlassSheet';
 import { appConfirm } from '../src/dialogs';
+import {cashAction} from './CashPanels';
 
 // Модальное окно формы. Через портал в body: страница открыта внутри .page-push-layer,
 // а он position: fixed с z-index 30 — окно внутри него оказалось бы под нижней навигацией.
@@ -61,7 +67,8 @@ const FormSheet: React.FC<{
       </Sheet>;
 };
 
-interface InvestorDetailsProps {
+interface InvestorDetailsProps extends Partial<OwnerActions> {
+  embedded?: boolean;
   investor: Investor;
   investors: Investor[];
   account?: Account;
@@ -111,8 +118,9 @@ const todayStr = () => new Date().toISOString().split('T')[0];
 const weekAgoStr = () => { const d = new Date(); d.setDate(d.getDate() - 7); return d.toISOString().split('T')[0]; };
 const monthStartStr = () => { const d = new Date(); d.setDate(1); return d.toISOString().split('T')[0]; };
 
-const InvestorDetails: React.FC<InvestorDetailsProps> = ({
-  investor, investors, account, accountBalance, sales, expenses, customers, appSettings, onBack, onUpdateInvestor, onDeleteInvestor, onUpdateAccount, onInvestorReentry, onPoolLoss, onDeletePoolLoss
+const InvestorProfile: React.FC<InvestorDetailsProps> = ({
+  embedded,
+  investor, investors, account, accountBalance, sales, expenses, customers, appSettings, onBack, onUpdateInvestor, onDeleteInvestor, onUpdateAccount, onInvestorReentry, onPoolLoss, onDeletePoolLoss, onMoneyAction
 }) => {
   // Прибыль только с платежей графика: первый взнос её не несёт (см. saleProfitMargin)
   const profitFromPaymentsOnly = account?.poolAccounting?.profitFromPaymentsOnly ?? !!appSettings?.profitFromPaymentsOnly;
@@ -352,8 +360,8 @@ const InvestorDetails: React.FC<InvestorDetailsProps> = ({
       }, 0);
   }, [sales, account, investors, investor.id, profitFromPaymentsOnly]);
 
-  const { totalProfitEarned, totalProfitWithdrawn, totalProfitPending, profitAccruals } = useMemo(() => {
-    if (!account) return { totalProfitEarned: 0, totalProfitWithdrawn: 0, totalProfitPending:0, profitAccruals: [] };
+  const { totalProfitEarned, outflows, totalProfitPending, profitAccruals } = useMemo(() => {
+    if (!account) return { totalProfitEarned: 0, outflows: investorProfitOutflows([], [], investors, investor.id), totalProfitPending:0, profitAccruals: [] };
 
     // Тот же расчёт, что у FinUchetGPT (shared/profit.js)
     const accruals = investorProfitAccruals(account, investors, sales, investor.id, profitFromPaymentsOnly, expenses).map(a => ({
@@ -371,17 +379,25 @@ const InvestorDetails: React.FC<InvestorDetailsProps> = ({
     // Адресные выплаты прибыли этому инвестору + его доля в общих расходах, списанных из
     // прибыли. Та же функция считает и кабинет самого инвестора — иначе «доступно к
     // выводу» у него и у менеджера расходилось.
-    const withdrawnSum = investorProfitOutflows(
+    const outflows = investorProfitOutflows(
       expenses.filter(e => e.accountId === account.id), [account], investors, investor.id
-    ).total;
+    );
 
     return {
       totalProfitEarned: profitSum,
       totalProfitPending:accruals.filter(a=>a.preliminary).reduce((n,a)=>n+a.amount,0),
-      totalProfitWithdrawn: withdrawnSum,
+      outflows,
       profitAccruals: accruals.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
     };
   }, [sales, expenses, account, investor.id, investors, profitFromPaymentsOnly]);
+
+  const totalProfitWithdrawn = outflows.total;
+  const profitAvailable = totalProfitEarned - totalProfitWithdrawn;
+  const money = (amount: number) => formatCurrency(amount, appSettings.showCents) + ' ₽';
+  const openProfit = (tab: 'accruals' | 'payouts') => {
+    setProfitDetailsTab(tab);
+    setShowProfitDetails(true);
+  };
 
   const { periodProfit, periodPaidOut } = useMemo(() => {
     const startDate = new Date(period.start);
@@ -408,11 +424,7 @@ const InvestorDetails: React.FC<InvestorDetailsProps> = ({
     return { periodProfit: profit, periodPaidOut: paidOut };
   }, [period, profitAccruals, expenses, account, investor.id, investors]);
 
-  const profitWithdrawals = useMemo(() => {
-    return expenses
-      .filter(e => e.accountId === account?.id && e.payoutType === 'PROFIT' && (!e.investorId || e.investorId === investor.id))
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [expenses, account, investor.id]);
+  const profitWithdrawals = outflows.payouts;
 
   // Loss events with this investor's share (capital-based, Islamic principle)
   const lossData = useMemo(() => {
@@ -454,12 +466,6 @@ const InvestorDetails: React.FC<InvestorDetailsProps> = ({
   }, [investor, latestPeriod, totalProfitEarned, totalProfitPending, totalProfitWithdrawn, expectedTotalProfit,
       includePendingProfit, lossData.totalMyLoss, balance]);
 
-  // «Это я — владелец» у одного из участников: строка «Менеджер» сливается с его строкой
-  const poolOwnerId = useMemo(() => {
-    if (account?.type !== 'POOL') return undefined;
-    return (account.poolMemberIds || []).map(id => investors.find(i => i.id === id)).find(i => i?.isOwner)?.id;
-  }, [account, investors]);
-
   const poolComposition = useMemo(() => {
     if (!account || account.type !== 'POOL') return null;
     const allMembers = (account.poolMemberIds || [])
@@ -471,19 +477,10 @@ const InvestorDetails: React.FC<InvestorDetailsProps> = ({
       const p = getActivePeriodAt(m, nowMs);
       return sum + (p ? p.initialAmount : 0);
     }, 0);
-    const mgrPercent = getManagerSharePercent(account, investors);
-    const rows = allMembers.map(m => {
-      const activePeriod = getActivePeriodAt(m, nowMs);
-      const isActive = activePeriod !== null;
-      const amount = activePeriod ? activePeriod.initialAmount : 0;
-      const capitalShare = (isActive && totalCapital > 0) ? amount / totalCapital * 100 : 0;
-      const profitShare = getAccountShares(account, investors).find(s => s.investor.id === m.id)?.percentage ?? 0;
-      return { investor: m, capitalShare, profitShare, isActive, palette: investorPalette(m.id) };
-    });
     const myActivePeriod = getActivePeriodAt(investor, nowMs);
     const myAmount = myActivePeriod ? myActivePeriod.initialAmount : 0;
     const myCapitalShare = (myActivePeriod !== null && totalCapital > 0) ? myAmount / totalCapital * 100 : 0;
-    return { rows, totalCapital, mgrPercent, myCapitalShare };
+    return { myCapitalShare };
   }, [account, investors, investor]);
 
   const history = useMemo((): HistoryOp[] => {
@@ -547,24 +544,26 @@ const InvestorDetails: React.FC<InvestorDetailsProps> = ({
   ];
 
   return (
-    <div className="space-y-4 animate-fade-in pb-20">
+    <div className={embedded ? 'space-y-4' : 'space-y-4 animate-fade-in pb-20'}>
+      {!embedded && <>
       {/* Header */}
       <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-700 pb-4 pt-2">
         <TopBarBack onClick={onBack} />
         <h2 className="text-xl font-bold text-slate-800 dark:text-white flex-1 truncate">{investor.name}</h2>
+        {onMoneyAction && account && !account.isArchived && <button type="button" className={cashAction}
+          onClick={()=>onMoneyAction('EXPENSE',{accountId:account.id,investorId:investor.id,sourceType:'INVESTOR'})}>
+          <ArrowUpRight aria-hidden size={16}/>Сделать выплату
+        </button>}
       </div>
 
-      {/* Tabs */}
-      <div className="flex border-b border-slate-200 dark:border-slate-700">
-        <button onClick={() => setActiveTab('INFO')} className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors ${activeTab === 'INFO' ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400' : 'border-transparent text-slate-500 dark:text-slate-400'}`}>Детали</button>
-        <button onClick={() => setActiveTab('HISTORY')} className={`flex-1 py-3 text-sm font-medium border-b-2 transition-colors ${activeTab === 'HISTORY' ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400' : 'border-transparent text-slate-500 dark:text-slate-400'}`}>Все операции</button>
-      </div>
-
+      <GlassTabs label="Раздел инвестора" labels={['Детали','Все операции']} second={activeTab === 'HISTORY'}
+        onChange={history => setActiveTab(history ? 'HISTORY' : 'INFO')} />
+      </>}
       {/* INFO TAB */}
       {activeTab === 'INFO' && (
         <div className="space-y-4 pt-2">
           {/* Basic info */}
-          <div className="bg-white dark:bg-slate-800 rounded-xl p-5 shadow-sm border border-slate-100 dark:border-slate-700 space-y-4" onClick={() => showActionMenu && setShowActionMenu(false)}>
+          <div className={investorCard + " space-y-4"} onClick={() => showActionMenu && setShowActionMenu(false)}>
             <div className="flex items-center gap-4 border-b border-slate-50 dark:border-slate-700 pb-4">
               <div className={`w-16 h-16 rounded-full flex items-center justify-center text-2xl font-bold shrink-0 ${investorPalette(investor.id).bg} ${investorPalette(investor.id).text}`}>{investor.name.charAt(0)}</div>
               <div className="min-w-0 flex-1">
@@ -572,6 +571,7 @@ const InvestorDetails: React.FC<InvestorDetailsProps> = ({
                 <p className="text-slate-500 dark:text-slate-400 text-sm truncate">{investor.email}</p>
                 {isExited && <span className="inline-flex items-center gap-1 text-xs bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400 px-2 py-0.5 rounded-full mt-1">Вышел из пула · {new Date(latestPeriod.leftPoolDate!).toLocaleDateString()}</span>}
                 {willExit && <span className="inline-flex items-center gap-1 text-xs bg-sky-100 dark:bg-sky-900/30 text-sky-600 dark:text-sky-400 px-2 py-0.5 rounded-full mt-1">Выйдет · {new Date(latestPeriod.leftPoolDate!).toLocaleDateString()}</span>}
+                {!embedded && account?.type === 'POOL' && account.poolAccounting?.version === 1 && <p className="cash-accent mt-1 truncate text-xs font-semibold text-indigo-600">Пул: {account.name}</p>}
                 {!isExited && !willExit && isPoolMember && <span className="inline-flex items-center gap-1 text-xs bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 rounded-full mt-1">● Активный участник пула</span>}
               </div>
               {(onUpdateInvestor || onDeleteInvestor) && (
@@ -604,89 +604,69 @@ const InvestorDetails: React.FC<InvestorDetailsProps> = ({
             <div className="grid grid-cols-2 gap-4">
               <div><label className="text-xs text-slate-400 uppercase">Телефон</label><p className="font-medium text-slate-800 dark:text-white">{investor.phone || '-'}</p></div>
               <div><label className="text-xs text-slate-400 uppercase">Дата регистрации</label><p className="font-medium text-slate-800 dark:text-white">{new Date(investor.joinedDate).toLocaleDateString()}</p></div>
-              <div><label className="text-xs text-slate-400 uppercase">{isPoolMember ? 'Вложено в пул' : 'Баланс инвестиций'}</label><p className="font-semibold text-slate-700 dark:text-slate-300">{formatCurrency(isPoolMember ? latestPeriod.initialAmount : investor.initialAmount, appSettings.showCents)} ₽</p></div>
+              <div><label className="text-xs text-slate-400 uppercase">{isPoolMember ? account?.poolAccounting?.version === 1 ? 'Капитал в пуле' : 'Вложено в пул' : 'Баланс инвестиций'}</label><p className="font-semibold text-slate-700 dark:text-slate-300">{formatCurrency(isPoolMember ? latestPeriod.initialAmount : investor.initialAmount, appSettings.showCents)} ₽</p></div>
               <div><label className="text-xs text-slate-400 uppercase">Доля прибыли</label><p className="font-semibold text-indigo-600 dark:text-indigo-400">{Math.round(currentSharePercent * 10) / 10}%</p></div>
+              {!embedded && account?.type === 'POOL' && account.poolAccounting?.version === 1 && <PoolCashContributed account={account} investor={investor} showCents={appSettings.showCents} field />}
               {isPoolMember && poolComposition && <div><label className="text-xs text-slate-400 uppercase">Доля капитала</label><p className="font-semibold text-purple-600 dark:text-purple-400">{Math.round(poolComposition.myCapitalShare * 10) / 10}%</p></div>}
             </div>
             <div className="pt-2">
               <label className="text-xs text-slate-400 uppercase">{isPoolMember ? 'Баланс пула (общий)' : 'Текущий баланс счета'}</label>
-              <p className="text-3xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{formatCurrency(balance, appSettings.showCents)} ₽</p>
-              {isPoolMember && poolComposition && poolComposition.myCapitalShare > 0 && <p className="text-sm font-semibold text-purple-600 dark:text-purple-400 mt-1">Ваша доля: ~{formatCurrency(balance * poolComposition.myCapitalShare / 100, appSettings.showCents)} ₽</p>}
+              <p className="cash-accent mt-1 text-3xl font-bold tabular-nums text-indigo-600">{formatCurrency(balance, appSettings.showCents)} ₽</p>
+              {!embedded && isPoolMember && poolComposition && poolComposition.myCapitalShare > 0 && <p className="text-sm font-semibold text-purple-600 dark:text-purple-400 mt-1">Ваша доля: ~{formatCurrency(balance * poolComposition.myCapitalShare / 100, appSettings.showCents)} ₽</p>}
               {isPoolMember && <p className="text-xs text-slate-400 mt-1">Общая касса пула — включает деньги всех участников</p>}
             </div>
           </div>
 
-          {/* Pool composition */}
-          {isPoolMember && poolComposition && (
-            <div className={`${POOL_PANEL_CLASS} p-5 space-y-3`}>
-              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-700 pb-3">
-                <div>
-                  <h3 className="font-bold text-slate-800 dark:text-white">Состав пула</h3>
-                  <p className="text-xs text-slate-400 mt-0.5">Общий капитал: {formatCurrency(poolComposition.totalCapital, appSettings.showCents)} ₽</p>
+          {!embedded && (
+            <div className="grid gap-4 md:grid-cols-2">
+              <section className={investorCard}>
+                <CardHeading icon={HandCoins} investor>Прибыль инвестора</CardHeading>
+                <div className={investorLines}>
+                  <ProfitRow icon={Clock3} label="Ожидается" value={money(expectedTotalProfit)}/>
+                  <ProfitRow icon={ArrowDownLeft} label="Получено" value={money(totalProfitEarned)} onClick={() => openProfit('accruals')}/>
+                  <ProfitRow icon={ArrowUpRight} label="Выплачено" value={money(outflows.payoutsSum)} onClick={() => openProfit('payouts')}/>
+                  {!!outflows.reinvested && <ProfitRow icon={RefreshCw} label="Реинвестировано" value={money(outflows.reinvested)}/>}
+                  {!!outflows.deductionsSum && <ProfitRow icon={ReceiptText} label="Другие списания" value={money(outflows.deductionsSum)}/>}
+                  <ProfitRow icon={WalletMinimal} total negative={profitAvailable < 0} label="К выплате"
+                    value={money(profitAvailable)} onClick={() => openProfit('accruals')}/>
                 </div>
-                <span className={POOL_COUNT_CLASS}>{poolComposition.rows.length} участн.</span>
-              </div>
-              {/* Владелец с отметкой «Это я»: доля менеджера — его же, показываем в его строке */}
-              {!poolOwnerId && (
-              <div className="flex items-center gap-3 py-1">
-                <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${POOL_PARTICIPANT_PALETTE.bg} ${POOL_PARTICIPANT_PALETTE.text}`}>М</div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-sm font-medium text-slate-700 dark:text-slate-300">Управляющий</span>
-                    <span className={`text-sm font-bold ${POOL_PARTICIPANT_PALETTE.text}`}>{Math.round(poolComposition.mgrPercent * 10) / 10}% приб.</span>
+              </section>
+              <section className={investorCard}>
+                <CardHeading icon={ChartNoAxesCombined}>Прибыль за период</CardHeading>
+                <div className="my-3 space-y-3">
+                  <div className="flex gap-1">
+                    {PERIOD_CONFIG.map(({ key, label }) => (
+                      <button key={key} onClick={() => setPeriodMode(key)}
+                        className={`flex-1 py-2 rounded-xl text-xs font-bold transition-colors ${periodMode === key ? 'cash-confirm bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'}`}>
+                        {label}
+                      </button>
+                    ))}
                   </div>
-                  <div className="w-full bg-slate-100 dark:bg-slate-700 rounded-full h-1.5">
-                    <div className={`${POOL_PROGRESS_CLASS} h-1.5 rounded-full`} style={{ width: `${Math.min(poolComposition.mgrPercent, 100)}%` }} />
-                  </div>
-                </div>
-              </div>
-              )}
-              {poolComposition.rows.map(({ investor: m, capitalShare, profitShare, isActive, palette }) => (
-                <div key={m.id} className={`flex items-center gap-3 py-1 rounded-xl transition-colors ${m.id === investor.id ? 'bg-slate-50 dark:bg-slate-700/50 -mx-2 px-2' : ''}`}>
-                  <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${palette.bg} ${palette.text}`}>{m.name.charAt(0)}</div>
-                  <div className="flex-1 min-w-0">
-                    {/* Перенос, а не сжатие: у владельца справа длинное «% кап. + % упр.»,
-                        и значок «владелец» налезал на цифры */}
-                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mb-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className={`text-sm truncate ${m.id === investor.id ? 'font-bold text-slate-900 dark:text-white' : 'font-medium text-slate-700 dark:text-slate-300'}`}>{m.name}</span>
-                        {m.id === poolOwnerId && <span className={`text-xs px-1.5 py-0.5 rounded-full shrink-0 ${POOL_PARTICIPANT_PALETTE.bg} ${POOL_PARTICIPANT_PALETTE.text}`}>владелец</span>}
-                        {m.id === investor.id && m.id !== poolOwnerId && <span className="text-xs bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 px-1.5 py-0.5 rounded-full shrink-0">вы</span>}
-                        {!isActive && <span className="text-xs bg-slate-100 dark:bg-slate-700 text-slate-500 px-1.5 py-0.5 rounded-full shrink-0">вышел</span>}
+                  {periodMode === 'CUSTOM' && (
+                    <div className="grid grid-cols-2 gap-3 animate-fade-in">
+                      <div>
+                        <label className="text-xs text-slate-500 dark:text-slate-400 mb-1 block">Начало</label>
+                        <input type="date" className="min-w-0 w-full p-2 border border-slate-200 dark:border-slate-600 dark:bg-slate-900 dark:text-white rounded-lg" value={customPeriod.start} onChange={e => setCustomPeriod(p => ({ ...p, start: e.target.value }))} />
                       </div>
-                      <div className="flex items-center gap-3 ml-auto shrink-0">
-                        <span className="text-xs text-slate-400">{Math.round(capitalShare * 10) / 10}% кап.</span>
-                        <span className={`text-sm font-bold ${palette.text}`}>
-                          {Math.round(profitShare * 10) / 10}%{m.id === poolOwnerId ? ` + ${Math.round(poolComposition.mgrPercent * 10) / 10}% упр.` : ' приб.'}
-                        </span>
+                      <div>
+                        <label className="text-xs text-slate-500 dark:text-slate-400 mb-1 block">Конец</label>
+                        <input type="date" className="min-w-0 w-full p-2 border border-slate-200 dark:border-slate-600 dark:bg-slate-900 dark:text-white rounded-lg" value={customPeriod.end} onChange={e => setCustomPeriod(p => ({ ...p, end: e.target.value }))} />
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <div className="flex-1 bg-slate-100 dark:bg-slate-700 rounded-full h-1.5">
-                        <div className={`${POOL_PROGRESS_CLASS} h-1.5 rounded-full`} style={{ width: `${Math.min(capitalShare, 100)}%` }} />
-                      </div>
-                      <span className="text-xs text-slate-400 shrink-0">{formatCurrency(m.initialAmount, false)} ₽</span>
-                    </div>
-                  </div>
+                  )}
+                  <p className="text-xs text-slate-400 text-center">
+                    {period.start === period.end
+                      ? new Date(period.start).toLocaleDateString()
+                      : `${new Date(period.start).toLocaleDateString()} — ${new Date(period.end).toLocaleDateString()}`}
+                  </p>
                 </div>
-              ))}
+                <div className={investorLines}>
+                  <ProfitRow icon={ArrowDownLeft} label="Получено" value={money(periodProfit)}/>
+                  <ProfitRow icon={ArrowUpRight} label="Выплачено" value={money(periodPaidOut)}/>
+                </div>
+              </section>
             </div>
           )}
-
-          {/* Profit cards */}
-          <div className="grid grid-cols-2 gap-4">
-            <div className="bg-white dark:bg-slate-800 rounded-xl p-4 shadow-sm border border-slate-100 dark:border-slate-700">
-              <h3 className="font-bold text-sm text-slate-800 dark:text-white mb-1">Ожидаемая прибыль</h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">С активных договоров</p>
-              <p className="text-xl font-bold text-indigo-800 dark:text-indigo-400">{formatCurrency(expectedTotalProfit, appSettings.showCents)} ₽</p>
-            </div>
-            <div onClick={() => setShowProfitDetails(true)} className="bg-white dark:bg-slate-800 rounded-xl p-4 shadow-sm border border-slate-100 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700">
-              <h3 className="font-bold text-sm text-slate-800 dark:text-white mb-1">К выплате</h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">{account?.poolAccounting?'Начислено − выплаты − реинвестировано':'Начислено − выплачено'}</p>
-              <p className="text-xl font-bold text-emerald-700 dark:text-emerald-400">{formatCurrency(totalProfitEarned - totalProfitWithdrawn, appSettings.showCents)} ₽</p>
-            </div>
-          </div>
-
           {/* Расчёт при выходе. Появляется сам, когда проставлена дата выхода — иначе по кнопке.
               Нужен потому, что после даты выхода доля обнуляется и система больше ничего
               не доначислит: всё причитающееся закрывается в момент выхода. */}
@@ -1022,45 +1002,7 @@ const InvestorDetails: React.FC<InvestorDetailsProps> = ({
             </div>
           )}
 
-          {/* Period block */}
-          <div className="bg-white dark:bg-slate-800 rounded-xl p-5 shadow-sm border border-slate-100 dark:border-slate-700 space-y-4">
-            <h3 className="font-bold text-slate-800 dark:text-white">Прибыль за период</h3>
-            <div className="flex gap-2">
-              {PERIOD_CONFIG.map(({ key, label }) => (
-                <button key={key} onClick={() => setPeriodMode(key)}
-                  className={`flex-1 py-2 rounded-xl text-xs font-bold transition-colors ${periodMode === key ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'}`}>
-                  {label}
-                </button>
-              ))}
-            </div>
-            {periodMode === 'CUSTOM' && (
-              <div className="grid grid-cols-2 gap-3 animate-fade-in">
-                <div>
-                  <label className="text-xs text-slate-500 dark:text-slate-400 mb-1 block">Начало</label>
-                  <input type="date" className="w-full p-2 border border-slate-200 dark:border-slate-600 dark:bg-slate-900 dark:text-white rounded-lg" value={customPeriod.start} onChange={e => setCustomPeriod(p => ({ ...p, start: e.target.value }))} />
-                </div>
-                <div>
-                  <label className="text-xs text-slate-500 dark:text-slate-400 mb-1 block">Конец</label>
-                  <input type="date" className="w-full p-2 border border-slate-200 dark:border-slate-600 dark:bg-slate-900 dark:text-white rounded-lg" value={customPeriod.end} onChange={e => setCustomPeriod(p => ({ ...p, end: e.target.value }))} />
-                </div>
-              </div>
-            )}
-            <p className="text-xs text-slate-400 text-center">
-              {period.start === period.end
-                ? new Date(period.start).toLocaleDateString()
-                : `${new Date(period.start).toLocaleDateString()} — ${new Date(period.end).toLocaleDateString()}`}
-            </p>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="bg-emerald-50 dark:bg-emerald-900/30 p-4 rounded-xl text-center">
-                <p className="text-xs text-emerald-700 dark:text-emerald-400 mb-1 font-medium">Получено</p>
-                <p className="text-2xl font-bold text-emerald-800 dark:text-emerald-400">{formatCurrency(periodProfit, appSettings.showCents)} ₽</p>
-              </div>
-              <div className="bg-red-50 dark:bg-red-900/30 p-4 rounded-xl text-center">
-                <p className="text-xs text-red-700 dark:text-red-400 mb-1 font-medium">Выплачено</p>
-                <p className="text-2xl font-bold text-red-700 dark:text-red-400">{formatCurrency(periodPaidOut, appSettings.showCents)} ₽</p>
-              </div>
-            </div>
-          </div>
+
         </div>
       )}
 
@@ -1159,7 +1101,7 @@ const InvestorDetails: React.FC<InvestorDetailsProps> = ({
       {showProfitDetails && <Sheet onClose={() => setShowProfitDetails(false)} zIndex={9999} className="sm:max-w-md flex flex-col max-h-[80vh] overflow-hidden">
             <div className="p-5 border-b border-slate-200 dark:border-slate-700">
               <h3 className="text-lg font-bold text-slate-800 dark:text-white">Детализация прибыли</h3>
-              <p className="text-sm text-slate-500 dark:text-slate-400">К выплате: <span className="font-bold text-emerald-600 dark:text-emerald-400">{formatCurrency(totalProfitEarned - totalProfitWithdrawn, appSettings.showCents)} ₽</span></p>
+              <p className="text-sm text-slate-500 dark:text-slate-400">К выплате: <span className="font-bold text-emerald-600 dark:text-emerald-400">{money(profitAvailable)}</span></p>
             </div>
             <div className="flex border-b border-slate-200 dark:border-slate-700 px-2">
               <button onClick={() => setProfitDetailsTab('accruals')} className={`flex-1 py-3 text-sm font-semibold transition-colors ${profitDetailsTab === 'accruals' ? 'text-emerald-600 dark:text-emerald-400 border-b-2 border-emerald-600' : 'text-slate-500 dark:text-slate-400'}`}>Начисления</button>
@@ -1302,4 +1244,15 @@ const InvestorDetails: React.FC<InvestorDetailsProps> = ({
   );
 };
 
-export default InvestorDetails;
+export default function InvestorDetails(props: InvestorDetailsProps) {
+  const { account, investor, onPoolChanged, onMoneyAction } = props;
+  if (account?.type === 'POOL' && account.poolAccounting?.version === 1 && investor.isOwner
+      && account.poolMemberIds?.includes(investor.id) && onPoolChanged && onMoneyAction) {
+    return <div key={account.id + ':' + investor.id}><PoolOwnerPage account={account} investor={investor}
+      sales={props.sales} expenses={props.expenses} customers={props.customers} onBack={props.onBack}
+      showCents={props.appSettings.showCents} onPoolChanged={onPoolChanged} onMoneyAction={onMoneyAction}>
+      <InvestorProfile {...props} embedded />
+    </PoolOwnerPage></div>;
+  }
+  return <InvestorProfile {...props} />;
+}

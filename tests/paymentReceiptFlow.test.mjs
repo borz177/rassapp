@@ -9,10 +9,12 @@ assert(start>0&&end>start);
 const code=(await transform(source.slice(start,end)+'};globalThis.submit=handleIncomeSubmit;',{loader:'ts',target:'es2022'})).code;
 const compiled=await build({entryPoints:['src/salePlan.ts'],bundle:true,platform:'node',format:'esm',write:false,logLevel:'silent'});
 const {reconcileSalePaymentPlan}=await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].contents).toString('base64'));
+const poolForms=await build({entryPoints:['src/poolMoneyForms.ts'],bundle:true,platform:'node',format:'esm',write:false,logLevel:'silent'});
+const {poolCapitalRequest}=await import('data:text/javascript;base64,'+Buffer.from(poolForms.outputFiles[0].contents).toString('base64'));
 const sale=()=>({id:'s',customerId:'c',accountId:'a',type:'INSTALLMENT',productName:'Synthetic',status:'ACTIVE',buyPrice:90000,totalAmount:120000,downPayment:20000,installments:10,startDate:'2026-12-01',remainingAmount:100000,paymentPlan:Array.from({length:10},(_,i)=>({id:'p'+i,amount:10000,date:`2027-${String(i+1).padStart(2,'0')}-01`,isPaid:false,isRealPayment:false}))});
 function fixture({fail=false,offline=false}={}){
  const original=sale(),events=[];let saved;
- const context={console:{warn(){},error(){}},user:{id:'owner'},accounts:[],investors:[],sales:[original],moneyOperationIssue:()=>null,reconcileSalePaymentPlan,
+ const context={console:{warn(){},error(){}},user:{id:'owner'},accounts:[],investors:[],sales:[original],moneyOperationIssue:()=>null,reconcileSalePaymentPlan,poolCapitalRequest,
   setSales(){},updateList:()=>{},api:{saveItem:async(type,value)=>{events.push('save');if(fail)throw Error('Synthetic save failed');saved=structuredClone(value);return {...value,_isOffline:offline};}},
   setSelectedCustomerId(){},setInitialSaleIdForDetails(){},setInitialSaleDirect(){},formReturnView:'CONTRACTS',setPreviousView(){},setCurrentView:()=>events.push('navigate'),
  };

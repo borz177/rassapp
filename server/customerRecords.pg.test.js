@@ -25,3 +25,17 @@ test('право на создание, инвестор и истёкшая п�
 test('чтение фильтрует историю по клиенту и договору, нулевой доступ не раскрывает записи',async()=>{const data={accounts:[{id:'main',type:'MAIN'},{id:'private',type:'INVESTOR',ownerId:'inv'}],customers:[{id:'customer-a'},{id:'customer-b'}],sales:[sale,{...sale,id:'sale-hidden',accountId:'private',funding:[]}],customerRecords:[draft({id:'general'}),draft({id:'allowed',saleId:sale.id}),draft({id:'hidden',saleId:'sale-hidden'}),draft({id:'other',customerId:'customer-b'})]};assert.deepEqual(filterDataForEmployee(data,['MAIN_ACCOUNT'],[],'employee',{}).customerRecords.map(r=>r.id),['general','allowed']);assert.deepEqual(filterDataForEmployee(data,[],[],'employee',{}).customerRecords,[]);});
 test('удаление: сотрудник удаляет только свои записи, владелец может удалить любую',async()=>{const own=await call('save',draft(),employee),other=await call('save',draft());assert.equal((await call('remove',other.body.id,employee)).statusCode,403);assert.equal((await call('remove',own.body.id,employee)).statusCode,200);assert.equal((await call('remove',other.body.id)).statusCode,200);assert.equal((await rows()).length,0);assert.deepEqual((await pool.query("SELECT data FROM data_items WHERE id='sale-owned'")).rows[0].data,sale);});
 test('удаление недоступно без прав; другой аккаунт не удаляет чужую запись',async()=>{const result=await call('save',draft(),employee);await pool.query("UPDATE users SET permissions='{}' WHERE id='employee'");assert.equal((await call('remove',result.body.id,employee)).statusCode,403);assert.equal((await call('remove',result.body.id,{id:'other',role:'manager'})).statusCode,200);assert.equal((await rows()).length,1);expired=true;assert.equal((await call('remove',result.body.id)).statusCode,403);});
+test('обещание относится к одному договору, повтор не меняет сумму и дату',async()=>{
+  await pool.query("UPDATE data_items SET data=$1 WHERE id=$2",[JSON.stringify({...sale,type:'INSTALLMENT',status:'ACTIVE'}),sale.id]);
+  const d=draft({saleId:sale.id,outcome:'PROMISE',amount:1200.50,text:'',dueDate:'2026-12-13'});
+  for(const patch of [{saleId:null},{dueDate:'2026-02-30'},{amount:-1},{amount:999999},{amount:1.001},{outcome:'bad'}])
+    assert.equal((await call('save',{...d,...patch})).statusCode,400);
+  const saved=await call('save',d);
+  assert.equal(saved.statusCode,200);
+  assert.equal(saved.body.amount,d.amount);
+  assert.equal(saved.body.text,'Обещал оплатить');
+  assert.equal((await call('save',{...d,amount:200})).statusCode,409);
+  assert.equal((await call('save',{...d,dueDate:'2026-12-14'})).statusCode,409);
+  await pool.query("UPDATE data_items SET data=$1 WHERE id=$2",[JSON.stringify({...sale,type:'INSTALLMENT',status:'COMPLETED',remainingAmount:0}),sale.id]);
+  assert.deepEqual((await call('save',d)).body,saved.body);
+});

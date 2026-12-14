@@ -866,7 +866,8 @@ export const poolMonthlyReports = (account, investors, sales, expenses = [], now
     return out;
 };
 export const poolReinvested = (account, id, from = -Infinity, to = Infinity) => (account?.poolAccounting?.reinvestments || [])
-    .filter(r => r.investorId === id && at(r.date) >= from && at(r.date) <= to).reduce((n, r) => n + Number(r.amount), 0);
+    .filter(r => (id === '__manager__' || r.investorId === id) && at(r.date) >= from && at(r.date) <= to)
+    .reduce((n, r) => n + (id === '__manager__' ? Number(r.managerAmount || 0) : Number(r.amount) - Number(r.managerAmount || 0)), 0);
 export const poolInvestorRate = (account, investor, date = Date.now()) => poolTermsAt(account, date)?.members?.[investor.id]?.rate ?? investor.profitPercentage;
 /** Границы отчёта нового пула — московские календарные дни на любом устройстве. */
 export const inPoolProfitPeriod = (date, period) => {
@@ -891,14 +892,13 @@ export const poolDay = (date=Date.now()) => new Date(poolTime(date)+10800000).to
 
 /** Округление строк прибыли согласовано с округлением общего итога.
  * Целые копейки не меняются; дробные остатки распределяются стабильно по источнику. */
-export const roundPoolProfitRows = rows => {
+export const roundPoolProfitRows = (rows, target = Math.round(rows.reduce((n,r)=>n+Number(r.amount),0)*100)) => {
     const units=rows.map((row,index)=>{
         let raw=Number(row.amount)*100;
         if(Math.abs(raw-Math.round(raw))<Math.max(1e-7,Number.EPSILON*Math.abs(raw)*4))raw=Math.round(raw);
         const cents=Math.trunc(raw);
         return {index,key:`${row.saleId||row.id||''}:${row.paymentId||row.id||''}`,cents,fraction:raw-cents};
     });
-    const target=Math.round(rows.reduce((n,r)=>n+Number(r.amount),0)*100);
     const rest=target-units.reduce((n,r)=>n+r.cents,0),direction=Math.sign(rest);
     const ranked=[...units].sort((a,b)=>direction*(b.fraction-a.fraction)||a.key.localeCompare(b.key));
     for(let n=0;n<Math.abs(rest);n++)ranked[n].cents+=direction;
@@ -946,4 +946,99 @@ export const poolAllocationDetails = (report, recipientId, amountOverride, perce
     const delta = Math.round((amount - rounded.reduce((n, r) => n + r.amount, 0)) * 100) / 100;
     if (delta) rounded.push({ id: 'rounding', date: report.date, title: 'Округление', kind: 'rounding', amount: delta });
     return rounded.filter(r => r.amount !== 0);
+};
+
+// Для прошлых месяцев исключаем положительное начисление текущего месяца.
+// Выплаты, расходы, реинвестирование и текущий минус уже входят в available.
+export function poolProfitTransfer(investor, manager, historical, amount = 0) {
+    const cents = row => row ? Math.round(row.available * 100)
+        - (historical ? Math.max(0, Math.round(row.pending * 100)) : 0) : 0;
+    const personal = cents(investor), management = cents(manager);
+    const available = Math.max(0, personal + management);
+    const requested = Math.max(0, Math.min(available, Math.round(amount * 100)));
+    const own = Math.min(requested, Math.max(0, personal));
+    return { available: available / 100, investorAmount: own / 100, managerAmount: (requested - own) / 100 };
+}
+
+// Одинаковый расчёт для прогноза по текущим данным и закрытия месяца.
+export function poolAutoTransfer(mode, earned, management, investor, manager) {
+    const rounded = value => Math.round(value * 100) / 100;
+    if (!investor || !manager || !['REINVEST', 'REINVEST_ALL'].includes(mode))
+        return { reinvestAmount: 0, managerAmount: 0 };
+    const available = investor.available;
+    const combined = mode === 'REINVEST_ALL';
+    const investorAmount = Math.max(0, Math.min(earned, available));
+    const managerAvailable = manager.available;
+    // Переводим только начисления месяца. Минус по одной из двух частей
+    // сначала покрывается другой, чтобы не увеличить капитал за счёт долга.
+    const managerPart = combined ? Math.max(0, Math.min(management, managerAvailable)) : 0;
+    const reinvestAmount = rounded(combined
+        ? Math.max(0, Math.min(investorAmount + managerPart, available + managerAvailable))
+        : investorAmount);
+    const managerAmount = rounded(Math.max(0, reinvestAmount - investorAmount));
+    return { reinvestAmount, managerAmount };
+}
+
+// Если до конца месяца не будет новых операций, капитал изменится только
+// на невыплаченные начисления месяца по действующим на его конец условиям.
+export function poolCapitalForecast(account, investors, balances, now = Date.now()) {
+    const start = poolMonthStart(nextPoolMonth(poolMonth(now)));
+    const projections = investors.filter(i => account.poolMemberIds.includes(i.id) && isPoolMemberActiveAt(i, start)).map(i => {
+        const balance = balances.investors[i.id];
+        const { reinvestAmount } = poolAutoTransfer(poolProfitDisposition(account, i.id, start - 1),
+            balance?.pending || 0, balances.manager.pending, balance, balances.manager);
+        return { id: i.id, capital: getInvestorAmountAt(i, start) + reinvestAmount, reinvestAmount };
+    });
+    return { start, projections, total: projections.reduce((sum, p) => sum + p.capital, 0) };
+}
+
+// Отдельный счёт инвестора сохраняет договорный процент. Капитализация
+// меняет остаток прибыли и капитал её получателя, но не доли следующего платежа.
+export const isInvestorCash = a => !!a?.ownerId && ['MAIN','CUSTOM','INVESTOR'].includes(a.type)
+  && !a.poolAccounting && !a.poolMemberIds?.length && !a.partners?.length;
+
+export const investorCashProfit = (account, investor, sales, expenses, paymentsOnly, to = undefined, from = -Infinity) => {
+  const current = to === undefined;
+  const end = to ?? Date.now();
+  const members = [investor];
+  const inRange = date => poolTime(date) >= from && poolTime(date) <= end;
+  let gross = 0, investorEarned = 0, investorPaid = 0, managerPaid = 0;
+  let investorCosts = 0, managerCosts = 0;
+  for (const sale of sales) {
+    if (sale.accountId !== account.id || !(sale.buyPrice > 0) || sale.totalAmount <= sale.buyPrice) continue;
+    const payments = [{ id: sale.id + '_dp', amount: sale.downPayment, date: sale.startDate },
+      ...(sale.paymentPlan || []).filter(p => p.isPaid && p.isRealPayment !== false)];
+    for (const payment of payments) {
+      if (!inRange(payment.date) || !(payment.amount > 0 || payment.discountAmount > 0)) continue;
+      const profit = moneyInProfit(sale, payment, paymentsOnly);
+      const share = paymentProfitShares(account, members, sale, payment)[0];
+      gross += profit;
+      investorEarned += profit * (share?.percentage || 0) / 100;
+    }
+  }
+  for (const e of expenses) {
+    if (e.accountId !== account.id || !inRange(e.date) || e.payoutType === 'INVESTMENT') continue;
+    const amount = Number(e.amount) || 0;
+    if (e.payoutType === 'PROFIT' && (!e.investorId || e.investorId === investor.id)) investorPaid += amount;
+    else if (e.category === 'Моя выплата') {
+      if (e.managerPayoutSource !== 'CAPITAL') managerPaid += amount;
+    } else if (e.fromProfit && e.payoutType !== 'PROFIT') {
+      const part = e.profitSource === 'MANAGER' ? 0 : amount * (getAccountShares(account,members,e.date)[0]?.percentage || 0) / 100;
+      investorCosts += part;
+      managerCosts += amount - part;
+    }
+  }
+  for (const r of account.cashEntries || []) {
+    // Для формы берём все подтверждённые сервером записи, даже если часы устройства отстают.
+    if (r.kind !== 'REINVEST' || (!current && !inRange(r.date))) continue;
+    if (r.investorId === investor.id) investorPaid += r.amount;
+    else if (!r.investorId) managerPaid += r.amount;
+  }
+  const cents = n => Math.round(n * 100);
+  const earned = cents(investorEarned);
+  const costs = cents(investorCosts);
+  return {
+    investor: (earned - costs - cents(investorPaid)) / 100,
+    manager: (cents(gross) - earned - (cents(managerCosts + investorCosts) - costs) - cents(managerPaid)) / 100,
+  };
 };

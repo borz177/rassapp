@@ -1,5 +1,9 @@
 // Другому участнику не раскрываем имена из сохранённого расчёта месяца.
 function poolAccountForViewer(account, viewer) {
+    if (viewer.role === 'investor' && account.ownerId && (account.reinvestPlan || account.cashEntries)) {
+        const {reinvestPlan, cashEntries, ...visible} = account;
+        return {...visible, cashEntries:(cashEntries || []).filter(r=>r.investorId===viewer.id)};
+    }
     if (!account.poolAccounting && !account.poolRequests)
         return account;
     const copy = structuredClone(account);

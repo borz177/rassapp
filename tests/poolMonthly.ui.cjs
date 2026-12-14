@@ -17,7 +17,7 @@ const scratch = fs.mkdtempSync('/tmp/rassapp-pool-ui-'), entry = path.join(root,
         await db.query('CREATE TABLE data_items(id text PRIMARY KEY,user_id text,type text,data jsonb,updated_at timestamptz DEFAULT now())');
         const owner = 'ui_owner', id = 'ui_pool';
         await db.query("INSERT INTO users(id,name,role) VALUES($1,'Тест','manager')", [owner]);
-        const ii = ['one', 'two'].map((id, n) => ({ id, name: n ? 'Второй инвестор' : 'Первый инвестор', initialAmount: 1000000, profitPercentage: 50, joinedDate: '2026-11-01T00:00:00+03:00' }));
+        const ii = ['one', 'two'].map((id, n) => ({ id, isOwner: n === 0, name: n ? 'Второй инвестор' : 'Первый инвестор', initialAmount: 1000000, profitPercentage: 50, joinedDate: '2026-11-01T00:00:00+03:00' }));
         const terms = { date: '2026-11-01T00:00:00+03:00', members: { one: { rate: 50, disposition: 'REINVEST' }, two: { rate: 50, disposition: 'PAYABLE' } }, managerShareSplit: [] };
         const account = { id, name: 'Тестовый общий пул', userId: owner, type: 'POOL', initialBalance: 2000000, poolMemberIds: ii.map(i => i.id), poolAccounting: { version: 1, startMonth: '2026-11', openingTerms: terms, terms: [terms], closed: [], reinvestments: [], excludedSaleIds: [], requests: [] } };
         const sale = { id: 'ui_sale', accountId: id, type: 'INSTALLMENT', customerId: 'ui_client', productName: 'Тестовый товар', startDate: '2026-11-01', buyPrice: 100000, totalAmount: 200000, downPayment: 0, paymentPlan: [{ id: 'ui_payment', amount: 200000, date: '2026-11-20T12:00:00+03:00', isPaid: true, isRealPayment: true }] };
@@ -53,15 +53,59 @@ const scratch = fs.mkdtempSync('/tmp/rassapp-pool-ui-'), entry = path.join(root,
         app.use((req, res, next) => { res.setHeader('Access-Control-Allow-Origin', '*'); res.setHeader('Access-Control-Allow-Headers', 'content-type,x-auth-token'); if (req.method === 'OPTIONS')
             return res.sendStatus(204); next(); });
         app.use(express.json());
+        const personalAccounts=[{id:'own',type:'MAIN',name:'Основной счёт',initialBalance:800000},{id:'extra',type:'CUSTOM',name:'Резерв',initialBalance:25000}];
+        const personalSale={...sale,id:'own-sale',accountId:'own',startDate:'2026-10-10',status:'COMPLETED',remainingAmount:0};
+        const solo={id:'solo',name:'Отдельный вклад',type:'INVESTOR',ownerId:'solo-inv',initialBalance:800000};
+        const soloMember={id:'solo-inv',name:'Иван',initialAmount:800000,joinedDate:'2026-01-01',profitPercentage:60};
+        const soloSale={...personalSale,id:'solo-sale',accountId:solo.id};
+        for (const [type,item] of [['accounts',solo],['investors',soloMember],['sales',soloSale]])
+            await db.query('INSERT INTO data_items(id,user_id,type,data) VALUES($1,$2,$3,$4)',[item.id,owner,type,JSON.stringify(item)]);
+        for (const item of [...personalAccounts,personalSale])
+            await db.query('INSERT INTO data_items(id,user_id,type,data) VALUES($1,$2,$3,$4)',[item.id,owner,item===personalSale?'sales':'accounts',JSON.stringify(item)]);
+        require('../server/personalCash').registerCashRoutes(app,{pool:db,now:()=>Date.parse('2026-12-01T09:00:00+03:00'),auth:(req,res,next)=>{req.user={id:owner,role:'manager'};next();},
+            getSubscriptionState:async()=>({expired:false}),getInvestorLimitState:async()=>({lockedAccountIds:[]})});
         require('../server/pools/routes').registerPoolRoutes(app, { service, auth: (req, res, next) => { req.user = { id: owner, role: 'manager' }; next(); } });
         http = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
         const apiPort = http.address().port;
-        const entrySource = `import React from 'react';import {createRoot}from'react-dom/client';import PoolAccountingSheet from './components/PoolAccountingSheet';import CashProfitSheet from './components/CashProfitSheet';import {api} from './services/api';import {cashProfitLedgers}from './src/cashProfitLedger';import AppDialogs from './components/AppDialogs';import {undoPoolPayment,deletePoolContract} from './src/poolPaymentUndo';import {offlineStorage} from './services/offlineStorage';import './src/index.css';
+        const entrySource = `import React from 'react';import NewExpense from './components/NewExpense';import CashRegister from './components/CashRegister';import InvestorDetails from './components/InvestorDetails';import {createRoot}from'react-dom/client';import PoolAccountingSheet from './components/PoolAccountingSheet';import CashProfitSheet from './components/CashProfitSheet';import {api} from './services/api';import {cashProfitLedgers}from './src/cashProfitLedger';import AppDialogs from './components/AppDialogs';import {undoPoolPayment,deletePoolContract} from './src/poolPaymentUndo';import {offlineStorage} from './services/offlineStorage';import './src/index.css';
 Date.now=()=>Date.parse('2026-12-01T09:00:00+03:00');localStorage.setItem('token','local-ui-test');localStorage.setItem('user',JSON.stringify({id:'${owner}',role:'manager'}));
 const original=window.fetch.bind(window);window.fetch=(url,options)=>original((String(url).startsWith('/api/')?'http://127.0.0.1:${apiPort}'+url:String(url)).replace('http://localhost:5000','http://127.0.0.1:${apiPort}').replace('http://127.0.0.1:5000','http://127.0.0.1:${apiPort}'),options);window.poolChanges=[];
-const root=createRoot(document.getElementById('root'));const render=account=>root.render(<><PoolAccountingSheet key={account.id} account={account} onClose={()=>{window.closedSheet=true}} onChanged={data=>window.poolChanges.push(data)}/><AppDialogs/></>);window.switchToLegacy=()=>render(${JSON.stringify(oldAccount)});
+const root=createRoot(document.getElementById('root'));const render=account=>root.render(<><PoolAccountingSheet key={account.id+':'+(account.poolAccounting?.revision||0)} account={account} onClose={()=>{window.closedSheet=true}} onChanged={data=>window.poolChanges.push(data)}/><AppDialogs/></>);window.switchToLegacy=()=>render(${JSON.stringify(oldAccount)});
 window.switchToHistorical=()=>render(${JSON.stringify(historicalAccount)});
+window.returnTestCapital=async amount=>{await api.poolRequest('ui_pool','capital',{investorId:'two',kind:'WITHDRAW',amount,date:'2026-12-01',confirmed:true});render((await api.poolRequest('ui_pool')).account)};
 function CashReview(){const[a,setA]=React.useState(${JSON.stringify(cashAccount)}),[ii,setIi]=React.useState(${JSON.stringify(cashInvestors)});React.useEffect(()=>{api.poolRequest(a.id).then(r=>{setA(r.account);setIi(r.investors);window.cashSnapshot=r})},[]);const ledger=cashProfitLedgers({accounts:[a],investors:ii,sales:[${JSON.stringify(cashSale)}],expenses:${JSON.stringify(cashExpenses)},customers:[],period:{start:'2000-01-01',end:'2026-12-31'}}).manager;return <CashProfitSheet view="available" ledger={ledger} subtitle={a.name} showCents onClose={()=>window.cashClosed=true}/>}
+window.openProfile=async(id)=>{
+ const state=await api.poolRequest('cash_pool');
+ root.render(<><InvestorDetails key={id} investor={state.investors.find(i=>i.id===id)} investors={state.investors} account={state.account}
+  appSettings={{showCents:true}} sales={[${JSON.stringify(cashSale)}]} expenses={${JSON.stringify(cashExpenses)}} customers={[]}
+  onPoolChanged={()=>{}} onMoneyAction={(kind,ctx)=>window.ownerAction={kind,...ctx}} onBack={()=>{}}/><AppDialogs/></>);
+};
+function PersonalCash(){
+ const [accounts,setAccounts]=React.useState(${JSON.stringify(personalAccounts)});
+ return <CashRegister accounts={accounts} sales={[${JSON.stringify(personalSale)}]} expenses={[]} investors={[]} customers={[]} isManager
+    appSettings={{showCents:true}} myProfitPeriod={{start:'2023-01-01',end:'2026-12-01'}}
+    onAction={action=>window.lastAction=action} onPoolChanged={data=>{window.cashResult=data.accounts;setAccounts(prev=>prev.map(a=>data.accounts.find(b=>b.id===a.id)||a))}}/>;
+}
+window.openPersonal=()=>root.render(<PersonalCash/>);
+function SoloCash(){
+ const [data,setData]=React.useState({accounts:[${JSON.stringify(solo)}],investors:[${JSON.stringify(soloMember)}]});
+ return <CashRegister {...data} sales={[${JSON.stringify(soloSale)}]} expenses={[]} customers={[]} isManager
+   appSettings={{showCents:true}} myProfitPeriod={{start:'2000-01-01',end:'2026-12-31'}}
+   onPoolChanged={next=>{window.soloData=next;setData(next)}}/>;
+}
+window.openSolo=()=>root.render(<SoloCash/>);
+window.showOwner=async()=>{
+ const state=await api.poolRequest('ui_pool');
+ root.render(<><CashRegister accounts={[state.account]} investors={state.investors} isManager={true}
+   appSettings={{showCents:true}} sales={[]} expenses={[]} customers={[]} myProfitPeriod={{start:'2026-12-01',end:'2026-12-31'}}
+   onInvestorProfile={(id,account)=>window.profileTarget=[id,account]} onPoolChanged={data=>window.poolChanges.push(data)}
+   onAction={async(action,ctx)=>{
+    window.paymentAction=action;
+    const latest=await api.poolRequest(ctx.accountId);
+    root.render(<NewExpense accounts={[latest.account]} investors={latest.investors} initialData={ctx}
+      expenses={[]} sales={[]} onClose={()=>{}} onSubmit={()=>{throw Error('Unexpected payment')}}/>);
+   }}/><AppDialogs/></>);
+};
 window.showUndoDialogs=()=>root.render(<AppDialogs/>);window.undoPayment=()=>{window.undoDone=false;window.undoResult=undefined;undoPoolPayment('ui_pool','ui_sale','ui_payment').then(result=>{window.undoResult=result;window.undoDone=true}).catch(error=>{window.undoError=error.message;window.undoDone=true})};window.readUndoSnapshot=()=>api.poolRequest('ui_pool').then(result=>window.undoSnapshot=result);
 window.prepareContractCache=()=>offlineStorage.setCache('all_data',${JSON.stringify({accounts:[deletionAccount],investors:[deletionInvestor],sales:[deletionSale],expenses:[deletionPurchase],products:[deletionProduct],stockMovements:[deletionMovement]})});
 window.readContractCache=()=>offlineStorage.getCache('all_data').then(result=>window.contractCache=result);
@@ -80,7 +124,7 @@ app.whenReady().then(async()=>{let win;try{win=new BrowserWindow({show:false,wid
 win.webContents.session.webRequest.onBeforeRequest((d,cb)=>cb({cancel:!/^(https?|wss?):\\/\\/(127\\.0\\.0\\.1|localhost)(:|\\/)/.test(d.url)&&!d.url.startsWith('devtools:')}));
 win.webContents.on('console-message',(_e,level,message)=>{if(level>=3)errors.push(message)});
 const js=code=>win.webContents.executeJavaScript(code),wait=async code=>{for(let i=0;i<200;i++){if(await js(code))return;await sleep(100);}throw Error('UI timeout: '+code)};
-const click=async text=>{const ok=await js('(()=>{const e=[...document.querySelectorAll("button")].filter(e=>!e.closest("[inert], [aria-hidden=true]")).find(e=>e.textContent.trim().replace(/ ?›$/,"")==='+JSON.stringify(text)+');if(!e||e.disabled)return false;e.scrollIntoView({block:"center"});e.click();return true})()');assert(ok,'Button unavailable: '+text);await sleep(180)};
+const click=async text=>{await wait('(()=>{const matches=[...document.querySelectorAll("button")].filter(e=>!e.closest("[inert], [aria-hidden=true]")&&e.textContent.trim().replace(/ ?›$/,"")==='+JSON.stringify(text)+');const e=matches.find(e=>e.closest("[role=dialog]"))||matches[0];if(!e||e.disabled)return false;e.scrollIntoView({block:"center"});e.click();return true})()');await sleep(180)};
 const input=async(sel,value)=>{assert(await js('(()=>{const e=[...document.querySelectorAll('+JSON.stringify(sel)+')].find(e=>e instanceof HTMLInputElement&&!e.closest("[inert], [aria-hidden=true]"));if(!e)return false;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,'+JSON.stringify(value)+');e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}));return true})()'));await sleep(150)};
 await win.loadURL('http://127.0.0.1:${webPort}/${path.basename(html)}');await wait('document.body.innerText.includes("Первый инвестор")');
 await input('[aria-label="Расчётный месяц"]','2026-10');await wait('document.body.innerText.includes("Месяц рассчитан")');
@@ -93,6 +137,11 @@ await input('[aria-label="Расчётный месяц"]','2026-11');await wait
 assert(await js('document.body.innerText.includes("Месяц рассчитан")'));
 assert(!await js('document.body.innerText.includes("Расходы, убытки и возвратность долгов проверены")'),'Old verification checkbox remains');
 await wait('document.body.innerText.includes("Месяц рассчитан")&&window.poolChanges.length===1');assert(!await js('document.body.innerText.includes("Подтвердить начисления")'),"Manual confirmation remains");
+await click('Из чего сложилась прибыль');
+await wait('document.querySelector("[role=dialog][aria-label^=Состав]")&&document.body.innerText.includes("Тестовый товар")');
+await sleep(300);fs.writeFileSync(${JSON.stringify(path.join(scratch,'pool-breakdown.png'))},(await win.webContents.capturePage()).toPNG());
+await click('Назад');await wait('!document.querySelector("[inert]")');
+assert(await js('document.querySelector("input[type=month]").value==="2026-11"'));
 await js('document.querySelectorAll(".overflow-y-auto").forEach(e=>e.scrollTop=0)');
 fs.writeFileSync(${JSON.stringify(path.join(scratch, 'desktop.png'))},(await win.webContents.capturePage()).toPNG());
 assert(await js('window.poolChanges[0].investors.some(i=>i.id==="one"&&i.initialAmount===1025000)'));
@@ -105,7 +154,9 @@ await wait('[...document.querySelectorAll("[role=dialog]")].some(e=>e.getAttribu
 await click('Реинвестировать');await input('[aria-label="Сумма операции пула"]','5000');await click('Сохранить');await click('Подтвердить');await wait('window.poolChanges.length===3');
 assert(await js('window.poolChanges[2].accounts[0].poolAccounting.reinvestments.some(r=>r.investorId==="two"&&r.amount===5000)'));
 await wait('[...document.querySelectorAll("[role=dialog]")].some(e=>e.getAttribute("aria-label")==="Второй инвестор")');
+assert(await js('[...document.querySelectorAll("span")].find(e=>e.textContent.startsWith("Вложено"))?.parentElement.querySelector("strong")?.textContent.replaceAll(String.fromCharCode(160),"").replaceAll(" ","")==="1010000,00₽"'),'Reinvested profit counted as cash contribution');
 await click('Назад');await wait('!document.querySelector("[inert]")');
+await js('[...document.querySelectorAll("summary")].find(e=>e.textContent==="Дополнительно").click()');
 for(const label of ['Корректировка','Доли за управление']){
     await click(label);
     assert(await js('[...document.querySelectorAll("[role=dialog]")].some(e=>!e.closest("[inert], [aria-hidden=true]")&&e.getAttribute("aria-label")==='+JSON.stringify(label)+')'));
@@ -132,9 +183,10 @@ assert(await js('window.poolChanges[4].accounts[0].poolAccounting.entryDateAdjus
 await js('window.switchToLegacy()');await wait('document.body.innerText.includes("Сравнить расчёт")');await click('Сравнить расчёт');await wait('document.body.innerText.toLowerCase().includes("история с")');
 await js('document.querySelector("input[type=checkbox]").click()');await click('Сравнить расчёт');await wait('document.body.innerText.toLowerCase().includes("пример за")');
 assert(await js('document.documentElement.scrollWidth<=window.innerWidth+1'),'Comparison overflow');
-await js('[...document.querySelectorAll("label")].find(e=>e.textContent.includes("Суммы вложений и условия проверены")).querySelector("input").click()');await click('Включить с 2027-01');await wait('window.poolChanges.length===6');
+await click('Включить с 2027-01');await click('Подтвердить');await wait('window.poolChanges.length===6');
 assert(await js('window.poolChanges[5].accounts[0].poolAccounting.startMonth==="2027-01"'));
-await wait('document.body.innerText.includes("Настройки расчёта прибыли")');
+await wait('document.body.innerText.includes("Дополнительно")');
+await js('[...document.querySelectorAll("summary")].find(e=>e.textContent==="Дополнительно").closest("details").open=true');
 await click('Настройки расчёта прибыли');
 assert(await js('document.querySelector("select").value==="MONTH"'));
 await js('(()=>{const e=document.querySelector("select");e.value="SCHEDULE_PERIOD";e.dispatchEvent(new Event("change",{bubbles:true}))})()');
@@ -144,8 +196,10 @@ await wait('!document.querySelector("[inert]")');await click('Настройки
 await wait('[...document.querySelectorAll("button")].some(e=>e.textContent==="Сохранить способ расчёта"&&e.disabled)');
 await js('window.switchToHistorical()');await wait('document.body.innerText.includes("Пул для пересчёта")&&document.body.innerText.includes("Сравнить расчёт")');
 await click('Сравнить расчёт');await wait('document.body.innerText.toLowerCase().includes("история с 2026-08 по 2026-12")');
-await js('[...document.querySelectorAll("label")].find(e=>e.textContent.includes("Суммы вложений и условия проверены")).querySelector("input").click()');
-await click('Включить с пересчётом');await wait('window.poolChanges.length===8');
+assert(!await js('document.body.innerText.includes("Сравнить расчёт")'));
+await click('Включить с пересчётом');await click('Назад');
+assert(await js('window.poolChanges.length===7'));
+await click('Включить с пересчётом');await click('Подтвердить');await wait('window.poolChanges.length===8');
 assert(await js('window.poolChanges[7].accounts[0].poolAccounting.closed.map(r=>r.month).join(",")==="2026-08,2026-09,2026-10,2026-11"'));
 await js('window.showCash()');await wait('!!window.cashSnapshot');await sleep(350);
 assert(await js('document.body.innerText.replaceAll(String.fromCharCode(160),"").replaceAll(" ","").includes("145000,00")'),'Current month is excluded from withdrawal');
@@ -155,6 +209,110 @@ assert(await js('window.cashSnapshot.balances.manager.available===145000'),'Cash
 assert(await js('[...document.querySelectorAll("[data-profit-month]")].find(e=>e.dataset.profitMonth==="2026-12").innerText.includes("По данным на сегодня")'),'Current month status missing');
 await js('document.querySelectorAll(".overflow-y-auto").forEach(e=>e.scrollTop=0)');await sleep(300);assert(await js('document.documentElement.scrollWidth<=innerWidth+1'),'Automatic cash phone overflow');
 fs.writeFileSync(${JSON.stringify(path.join(scratch,'cash-automatic-phone-dark.png'))},(await win.webContents.capturePage()).toPNG());
+await js('window.openProfile("cash_two")');await wait('document.body.innerText.includes("Все операции")');
+assert(await js('document.body.textContent.includes("Вложено")'),'Cash contribution missing on investor profile');
+assert(!await js('document.body.innerText.includes("Мой капитал")'));
+await js('document.querySelector(".lucide-hand-coins").closest("section").scrollIntoView({block:"start"})');
+await sleep(300);
+assert(await js('document.body.innerText.includes("Прибыль за период") && document.documentElement.scrollWidth<=innerWidth+1'));
+fs.writeFileSync(${JSON.stringify(path.join(scratch,'investor-cards-phone.png'))},(await win.webContents.capturePage()).toPNG());
+for(const [row,tab] of [['Получено','Начисления'],['Выплачено','Выплаты'],['К выплате','Начисления']]){
+  await js('[...document.querySelector(".lucide-hand-coins").closest("section").querySelectorAll("button")].find(b=>b.textContent.startsWith('+JSON.stringify(row)+')).click()');
+  await wait('document.body.innerText.includes("Детализация прибыли")');
+  assert(await js('[...document.querySelectorAll("button")].some(b=>b.textContent==='+JSON.stringify(tab)+'&&b.classList.contains("border-b-2"))'));
+  await click('Закрыть');await wait('!document.body.innerText.includes("Детализация прибыли")');
+}
+await win.setSize(1100,900);await js('document.documentElement.classList.remove("dark")');await click('Свой');await sleep(350);
+assert(await js('document.querySelectorAll("input[type=date]").length===2'));
+fs.writeFileSync(${JSON.stringify(path.join(scratch,'investor-cards-light.png'))},(await win.webContents.capturePage()).toPNG());
+await win.setSize(390,844);await js('document.documentElement.classList.add("dark");window.scrollTo(0,0)');
+await js('window.openProfile("cash_one")');await wait('document.body.innerText.includes("Можно вывести из прибыли сейчас")');
+assert(await js('document.body.innerText.includes("Вложено")'),'Cash contribution missing on owner profile');
+await sleep(350);
+assert(await js('document.body.innerText.replaceAll(String.fromCharCode(160),"").replaceAll(" ","").includes("217500,00")&&document.documentElement.scrollWidth<=innerWidth+1'));
+fs.writeFileSync(${JSON.stringify(path.join(scratch,'owner-page.png'))},(await win.webContents.capturePage()).toPNG());
+await click('Сделать выплату');assert(await js('ownerAction.kind==="EXPENSE"&&ownerAction.poolPayout&&ownerAction.investorId==="cash_one"'));
+await click('Пополнить');assert(await js('ownerAction.kind==="INCOME"&&ownerAction.accountId==="cash_pool"'));
+await click('Реинвестировать');await wait('document.body.innerText.includes("Прошлые месяцы")');await click('Назад');
+await wait('!document.querySelector("[role=dialog]")');await js('document.querySelector("[aria-label=Условия]").click()');await wait('document.querySelectorAll("[role=radio]").length===3');await click('Назад');
+await wait('!document.querySelector("[role=dialog]")');
+const setOwnerMode=async(index,label)=>{
+  await js('document.querySelector("[aria-label=Условия]").click()');
+  await wait('document.querySelectorAll("[role=radio]").length===3');
+  await js('document.querySelectorAll("[role=radio]")['+index+'].click()');
+  await click('Сохранить');
+  await wait('!document.querySelector("[role=dialog]")&&document.querySelector("[aria-label=Условия]")?.innerText.includes('+JSON.stringify(label)+')');
+  if(index)assert(!await js('document.body.innerText.includes("Оставлять для выплаты")'),'Old payout label remains');
+};
+await js('document.querySelector("[aria-label=Условия]").click()');
+await wait('document.querySelectorAll("[role=radio]").length===3');
+await input('[aria-label="Месяц новых условий"]','2027-03');
+await js('document.querySelectorAll("[role=radio]")[1].click()');
+await wait('document.body.innerText.includes("01.04.2027")');
+await click('Сохранить');await wait('!document.querySelector("[role=dialog]")&&document.body.innerText.includes("С 03.2027 · Реинвестировать только прибыль с вложений")');
+await js('document.querySelector("[aria-label=Условия]").click()');
+await wait('document.querySelector("input[aria-label^=Месяц][aria-label$=условий]")?.value==="2027-03"&&document.querySelectorAll("[role=radio]")[1]?.getAttribute("aria-checked")==="true"');
+await js('document.querySelectorAll("[role=radio]")[0].click()');
+await click('Сохранить');await wait('!document.querySelector("[role=dialog]")&&document.body.innerText.includes("Оставлять для выплаты")');
+await setOwnerMode(1,'С 01.2027 · Реинвестировать только прибыль с вложений');
+await setOwnerMode(2,'С 01.2027 · Реинвестировать прибыль с вложений и за управление');
+await js('window.openProfile("cash_two")');await wait('document.body.innerText.includes("Все операции")');
+await js('window.openProfile("cash_one")');await wait('document.body.innerText.includes("С 01.2027 · Реинвестировать прибыль с вложений и за управление")');
+assert(!await js('document.body.innerText.includes("Оставлять для выплаты")'));
+await setOwnerMode(0,'Оставлять для выплаты');
+await setOwnerMode(2,'С 01.2027 · Реинвестировать прибыль с вложений и за управление');
+await js('document.querySelector("button[aria-label*=ноябрь]").click()');await wait('document.body.innerText.includes("Моя прибыль")');
+await click('Закрыть');await wait('!document.querySelector("[role=dialog]")');
+await click('История');await click('Выплаты');await wait('document.body.innerText.includes("Выплата прибыли")');
+await click('Все');await js('window.scrollTo(0,0)');await sleep(250);
+fs.writeFileSync(${JSON.stringify(path.join(scratch,'owner-history.png'))},(await win.webContents.capturePage()).toPNG());
+await click('Обзор');await js('document.querySelector("details").open=true');await wait('document.body.innerText.includes("Периоды инвестирования")');
+await win.setSize(1100,900);await js('document.documentElement.classList.remove("dark");document.documentElement.classList.add("shell-floating");document.getElementById("root").classList.add("page-push-layer");window.scrollTo(0,0)');await sleep(350);
+await sleep(400);
+assert(await js('(()=>{const group=document.querySelector("[role=group]");const [a,b]=group.querySelectorAll("button");return !!group.querySelector(".nav-glass-pill")&&a.getAttribute("aria-pressed")==="true"&&getComputedStyle(a).color!==getComputedStyle(b).color})()'));
+fs.writeFileSync(${JSON.stringify(path.join(scratch,'owner-light-tabs.png'))},(await win.webContents.capturePage()).toPNG());
+await js('document.documentElement.classList.remove("shell-floating");document.getElementById("root").classList.remove("page-push-layer")');
+fs.writeFileSync(${JSON.stringify(path.join(scratch,'owner-desktop.png'))},(await win.webContents.capturePage()).toPNG());
+await win.setSize(390,844);await js('document.documentElement.classList.add("dark")');
+await js('window.showOwner()');await wait('document.body.innerText.includes("Тестовый общий пул")');
+await js('document.querySelector("button[aria-label^=Открыть][aria-label$=пул]").click()');
+await wait('!!document.querySelector("[aria-label*=Первый]")');
+await wait('!!document.querySelector("button[aria-label^=Получено][aria-label*=инвесторам]")');
+await js('document.querySelector("button[aria-label^=Получено]").closest("section").scrollIntoView({block:"start"})');await sleep(400);
+fs.writeFileSync(${JSON.stringify(path.join(scratch,'profit-tiles.png'))},(await win.webContents.capturePage()).toPNG());
+await js('document.querySelector("tr button[aria-label*=Первый]").click()');
+assert(await js('profileTarget.join() === "one,ui_pool"&&!document.querySelector("[role=dialog]")'));
+await js('window.profileTarget=null;document.querySelector("tr button[aria-label*=Первый]").closest("tr").click()');
+await wait('document.body.innerText.includes("Прибыль и выплаты")');
+await js('document.querySelector("h2 button[aria-label*=Первый]").click()');
+assert(await js('profileTarget.join() === "one,ui_pool"'));
+await wait('!document.querySelector("[role=dialog]")');
+await click('Участники');await wait('!!document.querySelector("[role=dialog] button[aria-label*=Первый]")');
+await js('window.profileTarget=null;[...document.querySelectorAll("[role=dialog] button")].find(b=>b.getAttribute("aria-label")==="Открыть профиль: Первый инвестор").click()');
+assert(await js('profileTarget.join() === "one,ui_pool"'));
+await js('document.querySelector("tr button[aria-label*=Первый]").closest("tr").click()');
+await wait('document.body.innerText.includes("Прибыль и выплаты")');
+await click('Условия');
+await js('[...document.querySelectorAll("[role=radio]")].find(b=>b.textContent.includes("Прибыль с вложений и за управление")).click()');
+await wait('document.body.innerText.includes("01.02.2027")');
+await click('Сохранить');await wait('document.body.innerText.includes("С 01.2027 · Реинвестировать прибыль с вложений и за управление")');
+assert(await js('document.documentElement.scrollWidth<=innerWidth+1'),'Owner card overflow');
+assert(!await js('document.body.innerText.includes("Капитал на следующий месяц")'),'Removed capital forecast remains');
+await sleep(300);fs.writeFileSync(${JSON.stringify(path.join(scratch,'owner-summary.png'))},(await win.webContents.capturePage()).toPNG());
+await click('Реинвестировать');await click('Прошлые месяцы');await click('Вся сумма');
+assert(await js('[...document.querySelectorAll("input")].some(e=>e.getAttribute("aria-label")==="Сумма операции пула"&&e.value==="50000")'),'Historical manager balance missing');
+await click('Сохранить');await wait('document.body.innerText.includes("В капитал с сегодняшнего дня")');await click('Проверить данные');
+await click('Назад');await click('Закрыть');await wait('[...document.querySelectorAll("[role=dialog] button")].some(b=>b.textContent.trim()==="Сделать выплату")');
+assert(!await js('document.body.innerText.includes("Вернуть вложение")||document.body.innerText.includes("Выплатить себе")'));
+await click('Сделать выплату');await wait('document.body.innerText.includes("Оформление расхода")');
+assert(await js('window.paymentAction==="EXPENSE"&&document.body.innerText.includes("Первый инвестор")&&document.body.innerText.includes("Тестовый общий пул")&&!document.querySelector("[aria-pressed=true]")'));
+await click('Вернуть вложения');await wait('document.body.innerText.includes("Всю доступную сумму")');
+await input('[aria-label="Сумма расхода"]','100');await click('Подтвердить расход');await click('Отмена');
+await click('Из прибыли');await click('Всю доступную сумму');
+assert(await js('document.querySelector("input[type=number]").value==="75000"'));
+await js('window.scrollTo(0,0)');await sleep(250);
+fs.writeFileSync(${JSON.stringify(path.join(scratch,'pool-payment.png'))},(await win.webContents.capturePage()).toPNG());
+await click('Подтвердить расход');await wait('document.body.innerText.includes("Как инвестору")&&document.body.innerText.includes("За управление")');await click('Отмена');
 await js('window.showUndoDialogs();window.undoPayment()');await wait('document.body.innerText.includes("Удалить платёж из общего пула?")');
 assert(await js('document.body.innerText.includes("Закрытые месяцы и автоматическое реинвестирование будут пересчитаны")'),'Missing closed-month confirmation');
 assert(await js('document.body.innerText.includes("Отрицательный остаток")'),'Missing paid/reinvested profit warning');
@@ -175,7 +333,67 @@ await js('window.deleteContract()');await wait('document.body.innerText.includes
 assert(await js('!window.deleteError&&window.deleteResult.changed.deleted.sales.includes("delete_sale")'),'Confirmed contract deletion failed');
 assert(await js('window.deleteResult.cash===1000000&&window.deleteResult.account.poolAccounting.closed[0].gross===0&&window.deleteResult.account.poolAccounting.reinvestments.length===0'),'Contract cancellation cash or profit mismatch');
 await wait('(async()=>{await window.readContractCache();return window.contractCache.sales.length===0&&window.contractCache.expenses.length===0&&window.contractCache.stockMovements.length===0&&window.contractCache.products[0].stock===6})()');
-assert.equal(errors.length,0,errors.join('\\n'));console.log(JSON.stringify({ok:true,checks:['automatic monthly calculation without buttons','automatic reinvestment','capital deposit','manual reinvestment','new investor','390px dark layout','legacy future activation','legacy activation with full history','scheduled profit basis','current profit included in withdrawal','three past months frozen, current live','payment undo confirmation and cancel','confirmed undo restores debt and recalculates capital','contract deletion confirmation and cancel','contract deletion updates cash, capital, stock and offline cache','no console errors'],screenshots:${JSON.stringify(scratch)}}));app.exit(0);
+for (const [returned,expected] of [[10000,'1000000,00₽'],[1005000,'0,00₽']]) {
+  await js('window.returnTestCapital('+returned+')');
+  await wait('!document.body.innerText.includes("Вложено")');
+  await wait('[...document.querySelectorAll("button")].some(e=>e.textContent.includes("Второй инвестор"))');
+  await js('[...document.querySelectorAll("button")].find(e=>e.textContent.includes("Второй инвестор")).click()');
+  await wait('document.body.innerText.includes("Вложено")');
+  assert.equal(await js('[...document.querySelectorAll("span")].find(e=>e.textContent.startsWith("Вложено"))?.parentElement.querySelector("strong")?.textContent.replaceAll(String.fromCharCode(160),"").replaceAll(" ","")'),expected,'Capital return did not reduce initial investment');
+}
+await js('window.openPersonal()');await wait('document.body.textContent.includes("Всего в кассе")');
+await sleep(350);
+fs.writeFileSync(${JSON.stringify(path.join(scratch,'cash-phone.png'))},(await win.webContents.capturePage()).toPNG());
+await click('Приход');assert(await js('lastAction==="INCOME"'));
+await click('Расход');assert(await js('lastAction==="EXPENSE"'));
+await click('Перевод');await input('[aria-label="Сумма в рублях"]','15000');
+await js('document.querySelector("form button[type=submit]").click()');
+await wait('window.cashResult?.length===2&&document.body.innerText.includes("Перевод выполнен")');
+assert(await js('cashResult[0].cashEntries[0].amount===15000&&cashResult[1].cashEntries[0].kind==="IN"'));
+await js('document.querySelector("button[aria-label^=Открыть][aria-label$=счёт]").click()');
+await wait('document.body.innerText.includes("Моя прибыль")');await sleep(350);
+assert(await js('document.body.innerText.includes("Последние операции") && document.querySelector("button[aria-label^=Получено]")'));
+await click('Реинвестировать');
+assert(await js('document.querySelector("form input").value.replaceAll(String.fromCharCode(160),"")==="100000"'));
+await input('[aria-label="Сумма в рублях"]','25000');
+await js('document.querySelector("form button[type=submit]").click()');
+await wait('window.cashResult?.length===1&&document.body.innerText.includes("Прибыль переведена в капитал")');
+await sleep(400);
+const details=await js('document.body.innerText.replaceAll(String.fromCharCode(160),"").replaceAll(" ","")');
+for (const amount of ['985000,00','825000,00','75000,00']) assert(details.includes(amount),amount+' absent');
+assert(await js('document.documentElement.scrollWidth<=innerWidth+1'));
+fs.writeFileSync(${JSON.stringify(path.join(scratch,'cash-account-phone.png'))},(await win.webContents.capturePage()).toPNG());
+win.setSize(1100,900);
+await js('document.documentElement.classList.remove("dark");document.getAnimations().filter(a=>a instanceof CSSTransition).forEach(a=>a.finish())');
+await sleep(500);
+assert(await js('(()=>{const card=getComputedStyle(document.querySelector("article.cash-card"));return [...document.querySelectorAll("button[aria-label^=Получено],button[aria-label^=Выплачено],button[aria-label^=К]")].filter(b=>b.getAttribute("aria-label").includes("открыть операции")).every(b=>{const tile=getComputedStyle(b.closest("article"));return tile.background===card.background&&tile.borderRadius===card.borderRadius})})()'),'Cash profit tile style');
+fs.writeFileSync(${JSON.stringify(path.join(scratch,'cash-account.png'))},(await win.webContents.capturePage()).toPNG());
+await win.setSize(390,844);await js('document.documentElement.classList.add("dark");window.openSolo()');
+await wait('document.body.innerText.includes("Отдельный вклад")');
+await js('document.querySelector("button[aria-label^=Открыть][aria-label$=вклад]").click()');
+await wait('document.body.innerText.includes("Управляющий")');await sleep(400);
+await click('Реинвестировать');await wait('document.querySelector("form input")?.value.replaceAll(String.fromCharCode(160),"")==="60000"');
+await sleep(250);fs.writeFileSync(${JSON.stringify(path.join(scratch,'solo-manual.png'))},(await win.webContents.capturePage()).toPNG());
+await input('[aria-label="Сумма в капитал"]','25000');
+await js('document.querySelector("form button[type=submit]").click()');
+await wait('window.soloData?.investors[0].initialAmount===825000 && !document.querySelector("form")');
+await click('Реинвестировать');await wait('document.querySelector("form input")?.value.replaceAll(String.fromCharCode(160),"")==="35000"');
+await js('[...document.querySelectorAll("form button")].find(b=>b.textContent.startsWith("Управляющий")).click()');
+await wait('document.querySelector("form input")?.value.replaceAll(String.fromCharCode(160),"")==="40000"');
+await js('document.querySelector("form button[type=submit]").click()');
+await wait('window.soloData.accounts[0].cashEntries.length===2 && !document.querySelector("form")');
+await js('[...document.querySelectorAll("button")].find(b=>b.textContent.startsWith("В конце месяца")).click()');
+await wait('document.querySelectorAll("form input[type=checkbox]").length===2');
+await js('document.querySelectorAll("form input[type=checkbox]").forEach(e=>e.click())');
+await sleep(300);fs.writeFileSync(${JSON.stringify(path.join(scratch,'solo-auto.png'))},(await win.webContents.capturePage()).toPNG());
+await click('Сохранить');
+await wait('window.soloData.accounts[0].reinvestPlan?.manager && window.soloData.accounts[0].reinvestPlan.investor && !document.querySelector("form")');
+await sleep(350);
+assert(await js('document.documentElement.scrollWidth<=innerWidth+1'));
+const soloText=await js('document.body.innerText.replaceAll(String.fromCharCode(160),"").replaceAll(" ","")');
+for(const n of ['1000000,00','825000,00','40000,00','865000,00','35000,00'])assert(soloText.includes(n),n+' not found on investor account');
+fs.writeFileSync(${JSON.stringify(path.join(scratch,'solo-capital.png'))},(await win.webContents.capturePage()).toPNG());
+assert.equal(errors.length,0,errors.join('\\n'));console.log(JSON.stringify({ok:true,checks:['individual account reinvestment and monthly plan','investor cards, breakdown and period','cash transfer and reinvestment','glass tabs, monthly breakdown, switch and persist all reinvestment modes','owner overview, history, chart, actions and ordinary investor','participant card to both expense choices','automatic monthly calculation without buttons','automatic reinvestment','capital deposit','manual reinvestment','new investor','390px dark layout','legacy future activation','legacy activation with full history','scheduled profit basis','current profit included in withdrawal','three past months frozen, current live','payment undo confirmation and cancel','confirmed undo restores debt and recalculates capital','contract deletion confirmation and cancel','contract deletion updates cash, capital, stock and offline cache','no console errors'],screenshots:${JSON.stringify(scratch)}}));app.exit(0);
 }catch(e){console.error(e);console.error(JSON.stringify(errors));if(win){console.error(await win.webContents.executeJavaScript('document.body.innerText'));fs.writeFileSync(${JSON.stringify(path.join(scratch, 'failure.png'))},(await win.webContents.capturePage()).toPNG());}app.exit(1)}});setTimeout(()=>app.exit(2),90000);`);
         const electronEnv = { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: 'true' };
         delete electronEnv.ELECTRON_RUN_AS_NODE;

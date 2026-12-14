@@ -29,6 +29,7 @@ export interface GlassSheetAction {
 interface GlassSheetProps {
   /** Заголовок по центру шапки */
   title: string;
+  onTitleClick?: () => void;
   subtitle?: React.ReactNode;
   /** Вызывается, когда лист уже уехал */
   onClose: () => void;
@@ -175,7 +176,7 @@ export function SheetSegmented<T extends string>({ value, options, onChange }: {
 }
 
 const GlassSheet: React.FC<GlassSheetProps> = ({
-  title, subtitle, onClose, cancelLabel = 'Закрыть', action, confirmClose, onSubmit,
+  title, onTitleClick, subtitle, onClose, cancelLabel = 'Закрыть', action, confirmClose, onSubmit,
   footer, fit = 'full', zIndex = 200, covered = false, children,
 }) => {
   const phone = useRef(isPhoneWidth());
@@ -317,7 +318,10 @@ const GlassSheet: React.FC<GlassSheetProps> = ({
                 </button>
               ) : <span />}
               <div className="max-w-[56vw] sm:max-w-[260px] md:max-w-[420px] text-center min-w-0">
-                <h2 className="truncate text-[18px] leading-tight font-bold tracking-tight text-slate-900 dark:text-white">{title}</h2>
+                <h2 className="truncate text-[18px] leading-tight font-bold tracking-tight text-slate-900 dark:text-white">
+                  {onTitleClick ? <button type="button" onClick={onTitleClick} aria-label={`Открыть профиль: ${title}`}
+                    className="block max-w-full truncate text-indigo-600 hover:underline">{title} <span aria-hidden="true">›</span></button> : title}
+                </h2>
                 {subtitle && <div className="mt-0.5 truncate text-[13px] text-slate-500 dark:text-slate-400">{subtitle}</div>}
               </div>
               {action ? (

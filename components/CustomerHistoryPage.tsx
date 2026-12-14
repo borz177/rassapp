@@ -1,3 +1,4 @@
+import {RECORD_OUTCOMES} from '../shared/customerRecords.js';
 import React,{useMemo,useRef,useState} from 'react';
 import {Phone,MessageCircle,StickyNote,Trash2,History} from 'lucide-react';
 import TopBarBack from './TopBarBack';
@@ -19,7 +20,8 @@ export default function CustomerHistoryPage({customer,records,user,onBack,onDele
         {label!==previous&&<h3 className="mb-2 mt-5 text-xs font-semibold text-slate-500 dark:text-slate-400">{label}</h3>}
         <article className="rounded-xl border border-slate-100 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-800">
           <div className="flex items-center gap-2"><Icon size={16} className="shrink-0 text-indigo-500 dark:text-indigo-300" aria-hidden="true"/><span className="text-sm font-semibold text-slate-700 dark:text-slate-200">{CUSTOMER_RECORD_KINDS[record.kind]||'Заметка'}</span><time dateTime={record.createdAt} className="ml-auto text-xs text-slate-400">{new Date(record.createdAt).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})}</time>{canDelete&&<button type="button" aria-label="Удалить запись" disabled={!!deleting} onClick={async()=>{if(lock.current)return;lock.current=true;try{if(!await appConfirm({title:'Удалить запись?',message:'Она исчезнет из истории общения.',confirmLabel:'Удалить',cancelLabel:'Отмена',destructive:true}))return;setDeleting(record.id);await onDelete(record.id);toast.success('Запись удалена');}catch(e){toast.error(e instanceof Error?e.message:'Не удалось удалить запись');}finally{lock.current=false;setDeleting(null);}}} className="-mr-1 rounded-lg p-2 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-slate-700"><Trash2 size={15}/></button>}</div>
-          <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-800 dark:text-slate-100 [overflow-wrap:anywhere]">{record.text}</p>
+          {record.outcome&&record.outcome!=='OTHER'&&<p className="mt-3 text-sm font-semibold text-indigo-600 dark:text-indigo-300">{RECORD_OUTCOMES[record.outcome]}{record.amount!=null&&` · ${record.amount.toLocaleString('ru-RU')} ₽`}{record.dueDate&&` · ${record.dueDate.split('-').reverse().join('.')}`}</p>}
+          {(!record.outcome||record.outcome==='OTHER'||record.text!==RECORD_OUTCOMES[record.outcome])&&<p className="mt-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-800 dark:text-slate-100 [overflow-wrap:anywhere]">{record.text}</p>}
           {record.saleId&&<p className="mt-3 truncate text-xs text-slate-500 dark:text-slate-400" title={record.saleTitle}>Договор: {record.saleTitle||'Рассрочка'}</p>}
           <p className="mt-2 text-xs text-slate-400 dark:text-slate-500">{record.createdByName}</p>
         </article>

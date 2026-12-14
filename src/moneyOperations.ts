@@ -21,6 +21,7 @@ export interface MoneyOperation {
   category: string;
   raw: any;
   isRetail?: boolean;
+  isTransfer?: boolean;
   manualIncome?: any;
   discountAmount?: number;
   discountPercent?: number;
@@ -176,6 +177,14 @@ export const buildMoneyOperations = ({ sales, expenses, accounts, customers, inv
       }
   });
 
+  for (const a of accounts) for (const r of a.cashEntries || []) {
+    if (r.kind === 'REINVEST') continue;
+    const peer = accounts.find(other => other.id === r.peerId);
+    incomeOps.push({id:r.id + ':' + a.id, date:r.date, amount:r.amount,
+      title:peer ? (r.kind === 'IN' ? 'Со счёта ' : 'На счёт ') + peer.name : 'Перевод',
+      description:'Перевод между счетами', accountId:a.id, type:r.kind === 'IN' ? 'INCOME' : 'EXPENSE',
+      category:'Перевод', raw:r, isTransfer:true});
+  }
   const expenseOps = expenses.filter(e => e.isRefund !== true).map(e => ({
       id: e.id,
       date: e.date,

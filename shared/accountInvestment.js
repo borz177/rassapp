@@ -24,7 +24,17 @@ export const accountInvestment = (account, sales, expenses) => {
   // его себе — догадка. Считать чужие деньги своими вложениями нельзя ни в
   // одном из этих случаев.
   const kind = realAccountType(account);
-  if (kind === 'INVESTOR' || kind === 'POOL' || kind === 'SHARED') return empty;
+  if (kind === 'POOL' || kind === 'SHARED') return empty;
+  if (kind === 'INVESTOR') {
+    // Собственным здесь может быть только капитализированное вознаграждение.
+    const entries = (account.cashEntries || []).filter(r => r.kind === 'REINVEST' && !r.investorId);
+    if (!entries.length) return empty;
+    const reinvested = entries.reduce((n,r) => n + Math.round(r.amount*100),0)/100;
+    const returned = expenses.filter(e=>e.accountId === account.id && e.category === 'Моя выплата'
+      && e.managerPayoutSource === 'CAPITAL' && !e.isRefund)
+      .reduce((n,e)=>n+Math.round(e.amount*100),0)/100;
+    return {...empty, invested:reinvested, reinvested, returned, left:Math.max(0,reinvested-returned)};
+  }
 
   const initial = Number(account.initialBalance) || 0;
 
@@ -39,9 +49,11 @@ export const accountInvestment = (account, sales, expenses) => {
       && e.isRefund !== true)
     .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
-  const invested = initial + deposits;
+  const reinvested = (account.cashEntries || []).filter(r => r.kind === 'REINVEST')
+    .reduce((n, r) => n + Math.round(r.amount * 100), 0) / 100;
+  const invested = initial + deposits + reinvested;
   return {
-    initial, deposits, invested, returned,
+    initial, deposits, invested, returned, ...(reinvested ? { reinvested } : {}),
     // В минус не уводим: «вернул больше, чем вложил» — это уже прибыль, и она
     // считается своим блоком. Здесь такая цифра читалась бы как долг перед делом.
     left: Math.max(0, invested - returned),

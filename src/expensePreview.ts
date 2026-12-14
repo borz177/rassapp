@@ -12,7 +12,8 @@ export interface ExpensePreview {
   signature: string;
 }
 const round = (n: number) => Math.round(n * 100) / 100;
-export const canReturnOwnCapital = (account?: Account) => !!account && ['MAIN','CUSTOM'].includes(realAccountType(account));
+export const canReturnOwnCapital = (account?: Account) => !!account && (['MAIN','CUSTOM'].includes(realAccountType(account))
+  || (realAccountType(account)==='INVESTOR' && !!account.cashEntries?.some(r=>r.kind==='REINVEST' && !r.investorId)));
 export const expenseChoiceKey = (userId: string | undefined, accountId: string, category: string) =>
   userId && accountId ? `finuchet_expense_choice_v1:${JSON.stringify([userId,accountId,category])}` : null;
 
@@ -54,16 +55,20 @@ export function expensePreview({ expense, accounts, sales, expenses, investors, 
   const beforeCash = computeAccountBalances(accounts,sales,expenses,retailSales);
   const afterCash = computeAccountBalances(accounts,sales,afterExpenses,retailSales);
   const base = {accounts,accountIds:[expense.accountId],sales,retailSales,profitFromPaymentsOnly,now};
-  const before = turnoverBreakdown({...base,accountBalances:beforeCash,expenses,investors});
-  const after = turnoverBreakdown({...base,accountBalances:afterCash,expenses:afterExpenses,investors:afterInvestors});
+  const split = !!account?.ownerId && (account.reinvestPlan || account.cashEntries?.length);
+  const separate = (list: Investor[]) => split
+    ? list.map(i=>i.id===account?.ownerId && i.isOwner ? {...i,isOwner:false} : i)
+    : list;
+  const before = turnoverBreakdown({...base,accountBalances:beforeCash,expenses,investors:separate(investors)});
+  const after = turnoverBreakdown({...base,accountBalances:afterCash,expenses:afterExpenses,investors:separate(afterInvestors)});
   const row = (key: string,label: string,b: number,a: number) => ({key,label,before:round(b),after:round(a)});
   rows.push(row('cash','На счёте',before.cash,after.cash));
   const manager = row('manager','Ваша прибыль',before.manager.toWithdraw,after.manager.toWithdraw);
-  const shares = [manager,...investors.filter(i=>!i.isOwner).map(i=>row(i.id,i.name,
+  const shares = [manager,...separate(investors).filter(i=>!i.isOwner).map(i=>row(i.id,i.name,
     before.perInvestor.find(p=>p.id===i.id)?.toPay || 0,after.perInvestor.find(p=>p.id===i.id)?.toPay || 0))];
   if (expense.fromProfit && expense.profitSource === 'MANAGER' || expense.category === 'Моя выплата' && expense.managerPayoutSource !== 'CAPITAL') rows.push(manager);
   else if (expense.payoutType === 'PROFIT' && investor) {
-    rows.push(investor.isOwner ? manager : shares.find(r=>r.key===investor.id)!);
+    rows.push(investor.isOwner && !split ? manager : shares.find(r=>r.key===investor.id)!);
   } else rows.push(row('profit','Прибыль дела',before.manager.toWithdraw+before.investors.toPay,after.manager.toWithdraw+after.investors.toPay));
   if (expense.payoutType === 'INVESTMENT' && investor) {
     rows.push(row('capital','Вложения инвестора',Number(investor.initialAmount)||0,Number(afterInvestors.find(i=>i.id===investor.id)?.initialAmount)||0));
@@ -72,6 +77,8 @@ export function expensePreview({ expense, accounts, sales, expenses, investors, 
   } else rows.push(row('capital','Вложения инвесторов',before.investorCapital,after.investorCapital));
   if (after.cash < -0.005 && after.cash < before.cash-0.005) warnings.push('На счёте будет минус.');
   if (shares.some(r=>r.after < -0.005 && r.after < r.before-0.005)) warnings.push('Прибыль уйдёт в минус.');
+  if (split && (expense.payoutType==='PROFIT' || (expense.category==='Моя выплата' && expense.managerPayoutSource==='PROFIT'))
+      && rows[1]?.after < -0.005) errors.push('Сумма больше доступной прибыли.');
   const changedShares = shares.filter(r=>Math.abs(r.after-r.before)>=0.01);
   return {rows,shares:changedShares,warnings,errors,signature:JSON.stringify({rows,shares:changedShares,warnings,errors})};
 }

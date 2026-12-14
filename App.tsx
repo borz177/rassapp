@@ -1,6 +1,6 @@
 import { undoPoolPayment, deletePoolContract } from './src/poolPaymentUndo';
 import type { AccountingAuditRequest } from './src/accountingAudit';
-import type {CustomerRecord} from './types';
+import type {CustomerRecord,CustomerRecordContent} from './types';
 import {customerRecordContent,filterCustomerRecords} from './shared/customerRecords.js';
 import {toast} from './src/toast';
 import {passportPatchForDraft} from './src/assistantPassport';
@@ -93,7 +93,7 @@ import SupportChat from './components/SupportChat';
 import NotificationsPanel from './components/NotificationsPanel';
 import NotificationsPage from './components/NotificationsPage';
 import { expandFundedSales, saleTouchesAccount, primaryPurchaseView, coFundExpenses, isCoFundExpenseOf, fundingPieces } from './src/funding';
-import { mergeServerLists, setShowCentsDefault, buyPriceExpenseAction, stockShipmentPlan, realAccountType, formatCurrency, formatDate, getAccountShares, getManagerSharePercent, getInvestorAccount, isAccountForInvestor, getCapitalShares, getActivePeriodAt, applyCapitalChange, revertCapitalChange, calculateSaleOverdue, addMonthsClamped, contractNumberFor, getManagerProfitDeduction, moneyInProfit, saleProfitMargin, participationDates, paymentProfitShares, paymentManagerPercent, expectedProfitShares, expectedManagerPercent, saleMoneyIn, applyStockDelta, retailRemaining, stockAtWarehouse, computeAccountBalances, buildRetailReturn, employeeWarehouseScope, listedWarehouses, scopeStockMovements, scopeRetailSales, stockDocReversal, formatRuPhone, getSellerPhone, normalizePhoneForWhatsApp} from './src/utils';
+import { mergeServerLists, setShowCentsDefault, buyPriceExpenseAction, stockShipmentPlan, realAccountType, formatCurrency, formatDate, getAccountShares, getManagerSharePercent, getInvestorAccount, getInvestorProfileAccount, isAccountForInvestor, getCapitalShares, getActivePeriodAt, applyCapitalChange, revertCapitalChange, calculateSaleOverdue, addMonthsClamped, contractNumberFor, getManagerProfitDeduction, moneyInProfit, saleProfitMargin, participationDates, paymentProfitShares, paymentManagerPercent, expectedProfitShares, expectedManagerPercent, saleMoneyIn, applyStockDelta, retailRemaining, stockAtWarehouse, computeAccountBalances, buildRetailReturn, employeeWarehouseScope, listedWarehouses, scopeStockMovements, scopeRetailSales, stockDocReversal, formatRuPhone, getSellerPhone, normalizePhoneForWhatsApp} from './src/utils';
 import { setUnsyncedIds, getUnsyncedIds } from './src/unsynced';
 import { useSwipeable } from "react-swipeable"
 
@@ -238,6 +238,7 @@ const isApiDocs = path === "/api" || path === "/api/"
   // again (from elsewhere in the app) resumes there instead of resetting to the list.
   const [customersSubView, setCustomersSubView] = useState<'LIST' | 'DETAILS'>('LIST');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+  const [investorPoolOrigin, setInvestorPoolOrigin] = useState<string | null>(null);
   const [selectedInvestorId, setSelectedInvestorId] = useState<string | null>(null);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null);
   const [selectedSupplierId, setSelectedSupplierId] = useState<string | null>(null);
@@ -1186,7 +1187,8 @@ const viewChain: ViewState[] = (() => {
       : view === 'AI_ASSISTANT' ? aiBackRef.current
       : view === 'CUSTOMER_DETAILS' ? previousView
       : view === 'CREATE_INCOME' ? formReturnView
-      : view === 'CREATE_EXPENSE'&&formReturnView==='CASH_REGISTER'&&draftExpenseData?.investorId ? formReturnView
+      : view === 'INVESTOR_DETAILS' && investorPoolOrigin ? 'CASH_REGISTER'
+      : view === 'CREATE_EXPENSE' && draftExpenseData?.investorId && (formReturnView === 'CASH_REGISTER' || formReturnView === 'INVESTOR_DETAILS') ? formReturnView
       : BACK_TRACKED_VIEWS.includes(view) ? backOfView.current[view]
       : undefined;
     if (!next || chain.includes(next)) break;
@@ -1757,9 +1759,10 @@ const dashboardStats = useMemo(() => {
       bump(r.accountId);
       (r.payments || []).forEach(pm => bump(pm.accountId));
     });
+    accounts.forEach(a => { if (a.cashEntries?.length) bump(a.id); });
     warehouses.forEach(w => bump(w.accountId));
     return map;
-  }, [sales, expenses, retailSales, warehouses]);
+  }, [accounts, moneySales, expenses, retailSales, warehouses]);
 
   /**
    * Удаление счёта. Разрешено только пустому: счёт — это не карточка, а точка,
@@ -1813,7 +1816,7 @@ const dashboardStats = useMemo(() => {
             break;
           case 'CREATE_SALE': setDraftSaleData({}); setEditingSale(null); rememberFormReturn(); setCurrentView('CREATE_SALE'); break;
           case 'INCOME': setDraftSaleData(ctx?.accountId ? { accountId:ctx.accountId,...(ctx.investorId?{investorId:ctx.investorId,type:'INVESTOR_DEPOSIT'}:{}) } : {}); rememberFormReturn(); setCurrentView('CREATE_INCOME'); break;
-          case 'EXPENSE': setDraftExpenseData(ctx?.accountId ? { accountId:ctx.accountId,...(ctx.investorId?{investorId:ctx.investorId,payoutType:ctx.payoutType}:{} ) } : null); rememberFormReturn(); setCurrentView('CREATE_EXPENSE'); break;
+          case 'EXPENSE': setDraftExpenseData(ctx?.accountId ? { accountId:ctx.accountId,category:ctx.category,sourceType:ctx.sourceType,...(ctx.investorId?{investorId:ctx.investorId,payoutType:ctx.payoutType,poolPayout:ctx.poolPayout}:{} ) } : null); rememberFormReturn(); setCurrentView('CREATE_EXPENSE'); break;
           case 'OPERATIONS': setOperationsAccountId(ctx?.accountId ?? null); setCurrentView('OPERATIONS'); break;
           case 'CALCULATOR': setCurrentView('CALCULATOR'); break;
           case 'PARTNER': setPreviousView(currentView); setCurrentView('PARTNER'); break;
@@ -3037,7 +3040,7 @@ const handleUpdateInvestor = async (updated: Investor, password?: string) => {
     if(monthlyAccount){
       const original=investors.find(i=>i.id===updated.id);
       if(original&&['initialAmount','profitPercentage','joinedDate','leftPoolDate','investmentPeriods'].some(key=>JSON.stringify((original as any)[key]??null)!==JSON.stringify((updated as any)[key]??null)))throw new Error('Условия и капитал изменяются в кассе: общий пул → Учёт общего пула.');
-      const result=await api.poolRequest(monthlyAccount.id,'profile',{investorId:updated.id,name:updated.name,phone:updated.phone,email:updated.email,password,permissions:updated.permissions,isOwner:updated.isOwner});
+      const result=await api.poolRequest(monthlyAccount.id,'profile',{investorId:updated.id,name:updated.name,phone:updated.phone,email:updated.email,password,permissions:updated.permissions,isOwner:!!updated.isOwner});
       handlePoolChanged(result.changed);return;
     }
 
@@ -3970,10 +3973,13 @@ const handleAddCustomerRecord=(customerId:string,saleId?:string)=>{
     if(saleId&&!sales.some(s=>s.id===saleId&&s.customerId===customerId))return;
     setCustomerRecordDraft({id:crypto.randomUUID(),customerId,saleId,session,createdAt:new Date().toISOString()});
 };
-const handleSaveCustomerRecord=async(content:Pick<CustomerRecord,'kind'|'text'>)=>{
+const handleSaveCustomerRecord=async(content:CustomerRecordContent,selectedSaleId?:string)=>{
     const draft=customerRecordDraft;
     if(!draft||!canAddCustomerRecord||sessionOwnerId()!==draft.session)throw new Error('Откройте запись заново.');
-    const record:CustomerRecord={id:draft.id,userId:recordOwnerId,customerId:draft.customerId,saleId:draft.saleId,saleTitle:sales.find(s=>s.id===draft.saleId)?.productName,...customerRecordContent(content),createdAt:draft.createdAt,createdByUserId:user.id,createdByName:user.name||'Пользователь'};
+    const saleId=draft.saleId||selectedSaleId;
+    const sale=sales.find(s=>s.id===saleId&&s.customerId===draft.customerId);
+    if(content.outcome==='PROMISE'&&(!sale||sale.type!=='INSTALLMENT'||sale.status!=='ACTIVE'||Number(content.amount)>sale.remainingAmount))throw new Error('Проверьте договор и остаток долга.');
+    const record:CustomerRecord={id:draft.id,userId:recordOwnerId,customerId:draft.customerId,saleId,saleTitle:sale?.productName,...customerRecordContent(content),createdAt:draft.createdAt,createdByUserId:user.id,createdByName:user.name||'Пользователь'};
     const saved=await api.saveItem('customerRecords',record);
     if(sessionOwnerId()!==draft.session)throw new Error('Аккаунт изменился. Откройте запись заново.');
     updateList(setCustomerRecords,saved);
@@ -4672,7 +4678,7 @@ const handleQuickAddCustomer = async (data: NewCustomerData) => {
       setCustomersSubView('LIST');
     }
   }, [currentView, previousView]);
-  const handleSelectInvestor = (investor: Investor) => { setSelectedInvestorId(investor.id); setCurrentView('INVESTOR_DETAILS'); };
+  const handleSelectInvestor = (investor: Investor) => { setInvestorPoolOrigin(null); setSelectedInvestorId(investor.id); setCurrentView('INVESTOR_DETAILS'); };
   const handleSelectEmployeeActivity = (id: string) => { setSelectedEmployeeId(id); setCurrentView('EMPLOYEE_ACTIVITY'); };
   const handleAddPartnership = async (name: string, members: string[]) => { if (!user) return; const newAccountId = `acc_part_${Date.now()}`; const newAccount: Account = { id: newAccountId, userId: user.id, name: `Счет: ${name}`, type: 'CUSTOM' }; const newPartnership: Partnership = { id: `part_${Date.now()}`, userId: user.id, name, accountId: newAccountId, partnerIds: members, createdAt: new Date().toISOString() }; const savedAcc = await api.saveItem('accounts', newAccount); updateList(setAccounts, savedAcc); const savedPart = await api.saveItem('partnerships', newPartnership); updateList(setPartnerships, savedPart); };
   const handleSelectSupplier = (supplier: Supplier) => { setSelectedSupplierId(supplier.id); setCurrentView('SUPPLIER_DETAILS'); };
@@ -5201,6 +5207,14 @@ if (!user && !showSplash) {
               {inViewChain('CASH_REGISTER') && (
   <ModalParkContext.Provider value={currentView !== 'CASH_REGISTER'}>
   <CashRegister
+    partnershipAccountIds={partnerships.map(p => p.accountId)}
+    onInvestorProfile={(id, poolId) => {
+      if (!isManager || lockedInvestorIds.includes(id) || lockedAccountIds.includes(poolId)) return;
+      setInvestorPoolOrigin(poolId);
+      setSelectedInvestorId(id);
+      setCurrentView('INVESTOR_DETAILS');
+    }}
+    lockedInvestorIds={lockedInvestorIds}
     accountUsage={accountUsage}
     onDeleteAccount={handleDeleteAccount}
     accounts={isInvestor && user
@@ -5281,7 +5295,7 @@ if (!user && !showSplash) {
                   </PagePush>
                   </ModalParkContext.Provider>
               )}
-              {(currentView === 'INVESTORS' || currentView === 'INVESTOR_DETAILS') && (
+              {(currentView === 'INVESTORS' || (currentView === 'INVESTOR_DETAILS' && !investorPoolOrigin)) && (
                 <PagePush onClose={() => setCurrentView(previousView)} showBackButton scrollKey="INVESTORS">
                   <Investors investors={investors} accounts={accounts}
                                                          showPools={checkAccess('INVESTOR_POOLS')}
@@ -5294,7 +5308,7 @@ if (!user && !showSplash) {
                 </PagePush>
               )}
               {currentView === 'INVESTOR_DETAILS' && selectedInvestorId && (
-                  <PagePush onClose={() => setCurrentView('INVESTORS')} scrollKey={`INVESTOR_DETAILS:${selectedInvestorId}`}>
+                  <PagePush onClose={() => setCurrentView(investorPoolOrigin ? 'CASH_REGISTER' : 'INVESTORS')} scrollKey={`INVESTOR_DETAILS:${selectedInvestorId}`}>
                     {(requestClose: () => void) => {
                       // Удаление инвестора обновляет `investors` асинхронно (после ответа сервера),
                       // а PagePush ещё какое-то время держит этот экран смонтированным для анимации
@@ -5303,11 +5317,16 @@ if (!user && !showSplash) {
                       // в рантайме (только заглушает TypeScript) и роняет всё приложение в белый экран.
                       const selectedInvestor = investors.find((i: Investor) => i.id === selectedInvestorId);
                       if (!selectedInvestor) return null;
+                      const profileAccount = investorPoolOrigin
+                        ? accounts.find(a => a.id === investorPoolOrigin && a.poolMemberIds?.includes(selectedInvestorId))
+                        : getInvestorProfileAccount(selectedInvestorId, accounts);
                       return (
                         <InvestorDetails investor={selectedInvestor}
+                                     onPoolChanged={isManager ? handlePoolChanged : undefined}
+                                     onMoneyAction={isManager ? handleAction : undefined}
                                      investors={investors}
-                                     account={getInvestorAccount(selectedInvestorId, accounts)} sales={moneySales}
-                                     accountBalance={accountBalances[getInvestorAccount(selectedInvestorId, accounts)?.id || '']}
+                                     account={profileAccount} sales={moneySales}
+                                     accountBalance={accountBalances[profileAccount?.id || '']}
                                      expenses={expenses} customers={customers} onBack={requestClose}
                                      appSettings={appSettings}
                                      onUpdateInvestor={handleUpdateInvestor}
@@ -5556,6 +5575,7 @@ if (!user && !showSplash) {
                   {(requestClose: () => void) => (
                     <Suspense fallback={null}>
                       <AIAssistant
+                        dayActions={{recordsVersion:visibleCustomerRecords.length,onAddRecord:canAddCustomerRecord?handleAddCustomerRecord:undefined}}
                         key={user.id}
                         userId={user.id}
                         onBack={requestClose}
@@ -6547,7 +6567,7 @@ if (!user && !showSplash) {
 
 
 
-    {customerRecordDraft&&customerRecordDraft.session===sessionOwnerId()&&customers.some(c=>c.id===customerRecordDraft.customerId)&&<Suspense fallback={null}><CustomerRecordSheet key={customerRecordDraft.id} customer={customers.find(c=>c.id===customerRecordDraft.customerId)!} sale={sales.find(s=>s.id===customerRecordDraft.saleId)} onClose={()=>setCustomerRecordDraft(null)} onSave={handleSaveCustomerRecord}/></Suspense>}
+    {customerRecordDraft&&customerRecordDraft.session===sessionOwnerId()&&customers.some(c=>c.id===customerRecordDraft.customerId)&&<Suspense fallback={null}><CustomerRecordSheet contracts={sales.filter(s=>s.customerId===customerRecordDraft.customerId&&s.type==='INSTALLMENT'&&s.status==='ACTIVE'&&s.remainingAmount>0)} key={customerRecordDraft.id} customer={customers.find(c=>c.id===customerRecordDraft.customerId)!} sale={sales.find(s=>s.id===customerRecordDraft.saleId)} onClose={()=>setCustomerRecordDraft(null)} onSave={handleSaveCustomerRecord}/></Suspense>}
   </Layout>
 );
 

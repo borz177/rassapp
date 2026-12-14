@@ -243,6 +243,13 @@ export const getInvestorAccount = (investorId: string, accounts: Account[]): Acc
   return accounts.find(a => isAccountForInvestor(a, investorId));
 };
 
+// В списке и профиле участника старый личный счёт не должен скрывать месячный пул.
+// Для проводок и удаления остаются исходные правила выбора счёта.
+export const getInvestorProfileAccount = (investorId: string, accounts: Account[]): Account | undefined =>
+  accounts.find(a => !a.isArchived && a.type === 'POOL' && a.poolAccounting?.version === 1
+    && a.poolMemberIds?.includes(investorId))
+  ?? getInvestorAccount(investorId, accounts);
+
 // Просрочка по договору: сколько клиент был должен заплатить к сегодняшнему дню
 // (первый взнос + все плановые платежи с прошедшей датой) минус сколько реально внёс.
 // Считаем от remainingAmount, а не от флагов isPaid — так учитываются частичные оплаты.
@@ -472,7 +479,8 @@ export const investorProfitOutflows = (
 
   const payoutsSum = payouts.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
   const deductionsSum = deductions.reduce((sum, d) => sum + d.amount, 0);
-  const reinvested = accounts.reduce((n,a)=>n+Profit.poolReinvested(a,investorId,-Infinity,Profit.isMonthlyPool(a)?Date.now():Infinity),0);
+  const reinvested = accounts.reduce((n,a)=>n+Profit.poolReinvested(a,investorId,-Infinity,Profit.isMonthlyPool(a)?Date.now():Infinity)
+    + (a.cashEntries || []).reduce((sum,r)=>sum+(r.kind==='REINVEST' && r.investorId===investorId?r.amount:0),0),0);
   return { payouts, payoutsSum, deductions, deductionsSum, reinvested, total: payoutsSum + deductionsSum + reinvested };
 };
 
@@ -888,6 +896,10 @@ export const computeAccountBalances = (
 
   accounts.forEach(acc => {
     let total = acc.initialBalance || 0;
+    for (const entry of acc.cashEntries || []) {
+      if (entry.kind === 'IN') total += entry.amount;
+      if (entry.kind === 'OUT') total -= entry.amount;
+    }
 
     sales.filter(s => s.accountId === acc.id).forEach(s => {
       total += s.downPayment;
@@ -1101,6 +1113,7 @@ export const realAccountType: (
  * вложенного значило бы задним числом переписать историю.
  */
 export interface AccountInvestment {
+  reinvested?: number;
   /** Стартовый баланс счёта */
   initial: number;
   /** Внесено приходами «Прочее» */
@@ -1117,7 +1130,7 @@ export interface AccountInvestment {
 export const SYSTEM_INCOME_CUSTOMER: string = Investment.SYSTEM_INCOME_CUSTOMER;
 
 export const accountInvestment: (
-  account: Pick<Account, 'id' | 'initialBalance' | 'type' | 'ownerId' | 'poolMemberIds' | 'partners'> | undefined,
+  account: Pick<Account, 'id' | 'initialBalance' | 'type' | 'ownerId' | 'poolMemberIds' | 'partners' | 'cashEntries'> | undefined,
   sales: Sale[], expenses: Expense[]
 ) => AccountInvestment = Investment.accountInvestment;
 

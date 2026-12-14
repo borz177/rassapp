@@ -74,3 +74,19 @@ test('местный день включает ночную оплату, пос
   process.env.TZ='America/New_York';const dst={start:'2026-11-01',end:'2026-11-01'};assert(L.inProfitPeriod('2026-11-01T04:10:00Z',dst));assert(L.inProfitPeriod('2026-11-02T04:50:00Z',dst));assert(!L.inProfitPeriod('2026-11-02T05:00:00Z',dst));
  }finally{if(old===undefined)delete process.env.TZ;else process.env.TZ=old;}
 });
+
+test('Личный счёт — прибыль, капитал и перевод при скидке и реинвестировании', async()=>{
+ const {personalProfitLimit}=await import('../shared/personalCash.js');
+ const {accountInvestment}=await import('../shared/accountInvestment.js');
+ const date='2026-11-06T12:00:00Z';
+ const a={id:'pool',type:'MAIN',initialBalance:100000,cashEntries:[
+  {id:'move',date,kind:'OUT',amount:20000,peerId:'reserve'}, {id:'reinvest',date,kind:'REINVEST',amount:4500.25}]};
+ const input=setup({accounts:[a],investors:[],expenses:[expense('rent',{fromProfit:true}),
+  expense('capital',{category:'Моя выплата',managerPayoutSource:'CAPITAL',amount:3000})]});
+ const m=L.cashProfitLedgers(input).manager;
+ assert.equal(m.received,15000);assert.equal(m.reinvested,4500.25);assert.equal(m.available,9499.75);
+ assert.equal(personalProfitLimit(a,input.sales,input.expenses,false,Date.parse(date)),m.available);
+ assert.equal(personalProfitLimit(a,input.sales,input.expenses,false,Date.parse('2026-01-01')),0);
+ assert.equal(accountInvestment(a,input.sales,input.expenses).left,101500.25);
+ assert.equal(T.turnoverBreakdown({...input,accountIds:['pool'],accountBalances:{pool:0}}).manager.toWithdraw,m.available);
+});

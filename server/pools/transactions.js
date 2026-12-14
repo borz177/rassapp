@@ -46,8 +46,10 @@ function createPoolTransactions(raw) {
                 SELECT 1 FROM data_items WHERE user_id=$1 AND type='accounts' AND (
                     ($2::text IS NULL AND data->'poolAccounting'->>'version'='1')
                     OR ($2::text IS NOT NULL AND data->>'type'='POOL' AND data->'poolMemberIds' ? $2)
+                    OR ($2::text IS NOT NULL AND data->>'ownerId'=$2)
+                    OR (data->>'ownerId' IS NOT NULL AND (data ? 'reinvestPlan' OR data ? 'cashEntries'))
                 ) LIMIT 1`, [owner, memberId])).rows.length;
-            if (!has)
+            if (!has && !['accounts', 'investors'].includes(req.params?.type))
                 return next();
             client = await raw.connect();
             await client.query('BEGIN');

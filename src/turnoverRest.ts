@@ -55,6 +55,10 @@ export const turnoverRestDetails = ({ accounts, accountIds, accountBalances, sal
     id: `initial:${a.id}`, kind:'initial', title:'Начальный остаток', description:a.name,
     amount:Number(a.initialBalance) || 0, accountId:a.id, sourceId:a.id, sourceType:'account', review:false,
   });
+  for (const a of accounts.filter(a => ids.has(a.id))) for (const r of a.cashEntries || []) {
+    add({ id:'entry:' + a.id + ':' + r.id, kind:'capital', title:r.kind === 'REINVEST' ? 'Из прибыли в капитал' : 'Перевод между счетами',
+      description:a.name, amount:r.kind === 'OUT' ? -r.amount : r.amount, date:r.date, accountId:a.id, review:false });
+  }
   for (const sale of sales) {
     if (!ids.has(sale.accountId)) continue;
     const receipts = saleMoneyIn(sale).reduce((n,p) => n + p.amount,0);

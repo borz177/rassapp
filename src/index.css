@@ -1330,7 +1330,7 @@ html.shell-win .shell-window-head { padding-right: 152px !important; }
   }
 
   /* Типовые белые карточки всех экранов */
-  .shell-floating :is(.shell-main, .page-push-layer) :is(.rounded-2xl, .rounded-3xl).bg-white {
+  .shell-floating :is(.shell-main, .page-push-layer) :is(.rounded-2xl, .rounded-3xl).bg-white:not(:where(.dark .cash-card)) {
     border-color: rgba(15, 23, 42, 0.06);
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 28px -16px rgba(15, 23, 42, 0.16);
   }
@@ -1755,7 +1755,7 @@ html.shell-win .shell-window-head { padding-right: 152px !important; }
    для Mac: не чисто белые, а мягкий переход с бликом по верхнему краю.
    В программе (.shell-floating) у карточек свои правила — здесь их не трогаем.
    Лендинг красит карточки сам: иначе в тёмной теме они белые с белым текстом. */
-html:not(.shell-floating) :is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(.bg-white, [class*="bg-white/8"], [class*="bg-white/9"]):not(button, input, select, textarea, a, .sticky, .landing *) {
+html:not(.shell-floating) :is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(.bg-white, [class*="bg-white/8"], [class*="bg-white/9"]):not(button, input, select, textarea, a, .sticky, .landing *):not(:where(.dark .cash-card)) {
   background: linear-gradient(165deg, #ffffff 0%, #f5f7fb 55%, #edf1f7 100%);
   border-color: rgba(15, 23, 42, 0.06);
   box-shadow:

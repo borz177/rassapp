@@ -261,6 +261,10 @@ const movements = ({ accounts = [], sales = [], expenses = [], retailSales = [],
     for (const pm of r.payments || []) push({ id: `${r.id}_${pm.id || pm.date}`, sourceId: r.id, accountId: pm.accountId, date: pm.date || r.date, amount: Number(pm.amount) || 0, kind: 'Оплата долга магазину', title: 'Оплата чека в долг' });
   }
 
+  for (const a of scope) for (const r of a.cashEntries || []) if (r.kind !== 'REINVEST') {
+    push({ id:r.id + ':' + a.id, sourceId:r.id, accountId:a.id, date:r.date, amount:r.kind === 'IN' ? r.amount : -r.amount,
+      kind:'Перевод', title:'Перевод между счетами' });
+  }
   if (_entriesOnly) return { accounts: scope, entries: all };
   const round = n => Math.round(n * 100) / 100;
   const summary = scope.map(a => {

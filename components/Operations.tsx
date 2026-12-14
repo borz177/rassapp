@@ -385,7 +385,7 @@ const Operations: React.FC<OperationsProps> = ({
                         {op.raw.profitSource==='MANAGER'?'За мой счёт':'Общий расход'}
                     </span>
                 )}
-                {op.type==='EXPENSE' && !op.isRetail && hasUnassignedExpenseSource(op.raw) && (
+                {op.type==='EXPENSE' && !op.isRetail && !op.isTransfer && hasUnassignedExpenseSource(op.raw) && (
                   <span className="inline-block mt-1 text-[10px] font-semibold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 px-1.5 py-0.5 rounded">Источник не указан</span>
                 )}
                 {op.raw?.category === 'Моя выплата' && op.raw?.managerPayoutSource === 'PROFIT' && (
@@ -515,7 +515,7 @@ const Operations: React.FC<OperationsProps> = ({
                     </div>
                 )}
 
-                {selectedOp.type === 'INCOME' && (
+                {!selectedOp.isTransfer && selectedOp.type === 'INCOME' && (
                     <>
                         {/* 🆕 Красивый блок со скидкой (появляется только если она была) */}
                         {selectedOp.discountAmount > 0 && (
@@ -579,7 +579,7 @@ const Operations: React.FC<OperationsProps> = ({
                         <p className="mt-1 text-sm text-slate-800 dark:text-white whitespace-pre-wrap break-words">{selectedOp.comment}</p>
                     </div>
                 )}
-                {onDelete && selectedOp.type === 'EXPENSE' && (
+                {onDelete && !selectedOp.isTransfer && selectedOp.type === 'EXPENSE' && (
                     <button
                         onClick={() => { setCancelTarget(selectedOp); setSelectedOp(null); }}
                         className="w-full py-3 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 font-bold rounded-xl mt-4 border border-rose-200 dark:border-rose-900/50 hover:bg-rose-100 dark:hover:bg-rose-950/60"

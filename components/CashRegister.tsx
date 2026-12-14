@@ -2,14 +2,23 @@ import {poolInvestorRate,expectedManagerOriginShares} from '../shared/profit.js'
 import { investorPalette, POOL_PARTICIPANT_PALETTE, POOL_PANEL_CLASS, POOL_COUNT_CLASS } from '../src/investorPalette';
 import PoolAccountingSheet from './PoolAccountingSheet';
 import type {MoneyActionContext} from '../src/poolMoneyForms';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Sheet from './Sheet';
+import GlassSheet from './GlassSheet';
+import {investorOwnsAccount} from '../src/moneyAccountPolicy';
 import CashProfitSheet, { type CashProfitView } from './CashProfitSheet';
 import { cashProfitLedgers, combineCashProfitLedgers } from '../src/cashProfitLedger';
 import { toInputDate } from '../src/saleMath';
 import ManagementShareSheet from './ManagementShareSheet';
 import PagePush, { useBackInterceptor } from './transitions/PagePush';
-import TabPill from './TabPill';
+import { RefreshCw, ArrowDownLeft, ArrowUpRight, ArrowLeftRight, Plus, Wallet, Users, UserRound, Landmark, CreditCard, Ellipsis, Eye, EyeOff, LockKeyhole } from 'lucide-react';
+import { isPersonalCashAccount, personalProfitLimit } from '../shared/personalCash.js';
+import { buildMoneyOperations } from '../src/moneyOperations';
+import { cashAction, cashCard, CapitalPanel, ProfitTiles, RecentCash } from './CashPanels';
+import CashEntrySheet from './CashEntrySheet';
+import { InvestorCapitalPanel } from './CashPanels';
+import { AutoSetting, InvestorReinvestment } from './InvestorReinvestment';
+import { investorCashProfit, isInvestorCash } from '../shared/profit.js';
 import SelectSheet from './SelectSheet';
 import ModeSwitch from './ModeSwitch';
 import AccountCashTab from './AccountCashTab';
@@ -19,8 +28,8 @@ import { ICONS } from '../constants';
 import { saleProfitMargin, formatCurrency, formatDate, getManagerSharePercent, getAccountShares, getActivePeriodAt, accountInvestment, SYSTEM_INCOME_CUSTOMER, realAccountType, expectedProfitShares, expectedManagerPercent, computeAccountBalances } from '../src/utils';
 import { appConfirm } from '../src/dialogs';
 
-// Цвета участников пула — те же роли, что у палитры инвесторов в отчётах:
-// человека узнают по кружку, а не вычитывают имя в таблице.
+const accountIcons = { MAIN:Landmark, CUSTOM:Wallet, INVESTOR:UserRound, POOL:Users, SHARED:CreditCard };
+const accountIconStyle = 'cash-icon flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 dark:bg-slate-700 dark:text-slate-100';
 
 // Пресеты периода — те же, что в карточке инвестора.
 // 'ALL' сохранён отдельно: до этого касса по умолчанию показывала данные за всё время,
@@ -45,6 +54,7 @@ const PERIOD_CONFIG: { key: PeriodMode; label: string }[] = [
 ];
 
 interface CashRegisterProps {
+  partnershipAccountIds?: string[];
   /** Сколько операций привязано к каждому счёту — для запрета удаления непустого */
   accountUsage?: Record<string, number>;
   onDeleteAccount?: (id: string) => void;
@@ -56,6 +66,8 @@ interface CashRegisterProps {
   /** Розничные чеки: их выручка и платежи по долгу тоже лежат на счетах */
   retailSales?: RetailSale[];
   onAddAccount: (name: string, type: Account['type'], partners?: string[]) => void;
+  onInvestorProfile?: (id: string, poolId: string) => void;
+  lockedInvestorIds?: string[];
   onAction: (action: string,context?:MoneyActionContext) => void;
   onSelectAccount: (accountId: string) => void;
   onSetMainAccount: (accountId: string) => void;
@@ -96,7 +108,7 @@ const CreateAccountModal = ({ onClose, onSubmit }: { onClose: () => void, onSubm
         <Sheet onClose={onClose} className="sm:max-w-sm p-6">
                 <div className="flex items-center gap-3 mb-6">
                     <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-indigo-500 to-indigo-600 flex items-center justify-center text-white shadow-lg">
-                        {ICONS.Plus}
+                        <Plus size={20} aria-hidden/>
                     </div>
                     <h3 className="text-xl font-bold bg-gradient-to-r from-slate-800 to-indigo-800 dark:from-white dark:to-indigo-400 bg-clip-text text-transparent">Новый счет</h3>
                 </div>
@@ -357,37 +369,12 @@ const AccountActionModal = ({
     appSettings: AppSettings;
     isBalanceMasked: boolean;
 }) => {
-    const getAccountTypeColor = (type: Account['type']) => {
-        switch(type) {
-            case 'MAIN': return 'from-indigo-500 to-indigo-600';
-            case 'INVESTOR': return 'from-purple-500 to-purple-600';
-            case 'CUSTOM': return 'from-emerald-500 to-emerald-600';
-            case 'SHARED': return 'from-amber-500 to-amber-600';
-            case 'POOL': return 'from-fuchsia-500 to-fuchsia-600';
-            default: return 'from-slate-500 to-slate-600';
-        }
-    };
-
-    const getAccountTypeIcon = (type: Account['type']) => {
-        switch(type) {
-            case 'MAIN': return '⭐';
-            case 'INVESTOR': return '📈';
-            case 'CUSTOM': return '💼';
-            case 'SHARED': return ICONS.Users;
-            case 'POOL': return ICONS.Users;
-            default: return '💳';
-        }
-    };
-
+    const Icon = accountIcons[realAccountType(account)] || Wallet;
     return (
         <Sheet onClose={onClose} className="sm:max-w-xs overflow-hidden">
-                <div className={`h-2 bg-gradient-to-r ${getAccountTypeColor(realAccountType(account))}`}></div>
-
                 <div className="p-5">
                     <div className="flex items-center gap-3 mb-4 pb-4 border-b border-slate-100 dark:border-slate-700">
-                        <div className={`w-12 h-12 rounded-xl bg-gradient-to-br ${getAccountTypeColor(realAccountType(account))} flex items-center justify-center text-white text-xl shadow-lg`}>
-                            {getAccountTypeIcon(realAccountType(account))}
-                        </div>
+                        <div className={accountIconStyle}><Icon size={22}/></div>
                         <div className="flex-1">
                             <h3 className="font-bold text-lg text-slate-800 dark:text-white">{account.name}</h3>
                             <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -452,9 +439,9 @@ const AccountActionModal = ({
                         {isManager && onManagementShare && account.type === 'POOL' && !account.poolAccounting && (
                             <button
                                 onClick={() => { onManagementShare(account); onClose(); }}
-                                className="w-full text-left px-4 py-3 text-sm text-slate-700 dark:text-slate-300 hover:bg-fuchsia-50 dark:hover:bg-fuchsia-950/40 rounded-xl flex items-center gap-3 transition-all group"
+                                className="w-full text-left px-4 py-3 text-sm text-slate-700 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-xl flex items-center gap-3 transition-all group"
                             >
-                                <span className="w-8 h-8 bg-fuchsia-50 dark:bg-fuchsia-900/30 rounded-lg flex items-center justify-center text-fuchsia-600 dark:text-fuchsia-400 transition-all">
+                                <span className="w-8 h-8 bg-indigo-50 dark:bg-indigo-900/30 rounded-lg flex items-center justify-center text-indigo-600 dark:text-indigo-400 transition-all">
                                     {ICONS.Users}
                                 </span>
                                 <div>
@@ -539,9 +526,9 @@ const AccountActionModal = ({
 };
 
 const CashRegister: React.FC<CashRegisterProps> = ({
-    accounts, sales, expenses, investors, customers, retailSales = [], onAddAccount, onAction, onSelectAccount, onSetMainAccount, onUpdateAccount, onPoolChanged,
+    accounts, sales, expenses, investors, customers, retailSales = [], onAddAccount, onAction, onSelectAccount, onSetMainAccount, onUpdateAccount, onPoolChanged, onInvestorProfile, lockedInvestorIds = [],
     onSelectCustomer, onOpenContract, isManager, myProfitPeriod, setMyProfitPeriod, appSettings,
-    lockedAccountIds = [], accountUsage = {}, onDeleteAccount,
+    partnershipAccountIds = [], lockedAccountIds = [], accountUsage = {}, onDeleteAccount,
     isInvestor: viewerIsInvestor = false,
     warehouses = [], stockMovements = [], products = [], suppliers = [], onOpenJournalDoc,
 }) => {
@@ -549,6 +536,7 @@ const CashRegister: React.FC<CashRegisterProps> = ({
   const profitFromPaymentsOnly = !!appSettings?.profitFromPaymentsOnly;
   const [isAdding, setIsAdding] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
+  const [poolParticipantId, setPoolParticipantId] = useState<string>();
   const [poolAccount, setPoolAccount] = useState<Account | null>(null);
   const [managementAccount, setManagementAccount] = useState<Account | null>(null);
   const [selectedSharedAccount, setSelectedSharedAccount] = useState<Account | null>(null);
@@ -582,7 +570,8 @@ const CashRegister: React.FC<CashRegisterProps> = ({
   // Прибыль больше не отдельная вкладка: она принадлежит конкретному счёту и
   // открывается его страницей — как выписка по карте в банке. Общий экран
   // остаётся списком счетов, а цифры показываются там, где к ним есть вопрос.
-  const [detailsAccount, setDetailsAccount] = useState<Account | null>(null);
+  const [detailsAccountId, setDetailsAccountId] = useState<string | null>(null);
+  const detailsAccount = accounts.find(a => a.id === detailsAccountId) ?? null;
   // Тот же ключ, что у баланса на Главной: «скрыть суммы» — одно намерение, и
   // прятать их по отдельности в двух местах пришлось бы дважды.
   const [hideTotal, setHideTotal] = useState(() => {
@@ -596,6 +585,9 @@ const CashRegister: React.FC<CashRegisterProps> = ({
   };
   const [showProfitFilters, setShowProfitFilters] = useState(false);
   const [showInvestment, setShowInvestment] = useState(false);
+  const [cashMode, setCashMode] = useState<'TRANSFER'|'REINVEST'|'MANUAL'|'PLAN'>();
+  const [receipt,setReceipt] = useState('');
+  const [showPayoutChoice,setShowPayoutChoice] = useState(false);
 
   const openAccountDetails = (acc: Account) => {
     // Готовые расчёты прибыли уже фильтруются этим состоянием — переиспользуем
@@ -605,10 +597,21 @@ const CashRegister: React.FC<CashRegisterProps> = ({
     // Каждый счёт открывается с «Рассрочки»: вкладка, оставшаяся от прошлого
     // счёта, путала бы — у другого счёта «Наличных» может не быть вовсе.
     setAccountTab('installments');
-    setDetailsAccount(acc);
+    setReceipt('');
+    setDetailsAccountId(acc.id);
+  };
+  const canOpenMember = isManager && detailsAccount?.type === 'POOL'
+    && detailsAccount.poolAccounting?.version === 1 && !lockedAccountIds.includes(detailsAccount.id);
+  const openMember = (id: string) => {
+    if (!canOpenMember) return;
+    setPoolParticipantId(id);
+    setPoolAccount(detailsAccount);
   };
   const closeAccountDetails = () => {
-    setDetailsAccount(null);
+    setShowPayoutChoice(false);
+    setCashMode(undefined);
+    setReceipt('');
+    setDetailsAccountId(null);
     setProfitFilterAccountId('ALL');
     setProfitFilterInvestorId('ALL');
   };
@@ -676,6 +679,21 @@ const CashRegister: React.FC<CashRegisterProps> = ({
 const [profitDialog, setProfitDialog] = useState<{who:'manager'|'investors';view:CashProfitView}|null>(null);
 const [profitFilterAccountId, setProfitFilterAccountId] = useState<string>('ALL');
 const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('ALL');
+  const investorProfitRef = useRef<HTMLDivElement>(null);
+  const [investorScrollRequest, setInvestorScrollRequest] = useState(0);
+  const selectProfitInvestor = (id:string) => {
+    setProfitFilterInvestorId(id);
+    setInvestorScrollRequest(request => request + 1);
+  };
+  useEffect(() => {
+    if (!investorScrollRequest || profitFilterInvestorId === 'ALL') return;
+    // После обновления цифр и закрытия списка прокручиваем саму страницу счёта.
+    const frame = requestAnimationFrame(() => investorProfitRef.current?.scrollIntoView({
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+      block: 'start',
+    }));
+    return () => cancelAnimationFrame(frame);
+  }, [investorScrollRequest, profitFilterInvestorId]);
 
   // Шаг «назад» принадлежит самому верхнему окну, а не странице под ним.
   // Без этого свайп от края закрывал карточку счёта ПОД открытым окном,
@@ -761,6 +779,7 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
   const totalManagerProfitEarned=managerLedger.received;
   const totalManagerProfitWithdrawn=managerLedger.paid;
   const managerProfitBalance=managerLedger.available;
+
 
   // Ожидаемая прибыль сохраняет прежнее правило. Полученная и списанная
   // берутся из тех же строк, которые открываются по нажатию на карточки.
@@ -853,6 +872,9 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
   const investmentRows = useMemo(() => {
     if (!detailsAccount) return [] as { id: string; date: string; title: string; amount: number; kind: 'IN' | 'OUT' }[];
     const rows = [
+      ...(detailsAccount.cashEntries || []).filter(r=>r.kind==='REINVEST').map(r=>({
+        id:r.id,date:r.date,title:'Из прибыли в капитал',amount:r.amount,kind:'IN' as const,
+      })),
       ...sales
         .filter(x => x.accountId === detailsAccount.id && x.customerId === SYSTEM_INCOME_CUSTOMER)
         .map(x => ({
@@ -895,107 +917,114 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
 
   const getAccountTypeLabel = (type: Account['type']) => {
       switch(type) {
-          case 'MAIN': return 'Основной счет';
-          case 'INVESTOR': return 'Счет инвестора';
+          case 'MAIN': return 'Основной счёт';
+          case 'INVESTOR': return 'Счёт инвестора';
           case 'CUSTOM': return 'Дополнительный';
           case 'SHARED': return 'Общий счет';
-          case 'POOL': return 'Инвестпул';
+          case 'POOL': return 'Общий пул';
           default: return 'Счет';
       }
   }
 
-  const getAccountTypeColor = (type: Account['type']) => {
-      switch(type) {
-          case 'MAIN': return 'from-indigo-500 to-indigo-600';
-          case 'INVESTOR': return 'from-purple-500 to-purple-600';
-          case 'CUSTOM': return 'from-emerald-500 to-emerald-600';
-          case 'SHARED': return 'from-amber-500 to-amber-600';
-          case 'POOL': return 'from-fuchsia-500 to-fuchsia-600';
-          default: return 'from-slate-500 to-slate-600';
-      }
-  }
 
-
-  const handleMenuClick = (e: React.MouseEvent, acc: Account) => {
-      e.stopPropagation();
-      setActiveMenuAccount(acc);
-  }
-
+  const singleInvestor = isManager && detailsAccount && isInvestorCash(detailsAccount) && !detailsAccount.isArchived
+    && !lockedAccountIds.includes(detailsAccount.id) && !partnershipAccountIds.includes(detailsAccount.id)
+    ? investors.find(i=>i.id===detailsAccount.ownerId) : undefined;
+  const linked = !!singleInvestor && accounts.some(a=>a.id!==detailsAccount?.id &&
+    (a.ownerId===singleInvestor.id || a.poolMemberIds?.includes(singleInvestor.id)));
+  const personalAccounts = visibleAccounts.filter(a => isPersonalCashAccount(a)
+    && !lockedAccountIds.includes(a.id) && !partnershipAccountIds.includes(a.id));
+  const personal = !!detailsAccount && personalAccounts.includes(detailsAccount);
+  const totalProfitLimit = useMemo(()=>personal && detailsAccount && isManager
+    ? personalProfitLimit(detailsAccount, sales, expenses, profitFromPaymentsOnly) : 0,
+    [personal,detailsAccount,isManager,sales,expenses,profitFromPaymentsOnly]);
+  const reinvestLimit = periodMode === 'ALL' ? totalProfitLimit
+    : Math.min(totalProfitLimit, Math.max(0, managerLedger.available));
+  const openOperations = () => {
+    if (!detailsAccount) return;
+    const id = detailsAccount.id;
+    closeAccountDetails();
+    onSelectAccount(id);
+  };
+  const recent = useMemo(() => {
+    if (!detailsAccount || !isManager) return [];
+    const id = detailsAccount.id;
+    const rows = buildMoneyOperations({accounts, customers, investors, retailSales,
+      sales:sales.filter(s=>s.accountId===id),expenses:expenses.filter(e=>e.accountId===id)})
+      .filter(r=>r.accountId===id).slice(0,5).map(r=>({
+        id:r.id, date:r.date, title:r.manualIncome || r.title==='Системная операция' ? r.description : r.title || r.description,
+        amount:r.type==='INCOME' ? r.amount : -r.amount, internal:false,
+      }));
+    for (const r of detailsAccount.cashEntries || []) if (r.kind === 'REINVEST')
+      rows.push({id:r.id,date:r.date,title:detailsAccount.ownerId ? (r.investorId?'В капитал инвестора':'В капитал управляющего') : 'Из прибыли в капитал',amount:r.amount,internal:true});
+    return rows.sort((a,b)=>Date.parse(b.date)-Date.parse(a.date)).slice(0,5);
+  },[detailsAccount,isManager,accounts,customers,investors,retailSales,sales,expenses]);
+  const total = visibleAccounts.reduce((sum,a)=>sum+(accountBalances[a.id] || 0),0);
+  const balanceText = (value:number) => formatCurrency(value,appSettings.showCents)+' ₽';
+  const receiptLine = receipt && <p role="status" className="text-center text-sm text-slate-600 dark:text-slate-300">{receipt}</p>;
   return (
-    <div className="space-y-8 animate-fade-in pb-20 w-full max-w-7xl mx-auto px-4">
-      {/* Шапка. Градиенты (заливка значка, текст заголовка, кнопка) убраны: их было
-          три подряд, а градиентный текст на мелком кегле ещё и теряет контраст.
-
-          На телефоне сверху почти не отступаем: у main уже есть свой padding, и
-          вместе с этими 1.5rem под плавающей шапкой набиралась заметная пустота.
-          На широком экране отступ прежний — там места хватает. */}
-      <div className="pt-1 sm:pt-6 space-y-5">
-        <div className="flex justify-between items-center">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-indigo-600 flex items-center justify-center text-white shadow-sm">
-              {ICONS.Wallet}
+    <div className="mx-auto w-full max-w-6xl animate-fade-in space-y-5 pb-20 pt-1 sm:px-4 sm:pt-5">
+      <header className="flex items-center justify-between gap-3">
+        <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Касса</h2>
+        {isManager && <button type="button" onClick={()=>setIsAdding(true)}
+          className="cash-accent flex items-center gap-1.5 rounded-xl px-2 py-2 text-sm font-semibold text-indigo-600">
+          <Plus size={18}/> Новый счёт
+        </button>}
+      </header>
+      {!!visibleAccounts.length && <>
+        <section className={cashCard+' cash-balance @container flex flex-col justify-between gap-5 md:flex-row md:flex-wrap md:items-center'}>
+          <div className="min-w-0">
+            <p className="text-sm text-slate-500 dark:text-slate-400">Всего в кассе</p>
+            <div className="mt-1 flex items-center gap-2">
+              <strong className="min-w-0 break-words text-3xl font-bold tracking-tight tabular-nums @3xl:text-4xl">{hideTotal?'••••••':balanceText(total)}</strong>
+              <button type="button" className="shrink-0 p-2 text-slate-400" aria-label={hideTotal?'Показать сумму':'Скрыть сумму'}
+                onClick={toggleHideTotal}>{hideTotal?<EyeOff size={20}/>:<Eye size={20}/>}</button>
             </div>
-            <h2 className="text-2xl font-bold text-slate-800 dark:text-white">Мои Счета</h2>
           </div>
-
-          {isManager && (
-            <button
-              onClick={() => setIsAdding(true)}
-              className="flex items-center gap-2 bg-indigo-600 text-white px-4 py-2.5 rounded-xl font-bold text-sm active:scale-95 transition-transform"
-            >
-              <span className="text-lg">{ICONS.Plus}</span>
-              <span className="hidden sm:inline">Новый счет</span>
-            </button>
-          )}
-        </div>
-
-        {/* Главное число страницы: сколько всего денег в кассе. Раньше его
-            приходилось складывать в уме по карточкам счетов. */}
-        {visibleAccounts.length > 0 && (() => {
-          const total = visibleAccounts.reduce((sum, a) => sum + (accountBalances[a.id] || 0), 0);
-          const shown = appSettings.showCents ? Math.abs(total) : Math.round(Math.abs(total));
-          const [whole, frac] = shown.toFixed(2).split('.');
-          return (
-            <div className="flex flex-col items-center">
-              <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
-                Всего в кассе
-              </span>
-              <div className="mt-1 flex items-center gap-2">
-                {hideTotal ? (
-                  <span className="text-4xl font-extrabold tracking-tight text-slate-800 dark:text-white leading-none">••••••</span>
-                ) : (
-                  <span className="text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-none">
-                    {total < 0 ? '−' : ''}{Number(whole).toLocaleString('ru-RU')}
-                    {appSettings.showCents && <span className="text-slate-400 dark:text-slate-500">,{frac}</span>}
-                    <span className="text-2xl text-slate-400 dark:text-slate-500 ml-1">₽</span>
-                  </span>
-                )}
-                <button
-                  onClick={toggleHideTotal}
-                  aria-label={hideTotal ? 'Показать сумму' : 'Скрыть сумму'}
-                  className="text-slate-400 dark:text-slate-500 active:scale-90 transition-transform shrink-0"
-                >
-                  {hideTotal ? (
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
-                      <line x1="1" y1="1" x2="23" y2="23" />
-                    </svg>
-                  ) : (
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                      <circle cx="12" cy="12" r="3" />
-                    </svg>
-                  )}
-                </button>
-              </div>
-            </div>
-          );
-        })()}
-
-      </div>
-
+          {isManager && <div className="flex gap-2 max-sm:[&>button]:flex-1 max-sm:[&>button]:flex-col max-sm:[&>button]:px-1 max-sm:[&>button]:py-2.5 max-sm:[&>button]:text-xs">
+            <button type="button" className={cashAction} onClick={()=>onAction('INCOME')}><ArrowDownLeft size={18} className="cash-in"/>Приход</button>
+            <button type="button" className={cashAction} onClick={()=>onAction('EXPENSE')}><ArrowUpRight size={18} className="cash-out"/>Расход</button>
+            {personalAccounts.length>1 && onPoolChanged && <button type="button" className={cashAction} onClick={()=>setCashMode('TRANSFER')}><ArrowLeftRight size={18} className="cash-accent"/>Перевод</button>}
+          </div>}
+        </section>
+        {!detailsAccount && receiptLine}
+      </>}
+      {(cashMode==='PLAN'||cashMode==='MANUAL') && singleInvestor && detailsAccount && onPoolChanged &&
+        <InvestorReinvestment account={detailsAccount} investor={singleInvestor} linked={linked} auto={cashMode==='PLAN'}
+          showCents={appSettings.showCents}
+          limits={investorCashProfit(detailsAccount,singleInvestor,sales,expenses,profitFromPaymentsOnly)}
+          onClose={()=>setCashMode(undefined)} onSaved={(changed,auto)=>{
+            onPoolChanged(changed);
+            setReceipt(auto?'Настройки сохранены':'Прибыль переведена в капитал');
+          }}/>}
+      {onPoolChanged && (cashMode==='TRANSFER' || (cashMode==='REINVEST' && personal && detailsAccount)) &&
+        <CashEntrySheet accounts={personalAccounts} balances={accountBalances}
+          showCents={appSettings.showCents}
+          reinvest={cashMode==='REINVEST' && detailsAccount ? {account:detailsAccount,limit:reinvestLimit} : undefined}
+          onClose={()=>setCashMode(undefined)} onSaved={changed=>{
+            onPoolChanged(changed);
+            setReceipt(cashMode==='REINVEST'?'Прибыль переведена в капитал':'Перевод выполнен');
+          }}/>}
       {/* Modals */}
-      {poolAccount && <PoolAccountingSheet account={poolAccount} onClose={()=>setPoolAccount(null)} onChanged={onPoolChanged || (()=>{})} onMoneyAction={(action,context)=>{setPoolAccount(null);onAction(action==='deposit'?'INCOME':'EXPENSE',{...context,...(action==='withdraw'?{payoutType:'INVESTMENT' as const}:{})});}} />}
+      {poolAccount && <PoolAccountingSheet
+        account={poolAccount} participantsFirst={detailsAccount?.id === poolAccount.id}
+        initialInvestorId={poolParticipantId}
+        onInvestorProfile={onInvestorProfile && !lockedAccountIds.includes(poolAccount.id)
+          ? id => {
+              setPoolAccount(null);
+              setPoolParticipantId(undefined);
+              onInvestorProfile(id, poolAccount.id);
+            } : undefined}
+        lockedInvestorIds={lockedInvestorIds}
+        onClose={() => { setPoolAccount(null); setPoolParticipantId(undefined); }}
+        onChanged={onPoolChanged || (() => {})}
+        onMoneyAction={(action, context) => {
+          setPoolAccount(null);
+          setPoolParticipantId(undefined);
+          if (action === 'deposit') onAction('INCOME', context);
+          else onAction('EXPENSE', { ...context, poolPayout: true });
+        }}
+      />}
       {isAdding && <CreateAccountModal onClose={() => setIsAdding(false)} onSubmit={handleCreateAccount} />}
       {editingAccount && onUpdateAccount && (
         <EditAccountModal account={editingAccount} onClose={() => setEditingAccount(null)} onUpdate={onUpdateAccount} />
@@ -1014,7 +1043,7 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
           <p className="text-sm sm:text-base text-slate-500 dark:text-slate-400 mb-6">Создайте первый счет для начала работы</p>
           {isManager && (
             <button onClick={() => setIsAdding(true)} className="inline-flex items-center gap-2 bg-gradient-to-r from-indigo-600 to-indigo-700 text-white px-5 py-2.5 sm:px-6 sm:py-3 rounded-xl font-bold hover:from-indigo-700 hover:to-indigo-800 transition-all text-sm sm:text-base">
-              <span>{ICONS.Plus}</span><span>Создать счет</span>
+              <span><Plus size={20} aria-hidden/></span><span>Создать счет</span>
             </button>
           )}
         </div>
@@ -1026,94 +1055,39 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
           <p className="text-sm text-slate-500 dark:text-slate-400">Верните нужный счет в списке ниже</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
-          {visibleAccounts.map(acc => {
-            // Счёт инвестора сверх лимита тарифа: виден, но операции по нему закрыты
-            const isLocked = lockedAccountIds.includes(acc.id);
-            return (
-            <div key={acc.id} className={`relative bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl shadow-sm overflow-hidden
-              transition-transform duration-150 ${
-              // Отклик на нажатие: карточка теперь открывает страницу счёта, и без
-              // просадки палец не получает подтверждения, что нажатие поймано.
-              // У заблокированного счёта отклика нет — он никуда не ведёт.
-              isLocked
-                ? 'opacity-70 ring-1 ring-amber-300 dark:ring-amber-800'
-                : 'cursor-pointer active:scale-[0.98]'
-            }`} onClick={() => { if (!isLocked) openAccountDetails(acc); }}>
-              <div className={`absolute inset-0 bg-gradient-to-br ${getAccountTypeColor(realAccountType(acc))} opacity-0 hover:opacity-5 transition-opacity`}></div>
-              <div className={`absolute top-0 left-0 right-0 h-1 bg-gradient-to-r ${getAccountTypeColor(realAccountType(acc))}`}></div>
-              <div className="relative p-4 sm:p-6">
-                <div className="flex items-start justify-between mb-3 sm:mb-4">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-full text-[10px] sm:text-xs font-bold bg-gradient-to-r ${getAccountTypeColor(realAccountType(acc))} text-white shadow-sm`}>
-                      {acc.type === 'SHARED' && <span className="text-[10px] sm:text-xs">{ICONS.Users}</span>}
-                      <span className="truncate max-w-[80px] sm:max-w-none">{getAccountTypeLabel(realAccountType(acc))}</span>
-                    </div>
-                    {acc.isMain && acc.type !== 'MAIN' && (
-                      <span className="inline-flex items-center px-2 py-1 rounded-full text-[10px] sm:text-xs font-bold bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400">⭐ Основной</span>
-                    )}
-                    {isLocked && (
-                      <span className="inline-flex items-center px-2 py-1 rounded-full text-[10px] sm:text-xs font-bold bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300">🔒 Сверх лимита</span>
-                    )}
+        <section className="space-y-3">
+          <h3 className="text-lg font-bold text-slate-900 dark:text-white">Счета</h3>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-3 sm:gap-4">
+            {visibleAccounts.map(acc => {
+              const isLocked=lockedAccountIds.includes(acc.id);
+              const kind=realAccountType(acc);
+              const Icon=accountIcons[kind] || Wallet;
+              const MaskIcon=isMasked(acc.id)?EyeOff:Eye;
+              const count=kind==='POOL'?acc.poolMemberIds?.length:kind==='SHARED'?acc.partners?.length:0;
+              return <article key={acc.id} className={cashCard+' relative transition-shadow hover:shadow-md sm:!p-5'}>
+                <div className="flex items-center gap-3">
+                  <span className={accountIconStyle}><Icon size={21} strokeWidth={1.8}/></span>
+                  <div className="min-w-0 flex-1">
+                    <h3 className="truncate font-semibold">{acc.name}</h3>
+                    <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                      {(kind==='MAIN' || kind==='CUSTOM') && acc.name === getAccountTypeLabel(kind) ? 'Личный' : getAccountTypeLabel(kind)}{count ? ' · '+count+' уч.' : ''}{acc.isMain && kind!=='MAIN'?' · Основной':''}
+                    </p>
                   </div>
-                  <button onClick={(e) => handleMenuClick(e, acc)} className="p-1.5 sm:p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg sm:rounded-xl transition-all z-10" aria-label="Действия со счетом">{ICONS.More}</button>
+                  <button type="button" aria-label={'Действия со счётом '+acc.name} onClick={()=>setActiveMenuAccount(acc)}
+                    className="relative z-10 -mr-2 rounded-xl p-2 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-700"><Ellipsis size={20}/></button>
                 </div>
-                <div className="space-y-3 sm:space-y-4">
-                  <div>
-                    <h3 className="font-bold text-lg sm:text-xl text-slate-800 dark:text-white mb-1 truncate">{acc.name}</h3>
-                    <div className="flex items-center gap-2">
-                      <p className="text-2xl sm:text-3xl font-bold bg-gradient-to-r from-slate-800 to-slate-600 dark:from-white dark:to-slate-300 bg-clip-text text-transparent">
-                        {renderAmount(acc.id, accountBalances[acc.id] || 0)}
-                      </p>
-                      <button
-                        onClick={(e) => { e.stopPropagation(); toggleAccountMask(acc.id); }}
-                        className="shrink-0 p-1.5 rounded-lg text-slate-300 dark:text-slate-600 hover:text-slate-500 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-all z-10"
-                        title={isMasked(acc.id) ? 'Показать сумму' : 'Скрыть сумму'}
-                        aria-label={isMasked(acc.id) ? 'Показать сумму' : 'Скрыть сумму'}
-                      >
-                        {isMasked(acc.id) ? ICONS.EyeOff : ICONS.Eye}
-                      </button>
-                    </div>
-                  </div>
-                  {acc.type === 'SHARED' && acc.partners && acc.partners.length > 0 && (
-                    <div className="flex items-center justify-between">
-                      <div className="flex -space-x-2 overflow-hidden">
-                        {acc.partners.slice(0, 4).map((pid, idx) => {
-                          const investor = investors.find(i => i.id === pid);
-                          const colors = ['bg-indigo-500', 'bg-purple-500', 'bg-pink-500', 'bg-amber-500'];
-                          return (
-                            <div key={pid} className={`inline-flex h-6 w-6 sm:h-8 sm:w-8 rounded-full ${colors[idx % colors.length]} ring-2 ring-white dark:ring-slate-800 items-center justify-center text-white text-[10px] sm:text-xs font-bold shadow-sm`} title={investor?.name}>
-                              {investor?.name?.charAt(0) || '?'}
-                            </div>
-                          );
-                        })}
-                        {acc.partners.length > 4 && (
-                          <div className="inline-flex h-6 w-6 sm:h-8 sm:w-8 rounded-full bg-slate-100 dark:bg-slate-700 ring-2 ring-white dark:ring-slate-800 items-center justify-center text-[10px] sm:text-xs font-bold text-slate-600 dark:text-slate-300">+{acc.partners.length - 4}</div>
-                        )}
-                      </div>
-                      <span className="text-[10px] sm:text-xs text-slate-400 dark:text-slate-500">{acc.partners.length} участников</span>
-                    </div>
-                  )}
-                  {acc.type === 'POOL' && (
-                    <div className="space-y-1.5">
-                      {getAccountShares(acc, investors).map(({ investor, percentage }) => (
-                        <div key={investor.id} className="flex items-center justify-between text-[11px] sm:text-xs">
-                          <span className="text-slate-600 dark:text-slate-300 truncate">{investor.name}</span>
-                          <span className="font-bold text-fuchsia-600 dark:text-fuchsia-400 shrink-0 ml-2">{Math.round(percentage)}%</span>
-                        </div>
-                      ))}
-                      <div className="flex items-center justify-between text-[11px] sm:text-xs pt-1 border-t border-slate-100 dark:border-slate-700">
-                        <span className="text-slate-400 dark:text-slate-500">Ваша доля (менеджер)</span>
-                        <span className="font-bold text-slate-500 dark:text-slate-400">{Math.round(getManagerSharePercent(acc, investors))}%</span>
-                      </div>
-                    </div>
-                  )}
+                <div className="mt-4 flex items-center justify-between gap-2">
+                  <strong className="min-w-0 break-words text-2xl font-bold tracking-tight tabular-nums">{renderAmount(acc.id,accountBalances[acc.id]||0)}</strong>
+                  <button type="button" onClick={()=>toggleAccountMask(acc.id)} aria-label={isMasked(acc.id)?'Показать сумму':'Скрыть сумму'}
+                    className="relative z-10 -mr-2 shrink-0 p-2 text-slate-400"><MaskIcon size={17}/></button>
                 </div>
-              </div>
-            </div>
-            );
-          })}
-        </div>
+                {isLocked ? <span className="mt-2 flex items-center gap-1 text-xs text-amber-600"><LockKeyhole size={13}/>Сверх лимита</span>
+                  : <button type="button" aria-label={'Открыть счёт '+acc.name} onClick={()=>openAccountDetails(acc)}
+                    className="absolute inset-0 rounded-3xl focus-visible:ring-2 focus-visible:ring-indigo-500"/>}
+              </article>;
+            })}
+          </div>
+        </section>
       )}
 
       {/* Скрытые счета — свёрнуты, но всегда под рукой */}
@@ -1200,6 +1174,10 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
                     {formatCurrency(investment.deposits, appSettings.showCents)} ₽
                   </span>
                 </div>
+                {!!investment.reinvested && <div className="flex items-center justify-between gap-3">
+                  <span className="text-slate-500 dark:text-slate-400">Реинвестировано</span>
+                  <strong>{formatCurrency(investment.reinvested, appSettings.showCents)} ₽</strong>
+                </div>}
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-slate-500 dark:text-slate-400">Возвращено себе</span>
                   <span className="font-semibold text-rose-500">
@@ -1232,12 +1210,6 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
                 ))}
               </div>
 
-              <div className="p-4 border-t border-slate-100 dark:border-slate-700">
-                <p className="text-[11px] text-slate-400 dark:text-slate-500">
-                  Вернуть вложенное — «Расход» → «Моя выплата» → «Из инвестиций».
-                  Из прибыли деньги берутся отдельной кнопкой и этой суммы не касаются.
-                </p>
-              </div>
             </Sheet>
       )}
 
@@ -1252,40 +1224,50 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
           страницах, и стрелка «назад» уходит в верхнюю панель. */}
       {detailsAccount && (
       <PagePush onClose={closeAccountDetails} showBackButton backOnDesktop scrollKey={`ACCOUNT:${detailsAccount.id}`}>
-        <div className="space-y-6">
-          <div className="flex flex-col items-center pt-1">
-            <div className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-gradient-to-r ${getAccountTypeColor(realAccountType(detailsAccount))} text-white`}>
-              {getAccountTypeLabel(realAccountType(detailsAccount))}
+        <div className="mx-auto max-w-5xl space-y-4 pb-12">
+          <header className={cashCard+' cash-balance flex flex-wrap items-center justify-between gap-4'}>
+            <div className="min-w-0">
+              <h2 className="truncate text-sm font-medium text-slate-500 dark:text-slate-400">{detailsAccount.name}</h2>
+              <p className="mt-1 break-words text-3xl font-bold tracking-tight tabular-nums sm:text-4xl">{balanceText(accountBalances[detailsAccount.id]||0)}</p>
             </div>
-            <h2 className="mt-2 text-xl font-bold text-slate-800 dark:text-white text-center truncate max-w-full">
-              {detailsAccount.name}
-            </h2>
-            {(() => {
-              const v = accountBalances[detailsAccount.id] || 0;
-              const shown = appSettings.showCents ? Math.abs(v) : Math.round(Math.abs(v));
-              const [whole, frac] = shown.toFixed(2).split('.');
-              return (
-                <span className="mt-2 text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-none">
-                  {v < 0 ? '−' : ''}{Number(whole).toLocaleString('ru-RU')}
-                  {appSettings.showCents && <span className="text-slate-400 dark:text-slate-500">,{frac}</span>}
-                  <span className="text-2xl text-slate-400 dark:text-slate-500 ml-1">₽</span>
-                </span>
-              );
-            })()}
-            <div className="flex items-stretch gap-2 mt-4 w-full max-w-xs">
-              <button
-                onClick={() => { const id = detailsAccount.id; closeAccountDetails(); onSelectAccount(id); }}
-                className="glass-surface rounded-2xl flex-1 py-2.5 text-[11px] font-bold text-slate-600 dark:text-slate-300 active:scale-95 transition-transform"
-              >Операции</button>
-              {detailsAccount.type === 'SHARED' && (
-                <button
-                  onClick={() => setSelectedSharedAccount(detailsAccount)}
-                  className="glass-surface rounded-2xl flex-1 py-2.5 text-[11px] font-bold text-slate-600 dark:text-slate-300 active:scale-95 transition-transform"
-                >Участники</button>
+            <div className="flex flex-wrap gap-2">
+              <button className={cashAction} onClick={openOperations}>Операции</button>
+              {isManager && !detailsAccount.isArchived && !lockedAccountIds.includes(detailsAccount.id) &&
+                <button type="button" className={cashAction} onClick={()=>setShowPayoutChoice(true)}>
+                  <ArrowUpRight aria-hidden size={16}/>Сделать выплату
+                </button>}
+              {singleInvestor && onPoolChanged && (
+                <button type="button" className={cashAction} onClick={()=>setCashMode('MANUAL')}>
+                  <RefreshCw aria-hidden size={16}/>Реинвестировать
+                </button>
               )}
+              {personal && onPoolChanged && reinvestLimit > 0 && (
+                <button type="button" className={cashAction} onClick={() => setCashMode('REINVEST')}>
+                  <RefreshCw aria-hidden size={16}/>Реинвестировать
+                </button>
+              )}
+              {isManager && detailsAccount.type==='POOL' && !lockedAccountIds.includes(detailsAccount.id) &&
+                <button className={cashAction} onClick={()=>setPoolAccount(detailsAccount)}>Участники</button>}
+              {detailsAccount.type==='SHARED' && <button className={cashAction} onClick={()=>setSelectedSharedAccount(detailsAccount)}>Участники</button>}
             </div>
-          </div>
-
+          </header>
+          {showPayoutChoice && <GlassSheet title="Сделать выплату" subtitle={detailsAccount.name} fit="content" zIndex={10000}
+            onClose={()=>setShowPayoutChoice(false)}>
+            <div className="space-y-3 pb-5">
+              <button type="button" disabled={!investors.some(i=>investorOwnsAccount(detailsAccount,i.id) && !lockedInvestorIds.includes(i.id))}
+                className={cashAction+' w-full justify-start !p-4 disabled:opacity-40'} onClick={()=>{
+                  const members=investors.filter(i=>investorOwnsAccount(detailsAccount,i.id) && !lockedInvestorIds.includes(i.id));
+                  const selected=members.find(i=>i.id===profitFilterInvestorId) || (members.length===1?members[0]:undefined);
+                  setShowPayoutChoice(false);
+                  onAction('EXPENSE',{accountId:detailsAccount.id,sourceType:'INVESTOR',investorId:selected?.id});
+                }}><Users aria-hidden size={20}/>Выплата инвестору</button>
+              <button type="button" className={cashAction+' w-full justify-start !p-4'} onClick={()=>{
+                setShowPayoutChoice(false);
+                onAction('EXPENSE',{accountId:detailsAccount.id,sourceType:'OTHER',category:'Моя выплата'});
+              }}><Wallet aria-hidden size={20}/>Выплатить себе</button>
+            </div>
+          </GlassSheet>}
+          {receiptLine}
           {/* Рассрочка и магазин — разные деньги и разные вопросы, поэтому у счёта
               со складом они разведены по вкладкам, как на главном экране. */}
           {showCashTab && (
@@ -1318,44 +1300,13 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
           )}
 
           {(!showCashTab || accountTab === 'installments') && (<>
-          {/* Инвестировано — свои деньги в этом счёте. Стоит рядом с балансом:
-              баланс отвечает «сколько лежит», а эта карточка — «сколько из этого
-              моё вложенное, которое я ещё не вернул». Появляется, только когда
-              вложение есть: пустая строка с нулём ничего не сообщает. */}
-          {isManager && investment.invested > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowInvestment(true)}
-              className="w-full text-left bg-white dark:bg-slate-800 p-4 sm:p-5 rounded-2xl border border-purple-200 dark:border-purple-900/50 shadow-sm hover:shadow-md active:scale-[0.99] transition-all flex items-center gap-4"
-            >
-              <div className="w-11 h-11 shrink-0 rounded-xl bg-purple-100 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400 flex items-center justify-center">
-                {ICONS.Wallet}
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">Инвестировано</p>
-                <p className="text-xl sm:text-2xl font-bold text-slate-800 dark:text-white leading-tight">
-                  {formatCurrency(investment.left, appSettings.showCents)} ₽
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  вложено {formatCurrency(investment.invested, appSettings.showCents)} ₽
-                  {investment.returned > 0 && ` · возвращено ${formatCurrency(investment.returned, appSettings.showCents)} ₽`}
-                </p>
-              </div>
-              <span className="text-slate-300 dark:text-slate-600 shrink-0">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <polyline points="9 18 15 12 9 6"/>
-                </svg>
-              </span>
-            </button>
-          )}
-
           {/* Состав пула. Показываем сразу под балансом: в общей кассе лежат чужие
               деньги, и первый вопрос к такому счёту — чьи именно и сколько. */}
           {isManager && poolComposition && (
             <div className={`${POOL_PANEL_CLASS} p-4 sm:p-5`}>
               <div className="flex items-start justify-between gap-3 mb-4">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="w-9 h-9 rounded-xl bg-primary-50 text-primary-600 dark:bg-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">{ICONS.Users}</span>
+                  <span className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 dark:bg-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">{ICONS.Users}</span>
                   <div className="min-w-0">
                     <h4 className="text-sm font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">Состав пула</h4>
                     <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">
@@ -1383,7 +1334,8 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
                   </thead>
                   <tbody className="divide-y divide-slate-50 dark:divide-slate-700">
                     {poolComposition.rows.map(row => (
-                      <tr key={row.investor.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-700/50 transition-colors">
+                      <tr key={row.investor.id} onClick={() => openMember(row.investor.id)}
+                          className={canOpenMember ? 'cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-700/50 transition-colors' : ''}>
                         <td className="py-3 pl-1">
                           <div className="flex items-center gap-2.5">
                             <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${row.isActive ? `${row.palette.bg} ${row.palette.text}` : 'bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-400'}`}>
@@ -1391,14 +1343,20 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
                             </div>
                             <div className="min-w-0">
                               <p className="font-medium text-slate-700 dark:text-slate-200 truncate">
-                                {row.investor.name}
+                                {canOpenMember ? <button type="button" aria-label={`Открыть профиль: ${row.investor.name}`}
+                                  className="font-semibold text-indigo-600 dark:text-slate-100"
+                                  onClick={e => { e.stopPropagation();
+                                    if (onInvestorProfile && !lockedInvestorIds.includes(row.investor.id)) onInvestorProfile(row.investor.id, detailsAccount.id);
+                                    else openMember(row.investor.id); }}>
+                                  {row.investor.name} <span aria-hidden="true">›</span>
+                                </button> : row.investor.name}
                                 {row.investor.id === poolComposition.ownerId && (
                                   <span className="ml-1.5 align-middle px-1.5 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">вы</span>
                                 )}
                               </p>
                               <p className="text-[11px] text-slate-400 dark:text-slate-500">
                                 {row.investor.id === poolComposition.ownerId
-                                  ? `вложения ${formatCurrency(row.receivedProfit, false)} ₽ · управление ${formatCurrency(poolComposition.managerReceived, false)} ₽`
+                                  ? `Инвестор и управляющий`
                                   : row.isActive ? `${poolInvestorRate(detailsAccount,row.investor)}% ставка · ${Math.round(row.profitShare * 10) / 10}% приб.` : 'вышел из пула'}
                               </p>
                             </div>
@@ -1464,14 +1422,7 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
                   </tfoot>
                 </table>
               </div>
-              <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-3">
-                Прибыль — за выбранный ниже период; доли — на сегодня.
-              </p>
-              {poolComposition.ownerId && (
-                <p className="mt-1.5 text-[11px] leading-snug text-slate-400 dark:text-slate-500">
-                  «Вы» — прибыль ваших вложений и доля за управление: с денег других инвесторов и с договоров, оформленных до их входа. Доли инвесторов от этого не меняются.
-                </p>
-              )}
+              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">Доли на сегодня · прибыль за период</p>
             </div>
           )}
 
@@ -1508,7 +1459,7 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
                         label="Фильтр по инвестору"
                         title="Инвестор"
                         value={profitFilterInvestorId}
-                        onChange={setProfitFilterInvestorId}
+                        onChange={selectProfitInvestor}
                         options={[
                             { id: 'ALL', name: 'Все инвесторы' },
                             ...investorProfitBreakdown.map(m => ({ id: m.investor.id, name: m.investor.name })),
@@ -1524,7 +1475,7 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
                                 onClick={() => applyPeriodMode(key)}
                                 className={`flex-1 min-w-[68px] py-2 rounded-xl text-xs font-bold transition-colors ${
                                     periodMode === key
-                                        ? 'glass-surface text-indigo-600 dark:text-indigo-300'
+                                        ? 'glass-surface text-indigo-600 dark:text-indigo-700'
                                         : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
                                 }`}
                             >
@@ -1558,113 +1509,20 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
                 )}
             </div>
 
-            <p className="text-[10px] sm:text-xs text-center text-slate-400 dark:text-slate-500 bg-slate-50 dark:bg-slate-900 py-2 rounded-lg mt-3">
-                {(() => {
-                    const { start, end } = myProfitPeriod;
-                    if (periodMode === 'ALL') return 'Показаны данные за все время';
-                    const fmt = (d: string) => new Date(d).toLocaleDateString('ru-RU');
-                    // В режиме «Свой» одно из полей можно очистить — тогда границы нет
-                    if (!start) return `по ${fmt(end)}`;
-                    if (!end) return `с ${fmt(start)}`;
-                    return start === end ? fmt(start) : `${fmt(start)} — ${fmt(end)}`;
-                })()}
-            </p>
+            {periodMode==='CUSTOM' && !showProfitFilters && <p className="mt-1 text-xs text-slate-500">
+              {[myProfitPeriod.start,myProfitPeriod.end].filter(Boolean).map(d=>formatDate(d)).join(' — ')}
+            </p>}
         </div>
-
-        {!hideManagerProfit && <>
-        {/* Заголовок */}
-        <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-xl bg-emerald-600 flex items-center justify-center text-white">
-                {ICONS.TrendingUp}
-            </div>
-            <div><h3 className="text-xl font-bold text-slate-800 dark:text-white">Моя прибыль</h3>
-              {selectedManagerInvestor&&<p className="text-xs text-slate-500 dark:text-slate-400">От вложений: {selectedManagerInvestor.name}</p>}
-            </div>
-        </div>
-
-        {/* В срезе участника — только его источники начислений. Общие выплаты
-            не показываем под его именем: они не привязаны к инвестору. */}
-        <div className="grid grid-cols-2 gap-3 sm:gap-4">
-
-            {/* 1. Ожидаемая прибыль */}
-            <div className="group bg-white dark:bg-slate-800 p-4 sm:p-5 rounded-2xl shadow-[0_2px_10px_-3px_rgba(6,81,237,0.1)] transition-all duration-300 border border-slate-100 dark:border-slate-700 flex flex-col relative overflow-hidden cursor-default">
-
-                <div
-                    className="w-10 h-10 sm:w-12 sm:h-12 bg-emerald-100 dark:bg-emerald-900/30 rounded-xl flex items-center justify-center text-emerald-600 dark:text-emerald-400 mb-4 z-10 relative transition-colors duration-300 shadow-sm">
-                    <svg className="w-5 h-5 sm:w-6 sm:h-6" viewBox="0 0 24 24" fill="currentColor">
-                        <text x="5" y="18" fontSize="16" fontWeight="bold">₽</text>
-                    </svg>
-                </div>
-                <div className="z-10 relative mt-auto">
-                    <p className="text-[10px] sm:text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wide mb-1 leading-tight">Ожидается</p>
-                    <p className="text-lg sm:text-2xl font-bold text-slate-800 dark:text-white break-words leading-none">
-                        {formatCurrency(managerExpectedInFilter, appSettings.showCents)}
-                        <span className="text-xs sm:text-sm text-slate-400 dark:text-slate-500 ml-1 font-bold">₽</span>
-                    </p>
-                </div>
-            </div>
-
-            {/* 2. Полученная прибыль */}
-            <button type="button" aria-label="Получено менеджеру: открыть операции" onClick={() => setProfitDialog({who:'manager',view:'received'})} className="group text-left bg-white dark:bg-slate-800 p-4 sm:p-5 rounded-2xl shadow-[0_2px_10px_-3px_rgba(6,81,237,0.1)] transition-all duration-300 border border-slate-100 dark:border-slate-700 flex flex-col relative overflow-hidden cursor-pointer">
-
-                <div className="w-10 h-10 sm:w-12 sm:h-12 bg-emerald-100 dark:bg-emerald-900/30 rounded-xl flex items-center justify-center text-emerald-600 dark:text-emerald-400 mb-4 z-10 relative transition-colors duration-300 shadow-sm">
-                    <svg className="w-5 h-5 sm:w-6 sm:h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
-                    </svg>
-                </div>
-                <div className="z-10 relative mt-auto">
-                    <p className="text-[10px] sm:text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wide mb-1 leading-tight">Получено</p>
-                    <p className="text-lg sm:text-2xl font-bold text-slate-800 dark:text-white break-words leading-none">
-                        {formatCurrency(managerAccrualLedger.received, appSettings.showCents)}
-                        <span className="text-xs sm:text-sm text-slate-400 dark:text-slate-500 ml-1 font-bold">₽</span>
-                    </p>
-
-                </div>
-            </button>
-
-            {!selectedManagerInvestor && <>
-            {/* 3. Выплачено */}
-            <button type="button" aria-label="Выплачено менеджеру: открыть операции" onClick={() => setProfitDialog({who:'manager',view:'paid'})} className="group text-left bg-white dark:bg-slate-800 p-4 sm:p-5 rounded-2xl shadow-[0_2px_10px_-3px_rgba(6,81,237,0.1)] transition-all duration-300 border border-slate-100 dark:border-slate-700 flex flex-col relative overflow-hidden cursor-pointer">
-
-                <div className="w-10 h-10 sm:w-12 sm:h-12 bg-rose-100 dark:bg-rose-900/30 rounded-xl flex items-center justify-center text-rose-600 dark:text-rose-400 mb-4 z-10 relative transition-colors duration-300 shadow-sm">
-                    <svg className="w-5 h-5 sm:w-6 sm:h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z" />
-                    </svg>
-                </div>
-                <div className="z-10 relative mt-auto">
-                    <p className="text-[10px] sm:text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wide mb-1 leading-tight">Выплачено</p>
-                    <p className="text-lg sm:text-2xl font-bold text-slate-800 dark:text-white break-words leading-none">
-                        {formatCurrency(totalManagerProfitWithdrawn, appSettings.showCents)}
-                        <span className="text-xs sm:text-sm text-slate-400 dark:text-slate-500 ml-1 font-bold">₽</span>
-                    </p>
-                </div>
-            </button>
-
-            {/* 4. Доступно к выводу (кликабельно) */}
-            <button type="button" aria-label="К выводу менеджеру: открыть операции"
-                onClick={() => setProfitDialog({who:'manager',view:'available'})}
-                className="group text-left bg-gradient-to-br from-slate-800 to-slate-900 p-4 sm:p-5 rounded-2xl shadow-[0_2px_10px_-3px_rgba(6,81,237,0.1)] transition-all duration-300 border border-slate-700 flex flex-col relative overflow-hidden cursor-pointer"
-            >
-                <div
-                    className="w-10 h-10 sm:w-12 sm:h-12 bg-white/20 rounded-xl flex items-center justify-center text-white mb-4 z-10 relative transition-colors duration-300 shadow-sm">
-                    <svg className="w-5 h-5 sm:w-6 sm:h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                              d="M7 11l5-5m0 0l5 5m-5-5v12"/>
-                    </svg>
-                </div>
-                <div className="z-10 relative mt-auto">
-                    <p className="text-[10px] sm:text-xs font-bold text-slate-300 uppercase tracking-wide mb-1 leading-tight">К выводу</p>
-                    <p className="text-lg sm:text-2xl font-bold text-white break-words leading-none">
-                        {formatCurrency(managerProfitBalance, appSettings.showCents)}
-                        <span className="text-xs sm:text-sm text-slate-400 ml-1 font-bold">₽</span>
-                    </p>
-                    <p className="text-[10px] sm:text-xs text-slate-400 mt-1">Нажмите для деталей</p>
-                </div>
-            </button>
-            </>}
-
-        </div>
-        </>}
+        {singleInvestor && <InvestorCapitalPanel investor={singleInvestor.initialAmount} manager={investment.left} showCents={appSettings.showCents}>
+          {onPoolChanged && <AutoSetting account={detailsAccount} open={()=>setCashMode('PLAN')}/>}
+        </InvestorCapitalPanel>}
+        {personal && <CapitalPanel investment={investment} showCents={appSettings.showCents} onOpen={()=>setShowInvestment(true)}/>}
+        {!hideManagerProfit && (
+          <ProfitTiles who="manager" origin={selectedManagerInvestor?.name}
+            expected={managerExpectedInFilter} received={managerAccrualLedger.received}
+            paid={totalManagerProfitWithdrawn} available={managerProfitBalance}
+            showCents={appSettings.showCents} onOpen={view => setProfitDialog({who:'manager', view})}/>
+        )}
         {selectedManagerInvestor&&<button type="button" onClick={()=>setProfitFilterInvestorId('ALL')}
           className="flex w-full items-center justify-between gap-3 rounded-xl bg-slate-50 px-4 py-3 text-left text-sm font-medium text-primary-600 dark:bg-slate-800 dark:text-primary-300">
           <span>Выплаты и остаток по пулу</span><span aria-hidden>›</span>
@@ -1673,102 +1531,15 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
      )}
 
 
-        {/* 🔹🔹🔹 БЛОК: Прибыль инвестора (только если есть инвесторы) 🔹🔹🔹 */}
         {isManager && investorProfitStats && (
-            <div className="space-y-6 pt-4">
-                <div className="flex items-center gap-3">
-                    <div
-                        className="w-8 h-8 rounded-xl bg-purple-600 flex items-center justify-center text-white">
-                {ICONS.Users}
-            </div>
-            <h3 className="text-xl font-bold bg-gradient-to-r from-slate-800 to-purple-800 dark:from-white dark:to-purple-400 bg-clip-text text-transparent">
-                Прибыль инвестора
-            </h3>
-        </div>
-
-        {/* Сетка: 2 карточки в ряд — при выбранном конкретном инвесторе (см. фильтр выше) показывает его личные цифры,
-            при "Все инвесторы" — сумму по всем участникам счёта/пула. */}
-        <div className="grid grid-cols-2 gap-3 sm:gap-4">
-
-            {/* 1. Ожидаемая прибыль инвестора */}
-            <div className="group bg-white dark:bg-slate-800 p-4 sm:p-5 rounded-2xl shadow-[0_2px_10px_-3px_rgba(6,81,237,0.1)] transition-all duration-300 border border-slate-100 dark:border-slate-700 flex flex-col relative overflow-hidden cursor-default">
-
-                <div
-                    className="w-10 h-10 sm:w-12 sm:h-12 bg-emerald-100 dark:bg-emerald-900/30 rounded-xl flex items-center justify-center text-emerald-600 dark:text-emerald-400 mb-4 z-10 relative transition-colors duration-300 shadow-sm">
-                    <svg className="w-5 h-5 sm:w-6 sm:h-6" viewBox="0 0 24 24" fill="currentColor">
-                        <text x="5" y="18" fontSize="16" fontWeight="bold">₽</text>
-                    </svg>
-                </div>
-                <div className="z-10 relative mt-auto">
-                    <p className="text-[10px] sm:text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wide mb-1 leading-tight">Ожидается</p>
-                    <p className="text-lg sm:text-2xl font-bold text-slate-800 dark:text-white break-words leading-none">
-                        {formatCurrency(investorProfitStats.expectedProfit, appSettings.showCents)}
-                        <span className="text-xs sm:text-sm text-slate-400 dark:text-slate-500 ml-1 font-bold">₽</span>
-                    </p>
-                </div>
-            </div>
-
-            {/* 2. Полученная прибыль инвестора */}
-            <button type="button" aria-label="Получено инвесторам: открыть операции" onClick={() => setProfitDialog({who:'investors',view:'received'})} className="group text-left bg-white dark:bg-slate-800 p-4 sm:p-5 rounded-2xl shadow-[0_2px_10px_-3px_rgba(6,81,237,0.1)] transition-all duration-300 border border-slate-100 dark:border-slate-700 hover:border-violet-200 flex flex-col relative overflow-hidden cursor-pointer">
-
-                <div className="w-10 h-10 sm:w-12 sm:h-12 bg-violet-100 dark:bg-violet-900/30 rounded-xl flex items-center justify-center text-violet-600 dark:text-violet-400 mb-4 z-10 relative transition-colors duration-300 shadow-sm">
-                    <svg className="w-5 h-5 sm:w-6 sm:h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
-                    </svg>
-                </div>
-                <div className="z-10 relative mt-auto">
-                    <p className="text-[10px] sm:text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wide mb-1 leading-tight">Получено</p>
-                    <p className="text-lg sm:text-2xl font-bold text-slate-800 dark:text-white break-words leading-none">
-                        {formatCurrency(investorProfitStats.receivedProfit, appSettings.showCents)}
-                        <span className="text-xs sm:text-sm text-slate-400 dark:text-slate-500 ml-1 font-bold">₽</span>
-                    </p>
-
-                </div>
-            </button>
-
-            {/* 3. Выплачено инвестору */}
-            <button type="button" aria-label="Выплачено инвесторам: открыть операции" onClick={() => setProfitDialog({who:'investors',view:'paid'})} className="group text-left bg-white dark:bg-slate-800 p-4 sm:p-5 rounded-2xl shadow-[0_2px_10px_-3px_rgba(6,81,237,0.1)] transition-all duration-300 border border-slate-100 dark:border-slate-700 flex flex-col relative overflow-hidden cursor-pointer">
-
-                <div className="w-10 h-10 sm:w-12 sm:h-12 bg-rose-100 dark:bg-rose-900/30 rounded-xl flex items-center justify-center text-rose-600 dark:text-rose-400 mb-4 z-10 relative transition-colors duration-300 shadow-sm">
-                    <svg className="w-5 h-5 sm:w-6 sm:h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z" />
-                    </svg>
-                </div>
-                <div className="z-10 relative mt-auto">
-                    <p className="text-[10px] sm:text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wide mb-1 leading-tight">Выплачено</p>
-                    <p className="text-lg sm:text-2xl font-bold text-slate-800 dark:text-white break-words leading-none">
-                        {formatCurrency(investorLedger.paid, appSettings.showCents)}
-                        <span className="text-xs sm:text-sm text-slate-400 dark:text-slate-500 ml-1 font-bold">₽</span>
-                    </p>
-                </div>
-            </button>
-
-            {/* 4. Доступно инвестору (кликабельно) */}
-            <button type="button" aria-label="К выводу инвесторам: открыть операции"
-                onClick={() => setProfitDialog({who:'investors',view:'available'})}
-                className="group text-left bg-gradient-to-br from-slate-800 to-slate-900 p-4 sm:p-5 rounded-2xl shadow-[0_2px_10px_-3px_rgba(6,81,237,0.1)] transition-all duration-300 border border-slate-700 flex flex-col relative overflow-hidden cursor-pointer"
-            >
-                <div
-                    className="w-10 h-10 sm:w-12 sm:h-12 bg-white/20 rounded-xl flex items-center justify-center text-white mb-4 z-10 relative transition-colors duration-300 shadow-sm">
-                    <svg className="w-5 h-5 sm:w-6 sm:h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                              d="M7 11l5-5m0 0l5 5m-5-5v12"/>
-                    </svg>
-                </div>
-                <div className="z-10 relative mt-auto">
-                    <p className="text-[10px] sm:text-xs font-bold text-slate-300 uppercase tracking-wide mb-1 leading-tight">К
-                        выводу</p>
-                    <p className="text-lg sm:text-2xl font-bold text-white break-words leading-none">
-                        {formatCurrency(investorProfitStats.balance, appSettings.showCents)}
-                        <span className="text-xs sm:text-sm text-slate-400 ml-1 font-bold">₽</span>
-                    </p>
-                    <p className="text-[10px] sm:text-xs text-slate-400 mt-1">Нажмите для деталей</p>
-                </div>
-            </button>
-
-        </div>
-    </div>
-)}
+          <div ref={investorProfitRef} className="scroll-mt-4">
+          <ProfitTiles who="investors" expected={investorProfitStats.expectedProfit}
+            received={investorProfitStats.receivedProfit} paid={investorLedger.paid}
+            available={investorProfitStats.balance} showCents={appSettings.showCents}
+            onOpen={view => setProfitDialog({who:'investors', view})}/>
+          </div>
+        )}
+        {isManager && <RecentCash rows={recent} onOpen={openOperations} showCents={appSettings.showCents}/>}
           </>)}
         </div>
       </PagePush>

@@ -1,4 +1,4 @@
-import {isMonthlyPool,monthlyPoolApplies,poolMonthlyReports,poolReinvested} from '../shared/profit.js';
+import {isInvestorCash,isMonthlyPool,monthlyPoolApplies,poolMonthlyReports,poolReinvested} from '../shared/profit.js';
 import type { Account, Expense, Investor, RetailSale, Sale } from '../types';
 import { turnoverRestDetails, type TurnoverRestDetails } from './turnoverRest';
 import {
@@ -133,11 +133,25 @@ export const turnoverBreakdown = (args: {
 
   // Выплаты и расходы «из прибыли» — как в кассе
   let mgrOut = 0, invOut = 0;
+  for (const a of accounts) if (ids.has(a.id)) {
+    for (const r of a.cashEntries || []) if (r.kind === 'REINVEST') {
+      if (!r.investorId || ownerIds.has(r.investorId)) mgrOut += r.amount;
+      else { invOut += r.amount; perOf(r.investorId).out += r.amount; }
+    }
+  }
   const expenseDeductions = new Map<Expense, number>();
   for (const e of expenses) {
     if (!ids.has(e.accountId)) continue;
     const account = accountOf(e.accountId);
     const beforeDeductions = mgrOut + invOut;
+    if (account && isInvestorCash(account) && e.payoutType === 'PROFIT') {
+      const recipient = e.investorId || account.ownerId!;
+      const amount = Number(e.amount) || 0;
+      if (ownerIds.has(recipient)) mgrOut += amount;
+      else { invOut += amount; perOf(recipient).out += amount; }
+      expenseDeductions.set(e,amount);
+      continue;
+    }
     if (e.category === 'Моя выплата') {
       if (e.managerPayoutSource !== 'CAPITAL') mgrOut += Number(e.amount) || 0;
     } else if (e.fromProfit) {
@@ -157,8 +171,13 @@ export const turnoverBreakdown = (args: {
     expenseDeductions.set(e, mgrOut + invOut - beforeDeductions);
   }
 
-  for(const account of accounts.filter(a=>ids.has(a.id)&&isMonthlyPool(a)))for(const id of account.poolMemberIds||[]){
-    const amount=poolReinvested(account,id);if(ownerIds.has(id))mgrOut+=amount;else{invOut+=amount;perOf(id).out+=amount;}
+  for(const account of accounts.filter(a=>ids.has(a.id)&&isMonthlyPool(a))){
+    mgrOut+=poolReinvested(account,'__manager__');
+    for(const id of account.poolMemberIds||[]){
+      const amount=poolReinvested(account,id);
+      if(ownerIds.has(id))mgrOut+=amount;
+      else{invOut+=amount;perOf(id).out+=amount;}
+    }
   }
 
   // Вложения инвесторов в эти счета — текущие суммы (после довложений и возвратов)

@@ -2,7 +2,7 @@ import type {Account} from '../types';
 import {isMonthlyPool,poolDay} from '../shared/profit.js';
 import {dateFromInput,toInputDate} from './saleMath';
 
-export type MoneyActionContext={accountId?:string|null;investorId?:string;payoutType?:'INVESTMENT'|'PROFIT'};
+export type MoneyActionContext={accountId?:string|null;investorId?:string;poolPayout?:boolean;payoutType?:'INVESTMENT'|'PROFIT';category?:string;sourceType?:'INVESTOR'|'OTHER'};
 
 /** Та же дата, что при подтверждении расхода: сейчас либо полдень прошлого дня.
  * Полночь исключила бы из доступного капитала сегодняшнее пополнение. */

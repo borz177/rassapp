@@ -40,16 +40,28 @@ function createCustomerRecordHandlers({pool, getTargetUserId, canAccessUserData,
       if (!input || Array.isArray(input) || typeof input.id!=='string' || !/^[\w-]{8,100}$/.test(input.id) || typeof input.customerId!=='string' || !input.customerId || input.customerId.length>200 || (input.saleId!=null && (typeof input.saleId!=='string'||input.saleId.length>200))) throw fail(400,'Проверьте данные записи.');
       let content;try{content=(await shared).customerRecordContent(input);}catch(e){throw fail(400,e.message);}
       const saleId=input.saleId||undefined;
+      if(content.outcome==='PROMISE'&&!saleId)throw fail(400,'Выберите договор.');
       const {owner,actorName,sale}=await access(client,req.user,input.customerId,saleId,'create');
       if(input.createdAt!=null&&(typeof input.createdAt!=='string'||input.createdAt.length>64))throw fail(400,'Проверьте дату записи.');
       const createdAt=new Date(input.createdAt||Date.now());
       if (!Number.isFinite(createdAt.getTime()) || createdAt.getTime()>Date.now()+300000 || createdAt.getTime()<0) throw fail(400,'Проверьте дату записи.');
       const record={id:input.id,userId:owner,customerId:input.customerId,...(saleId?{saleId,saleTitle:sale.productName||'Договор'}:{}),...content,createdAt:createdAt.toISOString(),createdByUserId:req.user.id,createdByName:actorName};
+      if(content.outcome==='PROMISE'){
+        if(sale.type!=='INSTALLMENT'||sale.status!=='ACTIVE'||!(sale.remainingAmount>=content.amount)){
+          // После первой успешной записи остаток мог измениться до повтора.
+          const prior=await client.query("SELECT 1 FROM data_items WHERE user_id=$1 AND id=$2 AND type='customerRecords'",[owner,record.id]);
+          if(!prior.rowCount)throw fail(400,'Проверьте договор и остаток долга.');
+        }
+        // Оплаты, уже проведённые в день разговора, не выполняют новое обещание.
+        const {mskDay}=require('./ai/collections');
+        const day=mskDay(createdAt);
+        record.priorPaymentIds=(sale.paymentPlan||[]).filter(p=>p.isPaid&&p.isRealPayment&&mskDay(p.actualDate||p.date)===day).map(p=>p.id);
+      }
       const inserted=await client.query("INSERT INTO data_items(id,user_id,type,data,updated_at) VALUES($1,$2,'customerRecords',$3,NOW()) ON CONFLICT(id) DO NOTHING RETURNING data",[record.id,owner,JSON.stringify(record)]);
       if (inserted.rows.length) return inserted.rows[0].data;
       const existing=(await client.query("SELECT data FROM data_items WHERE id=$1 AND user_id=$2 AND type='customerRecords'",[record.id,owner])).rows[0]?.data;
       // Повтор после обрыва связи возвращает ту же запись, не создавая дубль.
-      if (!existing || existing.createdByUserId!==req.user.id || existing.customerId!==record.customerId || (existing.saleId||'')!==(saleId||'') || existing.kind!==content.kind || existing.text!==content.text) throw Object.assign(fail(409,'Запись с этим идентификатором уже существует.'),{code:'ID_TAKEN'});
+      if (!existing || existing.createdByUserId!==req.user.id || existing.customerId!==record.customerId || (existing.saleId||'')!==(saleId||'') || ['kind','text','outcome','amount','dueDate'].some(key=>existing[key]!==content[key])) throw Object.assign(fail(409,'Запись с этим идентификатором уже существует.'),{code:'ID_TAKEN'});
       return existing;
     }),
     remove: execute(async(req,client)=>{
