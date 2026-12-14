@@ -66,7 +66,7 @@ export default function DashboardPaymentCalendar({ todayKey, selectedDayKey, per
     </div>
 
     <SmoothDisclosureBody open={open} id={id}>
-      <section aria-label="Календарь платежей" className="mt-3 w-full max-w-md rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4 dark:border-slate-700 dark:bg-slate-800">
+      <section aria-label="Календарь платежей" className="dashboard-card mt-3 w-full max-w-md rounded-2xl border border-slate-200 bg-slate-50 p-3 shadow-sm sm:p-4 dark:border-slate-700 dark:bg-slate-800">
         <div className="mb-3 flex items-center justify-between gap-2">
           <h3 aria-live="polite" className="min-w-0 text-xs font-semibold capitalize text-slate-800 min-[360px]:text-sm dark:text-white">
             {monthDate.toLocaleDateString('ru-RU', { month: 'long', timeZone: 'Europe/Moscow' })} {year}

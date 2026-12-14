@@ -129,7 +129,7 @@ const MacDashboardHero: React.FC<Props> = ({ part, userName, sales, retailSales,
 
   return (
     <section className="mac-hero">
-      <div className="mac-card p-6">
+      <div className="dashboard-card mac-card p-6">
         <div className="flex items-start justify-between gap-4 mb-4">
           <div>
             <p className="text-[15px] font-semibold text-slate-900 dark:text-white">{retail ? 'Продажи за наличные' : 'Поступления от клиентов'}</p>

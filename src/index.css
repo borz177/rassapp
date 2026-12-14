@@ -1365,7 +1365,6 @@ html.shell-win .shell-window-head { padding-right: 152px !important; }
     border-color: rgba(255, 255, 255, 0.07);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 12px 32px -18px rgba(0, 0, 0, 0.55);
   }
-  .shell-floating .dash-stat-blob { display: none; }
   .shell-floating .dash-stat-icon {
     position: absolute;
     top: 18px;
@@ -1539,7 +1538,7 @@ html.shell-win .shell-window-head { padding-right: 152px !important; }
   .shell-floating:not(.dark) :is(.shell-main, .page-push-layer) :is(
     :is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(.bg-white, [class*="bg-white/8"], [class*="bg-white/9"]):not(.sticky),
     .mac-card, .dash-stat
-  ) {
+  ):not(:where(.dashboard-card)) {
     background: rgba(255, 255, 255, 0.72) !important;
     border: 1px solid rgba(255, 255, 255, 0.45) !important;
     box-shadow:
@@ -1887,4 +1886,11 @@ html.vv-reflow body { padding-bottom: 1px; }
 @media (prefers-reduced-motion: reduce) {
   .ai-orb, .ai-orb .ai-orb-spark, .ai-msg-in, .ai-card-in, .ai-dot, .ai-mic-ring, .ai-menu-in, .ai-caret { animation: none !important; }
   .ai-busy-ring { animation-duration: 3s; }
+}
+
+/* Одинаковая светлая поверхность карточек кассы и главной, без градиента. */
+html:not(.dark) :is(.cash-card, .cash-page-card, .dashboard-card) {
+  background: #f1f5fb;
+  border-color: color-mix(in srgb, var(--color-primary-500) 5%, #e6ebf2);
+  box-shadow: inset 0 1px rgb(255 255 255 / 85%), 0 2px 4px rgb(30 50 80 / 3%), 0 10px 24px -18px rgb(30 50 80 / 28%);
 }
