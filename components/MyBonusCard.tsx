@@ -49,7 +49,7 @@ const MyBonusCard: React.FC<{ hideBalance?: boolean }> = ({ hideBalance = false 
   const rate = hideBalance ? '••••' : `${bonus.percentage}%`;
 
   return (
-    <div className="app-card bg-gradient-to-br from-emerald-500 to-emerald-600 rounded-2xl p-5 shadow-lg text-slate-900 dark:text-white">
+    <div className="bg-gradient-to-br from-emerald-500 to-emerald-600 rounded-2xl p-5 shadow-lg text-white">
       <div className="flex items-start justify-between gap-3 mb-4">
         <div className="min-w-0">
           <p className="text-sm font-bold opacity-90">Моя премия</p>
@@ -75,7 +75,7 @@ const MyBonusCard: React.FC<{ hideBalance?: boolean }> = ({ hideBalance = false 
         </div>
       </div>
 
-      <p className="text-[11px] opacity-70 mt-3 pt-3 border-t border-slate-200 dark:border-white/20 leading-relaxed">
+      <p className="text-[11px] opacity-70 mt-3 pt-3 border-t border-white/20 leading-relaxed">
         {bonus.since ? `Начисляется с ${formatDate(bonus.since)}. ` : ''}
         Премия растёт по мере того, как клиенты вносят платежи.
       </p>

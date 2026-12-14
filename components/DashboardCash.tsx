@@ -141,7 +141,7 @@ const DashboardCash: React.FC<DashboardCashProps> = ({
     [products]
   );
 
-  const card = 'dashboard-card bg-slate-50 dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 p-4';
+  const card = 'dashboard-card bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 p-4';
   const sectionTitle = 'font-bold text-slate-800 dark:text-white mb-2 flex items-center gap-2';
 
   return (
@@ -243,7 +243,7 @@ const DashboardCash: React.FC<DashboardCashProps> = ({
       {supplierDebt && supplierDebt.total > 0 && (
         <button
           onClick={() => setSupplierDebtOpen(true)}
-          className="dashboard-card w-full text-left bg-slate-50 dark:bg-slate-800 p-4 rounded-2xl border border-rose-200 dark:border-rose-900/50 shadow-sm active:scale-[0.99] transition-transform flex items-center gap-4"
+          className="dashboard-card w-full text-left bg-white dark:bg-slate-800 p-4 rounded-2xl border border-rose-200 dark:border-rose-900/50 shadow-sm active:scale-[0.99] transition-transform flex items-center gap-4"
         >
           <div className="w-11 h-11 shrink-0 rounded-xl bg-rose-100 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center">
             {ICONS.Suppliers}
@@ -350,7 +350,7 @@ const DashboardCash: React.FC<DashboardCashProps> = ({
             <span className="w-1 h-5 bg-amber-500 rounded-full" />
             Заканчивается
           </h3>
-          <div className="dashboard-card bg-slate-50 dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-700">
+          <div className="dashboard-card bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-700">
             {low.map(p => (
               <button key={p.id} onClick={() => onAction('WAREHOUSE')}
                       className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-slate-50 dark:active:bg-slate-700/50">
@@ -374,7 +374,7 @@ const DashboardCash: React.FC<DashboardCashProps> = ({
             Продаж пока не было. Первая — по кнопке «Продажа».
           </p>
         ) : (
-          <div className="dashboard-card bg-slate-50 dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-700">
+          <div className="dashboard-card bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-700">
             {recent.map(s => {
               const left = retailRemaining(s);
               return (

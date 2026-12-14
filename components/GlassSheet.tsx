@@ -64,7 +64,7 @@ export const SheetSection: React.FC<{ title?: React.ReactNode; hint?: React.Reac
       <div className="px-4 pb-1.5 text-[12px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">{title}</div>
     )}
     {plain ? children : (
-      <div className="app-card rounded-2xl bg-white dark:bg-slate-800 ring-1 ring-slate-200/70 dark:ring-slate-700/70 divide-y divide-slate-100 dark:divide-slate-700/70 overflow-hidden">
+      <div className="rounded-2xl bg-white dark:bg-slate-800 ring-1 ring-slate-200/70 dark:ring-slate-700/70 divide-y divide-slate-100 dark:divide-slate-700/70 overflow-hidden">
         {children}
       </div>
     )}

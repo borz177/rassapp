@@ -206,22 +206,22 @@ const SharedAccountDetails = ({ account, sales, expenses, investors, onClose, ap
 
                 <div className="p-6 space-y-6 overflow-y-auto">
                     <div className="grid grid-cols-2 gap-4">
-                        <div className="app-card bg-gradient-to-br from-emerald-50 to-emerald-100 dark:from-emerald-900/30 dark:to-emerald-900/20 p-4 rounded-2xl">
+                        <div className="bg-gradient-to-br from-emerald-50 to-emerald-100 dark:from-emerald-900/30 dark:to-emerald-900/20 p-4 rounded-2xl">
                             <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium mb-1">Кэш в кассе</p>
                             <p className="text-xl font-bold text-emerald-800 dark:text-emerald-300">{formatCurrency(cashBalance, appSettings.showCents)} ₽</p>
                         </div>
-                        <div className="app-card bg-gradient-to-br from-amber-50 to-amber-100 dark:from-amber-900/30 dark:to-amber-900/20 p-4 rounded-2xl">
+                        <div className="bg-gradient-to-br from-amber-50 to-amber-100 dark:from-amber-900/30 dark:to-amber-900/20 p-4 rounded-2xl">
                             <p className="text-xs text-amber-700 dark:text-amber-400 font-medium mb-1">В товаре (Долги)</p>
                             <p className="text-xl font-bold text-amber-800 dark:text-amber-300">{formatCurrency(receivables, appSettings.showCents)} ₽</p>
                         </div>
                     </div>
 
-                    <div className="app-card bg-gradient-to-br from-slate-800 to-slate-900 text-slate-900 dark:text-white p-5 rounded-2xl">
-                        <p className="text-slate-500 dark:text-slate-400 text-sm mb-2">Общая стоимость активов</p>
+                    <div className="bg-gradient-to-br from-slate-800 to-slate-900 text-white p-5 rounded-2xl">
+                        <p className="text-slate-400 text-sm mb-2">Общая стоимость активов</p>
                         <p className="text-3xl font-bold mb-3">{formatCurrency(totalAccountEquity, appSettings.showCents)} ₽</p>
-                        <div className="flex justify-between text-xs border-t border-slate-200 dark:border-slate-700 pt-3">
-                            <span className="text-slate-400">Вложено: <span className="text-slate-900 dark:text-white font-medium">{formatCurrency(totalNetCapital, appSettings.showCents)} ₽</span></span>
-                            <span className="text-emerald-600 dark:text-emerald-400">Прибыль: +{formatCurrency(totalProfitGenerated, appSettings.showCents)} ₽</span>
+                        <div className="flex justify-between text-xs border-t border-slate-700 pt-3">
+                            <span className="text-slate-400">Вложено: <span className="text-white font-medium">{formatCurrency(totalNetCapital, appSettings.showCents)} ₽</span></span>
+                            <span className="text-emerald-400">Прибыль: +{formatCurrency(totalProfitGenerated, appSettings.showCents)} ₽</span>
                         </div>
                     </div>
 
@@ -973,7 +973,7 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
 
       {/* Account Cards */}
       {accounts.length === 0 ? (
-        <div className="app-card bg-gradient-to-br from-slate-50 to-indigo-50 dark:from-slate-800 dark:to-indigo-950/30 rounded-3xl p-8 sm:p-12 text-center border-2 border-dashed border-indigo-200 dark:border-indigo-900/50">
+        <div className="bg-gradient-to-br from-slate-50 to-indigo-50 dark:from-slate-800 dark:to-indigo-950/30 rounded-3xl p-8 sm:p-12 text-center border-2 border-dashed border-indigo-200 dark:border-indigo-900/50">
           <div className="w-16 h-16 sm:w-20 sm:h-20 bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl flex items-center justify-center mx-auto mb-4 ">
             <span className="text-2xl sm:text-3xl text-indigo-400">{ICONS.Wallet}</span>
           </div>

@@ -1532,17 +1532,17 @@ html.shell-win .shell-window-head { padding-right: 152px !important; }
     box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.45), inset 0 0 0 1px rgba(255, 255, 255, 0.18), 0 12px 30px -6px rgba(0, 0, 0, 0.6);
   }
 
-  /* Карточки Mac используют ту же светлую поверхность, что и остальные экраны. */
+  /* Прежняя полупрозрачная поверхность светлых карточек Mac. */
   .shell-floating:not(.dark) :is(.shell-main, .page-push-layer) :is(
     :is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(.bg-white, [class*="bg-white/8"], [class*="bg-white/9"]):not(.sticky),
     .mac-card, .dash-stat
-  ):not(:where(.dashboard-card, button:not(.app-card), a:not(.app-card), input, select, textarea, form,
+  ):not(:where(button:not(.app-card), a:not(.app-card), input, select, textarea, form,
       [role="dialog"], [role="group"], [role="tablist"], [role="radiogroup"],
       .support-message, .ai-message-bubble, .absolute, .fixed, .sticky,
       .border-indigo-500, .border-blue-500, .ring-2, [aria-selected="true"], [data-selected="true"])):not(:has(> svg:only-child), :has(> input), :has(> select), :has(> textarea)) {
-    background: var(--app-card-background) !important;
-    border-color: var(--app-card-border) !important;
-    box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--app-card-shadow) !important;
+    background: rgba(255, 255, 255, 0.72) !important;
+    border: 1px solid rgba(255, 255, 255, 0.45) !important;
+    box-shadow: inset 0 1px rgba(255, 255, 255, 0.85), 0 1px 2px rgba(2, 6, 23, 0.1), 0 16px 36px -20px rgba(2, 6, 23, 0.55) !important;
   }
 
   /* Плитки Главной: подпись и сумма по центру */
@@ -1886,35 +1886,14 @@ html.vv-reflow body { padding-bottom: 1px; }
   .ai-busy-ring { animation-duration: 3s; }
 }
 
-/* Общая светлая поверхность карточек приложения. */
+/* Светлая поверхность полей и нейтральных кнопок. */
 html:not(.dark) {
   --app-card-background: #f1f5fb;
   --app-card-border: color-mix(in srgb, var(--color-primary-500) 5%, #e6ebf2);
   --app-card-shadow: inset 0 1px rgb(255 255 255 / 85%), 0 2px 4px rgb(30 50 80 / 3%), 0 10px 24px -18px rgb(30 50 80 / 28%);
 }
 
-html:not(.dark) :is(.cash-card, .cash-page-card, .dashboard-card, .app-card):not(.border-indigo-500, .border-blue-500, [aria-selected="true"], [data-selected="true"]) {
-  background: var(--app-card-background);
-  border-color: var(--app-card-border);
-  box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--app-card-shadow);
-}
-
-/* Обычные карточки существующих разделов. Поля, меню, сообщения и состояния выбора
-   сохраняют собственную поверхность. Публичные страницы сюда не входят. */
-html:not(.dark) :is(.shell-main, .page-push-layer, .app-modal-portal)
-  :is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(.bg-white, [class^="bg-white/"], [class*=" bg-white/"]):not(button, a, input, select, textarea, form,
-    [role="dialog"], [role="group"], [role="tablist"], [role="radiogroup"], [role="menu"],
-    .absolute, .fixed, .sticky, .support-message, .ai-message-bubble, [aria-hidden="true"],
-    .border-indigo-500, .border-blue-500, .ring-2, [aria-selected="true"], [data-selected="true"]):not(:has(> svg:only-child), :has(> input), :has(> select), :has(> textarea)) {
-  background: var(--app-card-background);
-  box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--app-card-shadow);
-
-  &:is([class^="border-slate-"], [class*=" border-slate-"], [class^="border-gray-"], [class*=" border-gray-"], [class*=" border-white/"]) {
-    border-color: var(--app-card-border);
-  }
-}
-
-/* Поля и нейтральные кнопки используют поверхность карточек.
+/* Поля и нейтральные кнопки сохраняют выбранную светлую поверхность.
    Встроенные прозрачные поля остаются частью своей общей обёртки. */
 html:not(.dark) :is(.shell-main, .page-push-layer, .app-modal-portal)
   :is(input:not([type="hidden"], [type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"]), textarea, select, [role="textbox"]):not(.bg-transparent),
@@ -1964,7 +1943,7 @@ html:not(.dark) :is(.shell-main, .page-push-layer, .app-modal-portal) .app-input
 
 /* Активные вкладки, переключатели и цветные действия сохраняют своё выделение. */
 html:not(.dark) :is(.shell-main, .page-push-layer, .app-modal-portal)
-  :is(button, a):is(.bg-white, .bg-slate-50, .bg-gray-50, .bg-slate-100, .bg-gray-100, [class^="bg-white/"], [class*=" bg-white/"]):not(.app-card, .glass-surface, .cash-action,
+  :is(button, a):is(.bg-white, .bg-slate-50, .bg-gray-50, .bg-slate-100, .bg-gray-100, [class^="bg-white/"], [class*=" bg-white/"]):not(.app-card, .dashboard-card, .glass-surface, .cash-action,
     [role="tab"], [role="radio"], [aria-pressed="true"], [aria-selected="true"], [aria-checked="true"], [data-selected="true"], .border-indigo-500, .border-blue-500):not(:where([role="group"] *, [role="radiogroup"] *, [role="tablist"] *, .flex.bg-slate-100 > *)) {
   background-color: var(--app-card-background);
   box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--app-card-shadow);

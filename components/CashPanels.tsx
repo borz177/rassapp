@@ -5,7 +5,7 @@ import type { CashProfitView } from './CashProfitSheet';
 import type { AccountInvestment } from '../src/utils';
 import { formatCurrency, formatDate } from '../src/utils';
 
-export const cashCard = 'cash-card min-w-0 rounded-3xl border border-slate-200/75 bg-slate-50 p-4 text-slate-900 shadow-sm dark:text-slate-100 sm:p-6';
+export const cashCard = 'cash-card min-w-0 rounded-3xl border border-slate-200/75 bg-white p-4 text-slate-900 shadow-sm dark:text-slate-100 sm:p-6';
 export const cashBalanceCard = cashCard;
 export const cashAction = 'cash-action inline-flex min-h-11 items-center justify-center gap-1.5 rounded-2xl bg-indigo-50 px-3 text-sm font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 active:scale-[.98] dark:text-slate-100 sm:px-4';
 const rowClass = 'flex w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 py-3.5 text-left text-sm';

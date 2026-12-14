@@ -90,9 +90,9 @@ const Referral: React.FC<ReferralProps> = ({ onBack }) => {
                 {stats && (
                     <>
                         {/* Главное обещание — крупно и первым экраном */}
-                        <div className="app-card bg-gradient-to-br from-indigo-600 to-indigo-500 rounded-2xl p-6 text-slate-900 dark:text-white shadow-lg shadow-indigo-200 dark:shadow-indigo-900/30">
+                        <div className="bg-gradient-to-br from-indigo-600 to-indigo-500 rounded-2xl p-6 text-white shadow-lg shadow-indigo-200 dark:shadow-indigo-900/30">
                             <p className="text-4xl font-bold">+{stats.rewardDays} дней</p>
-                            <p className="text-slate-500 dark:text-indigo-100 mt-1 leading-snug">
+                            <p className="text-indigo-100 mt-1 leading-snug">
                                 подписки за каждого, кто зарегистрируется по вашей ссылке и оплатит тариф
                             </p>
                         </div>
@@ -104,7 +104,7 @@ const Referral: React.FC<ReferralProps> = ({ onBack }) => {
                                 { value: stats.paid, label: 'оплатили', accent: false },
                                 { value: `+${stats.daysEarned}`, label: 'дней получено', accent: true },
                             ].map(s => (
-                                <div key={s.label} className={`app-card rounded-2xl py-4 text-center border ${
+                                <div key={s.label} className={`rounded-2xl py-4 text-center border ${
                                     s.accent
                                         ? 'bg-emerald-50 dark:bg-emerald-900/20 border-emerald-100 dark:border-emerald-900/40'
                                         : 'bg-white dark:bg-slate-800 border-slate-100 dark:border-slate-700'

@@ -448,22 +448,22 @@ const expectedTotalProfit = useMemo(() => {
 
             {/* 🔹 Баланс и выплаты (карточка "Прибыль/Доступно к выводу" переехала в сетку выше) */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="app-card bg-gradient-to-br from-indigo-500 to-indigo-600 p-6 rounded-2xl text-slate-900 dark:text-white shadow-lg">
-                <p className="text-slate-500 dark:text-indigo-100 text-sm mb-1">{isPoolAccount ? 'Баланс пула (общий)' : 'Текущий баланс счета'}</p>
+              <div className="bg-gradient-to-br from-indigo-500 to-indigo-600 p-6 rounded-2xl text-white shadow-lg">
+                <p className="text-indigo-100 text-sm mb-1">{isPoolAccount ? 'Баланс пула (общий)' : 'Текущий баланс счета'}</p>
                 <p className="text-3xl font-bold">{formatCurrency(balance, appSettings.showCents)} ₽</p>
                 {isPoolAccount && (
-                  <p className="text-xs text-slate-500 dark:text-indigo-200 mt-2">Общая касса пула — включает деньги всех участников, ваша доля — в блоке «Доступно к выводу»</p>
+                  <p className="text-xs text-indigo-200 mt-2">Общая касса пула — включает деньги всех участников, ваша доля — в блоке «Доступно к выводу»</p>
                 )}
               </div>
 
               {/* 🔹 Мои выплаты — клик открывает историю */}
               <button
                 onClick={() => setShowPayoutsModal(true)}
-                className="app-card text-left bg-gradient-to-br from-violet-500 to-purple-600 p-6 rounded-2xl text-slate-900 dark:text-white shadow-lg hover:shadow-xl hover:-translate-y-0.5 transition-all"
+                className="text-left bg-gradient-to-br from-violet-500 to-purple-600 p-6 rounded-2xl text-white shadow-lg hover:shadow-xl hover:-translate-y-0.5 transition-all"
               >
-                <p className="text-slate-500 dark:text-violet-100 text-sm mb-1">Мои выплаты</p>
+                <p className="text-violet-100 text-sm mb-1">Мои выплаты</p>
                 <p className="text-3xl font-bold">{formatCurrency(profitOutflows.payoutsSum, appSettings.showCents)} ₽</p>
-                <p className="text-xs text-slate-500 dark:text-violet-200 mt-2 flex items-center gap-1">
+                <p className="text-xs text-violet-200 mt-2 flex items-center gap-1">
                   {myPayouts.length > 0 ? `${myPayouts.length} ${myPayouts.length === 1 ? 'выплата' : 'выплат'} · история` : 'Выплат пока не было'}
                   <span aria-hidden>→</span>
                 </p>
