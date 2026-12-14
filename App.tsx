@@ -1817,7 +1817,7 @@ const dashboardStats = useMemo(() => {
           case 'CREATE_SALE': setDraftSaleData({}); setEditingSale(null); rememberFormReturn(); setCurrentView('CREATE_SALE'); break;
           case 'INCOME': setDraftSaleData(ctx?.accountId ? { accountId:ctx.accountId,...(ctx.investorId?{investorId:ctx.investorId,type:'INVESTOR_DEPOSIT'}:{}) } : {}); rememberFormReturn(); setCurrentView('CREATE_INCOME'); break;
           case 'EXPENSE': setDraftExpenseData(ctx?.accountId ? { accountId:ctx.accountId,category:ctx.category,sourceType:ctx.sourceType,...(ctx.investorId?{investorId:ctx.investorId,payoutType:ctx.payoutType,poolPayout:ctx.poolPayout}:{} ) } : null); rememberFormReturn(); setCurrentView('CREATE_EXPENSE'); break;
-          case 'OPERATIONS': setOperationsAccountId(ctx?.accountId ?? null); setCurrentView('OPERATIONS'); break;
+          case 'OPERATIONS': if (currentView !== 'OPERATIONS') setPreviousView(currentView); setOperationsAccountId(ctx?.accountId ?? null); setCurrentView('OPERATIONS'); break;
           case 'CALCULATOR': setCurrentView('CALCULATOR'); break;
           case 'PARTNER': setPreviousView(currentView); setCurrentView('PARTNER'); break;
           // Разделы магазина закрыты и по переходу, а не только прятанием пунктов
@@ -4029,7 +4029,17 @@ const handleUpdateCustomer = async (updated: Customer) => {
         // Но для офлайн-режима лучше оставить оптимистичное обновление
     }
 };
-const handleAddAccount = async (name: string, type: Account['type'] = 'CUSTOM', partners?: string[]) => { if (!checkAccess('WRITE')) { showUpgradeAlert("Срок подписки истек."); return; } if (user && isManager) { const newAcc = { id: `acc_${Date.now()}`, userId: user.id, name, type, partners }; const saved = await api.saveItem('accounts', newAcc); updateList(setAccounts, saved); } };
+const handleAddAccount = async (name:string,type:Account['type']='CUSTOM',partners?:string[],id?:string) => {
+  if (!checkAccess('WRITE')) {
+    showUpgradeAlert('Срок подписки истёк.');
+    throw new Error('Создание счёта недоступно. Проверьте подписку.');
+  }
+  if (!user || !isManager) throw new Error('Нет доступа к созданию счёта.');
+  const newAcc:Account={id:id || 'acc_'+crypto.randomUUID(),userId:user.id,name:name.trim(),type,partners};
+  const saved=await api.saveItem('accounts',newAcc);
+  updateList(setAccounts,saved);
+  return saved;
+};
   const handleSetMainAccount = async (accountId: string) => {
     if (!user || !isManager) return;
     // 🔒 Раньше выбранному счёту принудительно ставился type: 'MAIN', что затирало его
@@ -4291,7 +4301,7 @@ const handleQuickAddCustomer = async (data: NewCustomerData) => {
   // 🔹 Автоматически выбираем созданного клиента в форме договора
   handleSelection('customerId', saved.id);
   return saved;
-};  const handleSelectAccountForOperations = (accountId: string) => { setOperationsAccountId(accountId); setCurrentView('OPERATIONS'); };
+};  const handleSelectAccountForOperations = (accountId: string) => { if (currentView !== 'OPERATIONS') setPreviousView(currentView); setOperationsAccountId(accountId); setCurrentView('OPERATIONS'); };
   // Карточка клиента открывается сверху, с «Информации». Договор, открытый до
   // этого из поиска или со списка договоров, иначе развернулся бы сам собой:
   // просьбу «открой договор» нужно снять, как только она выполнена.

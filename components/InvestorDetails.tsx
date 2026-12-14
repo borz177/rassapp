@@ -12,6 +12,7 @@ import GlassTabs from './GlassTabs';
 import { ArrowDownLeft, ArrowUpRight, ChartNoAxesCombined, Clock3, HandCoins, ReceiptText, RefreshCw, WalletMinimal } from 'lucide-react';
 import { CardHeading, investorCard, investorLines, ProfitRow } from './InvestorCards';
 import TopBarBack from './TopBarBack';
+import {useBackInterceptor} from './transitions/PagePush';
 import { moneyInProfit, saleProfitMargin, isDownPaymentOf, formatCurrency, formatDate, getAccountShares, getCapitalShares, getActivePeriodAt, getInvestorProfitDeduction, paymentProfitShares, expectedProfitShares, participationDates, participationDatesError, withParticipationDates, investorProfitOutflows, investorProfitAccruals } from '../src/utils';
 import GlassSheet, { SheetSection, SheetField, SheetToggle, SheetDateInput, sheetInputClass } from './GlassSheet';
 import { appConfirm } from '../src/dialogs';
@@ -130,6 +131,7 @@ const InvestorProfile: React.FC<InvestorDetailsProps> = ({
   }, [account, investors, investor.id]);
 
   const [activeTab, setActiveTab] = useState<'INFO' | 'HISTORY'>('INFO');
+  useBackInterceptor(!embedded && activeTab === 'HISTORY', () => setActiveTab('INFO'));
   const [expandedOpId, setExpandedOpId] = useState<string | null>(null);
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('ALL');
 

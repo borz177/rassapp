@@ -452,14 +452,14 @@ const AdminSupportPanel: React.FC<AdminSupportPanelProps> = ({ onBack }) => {
                 {group.items.map(msg => (
                   <div key={msg.id} className={`flex ${msg.is_from_user ? 'justify-start' : 'justify-end'}`}>
                     <div
-                      className={`max-w-[85%] sm:max-w-[70%] px-3.5 py-2.5 rounded-2xl shadow-sm ${
+                      className={`support-message min-w-0 max-w-[85%] sm:max-w-[70%] px-3.5 py-2.5 rounded-2xl shadow-sm ${
                         msg.is_from_user
-                          ? 'bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-bl-md'
-                          : 'bg-indigo-600 text-white rounded-br-md'
+                          ? 'bg-slate-100 dark:bg-slate-700 text-slate-900 dark:text-slate-100 rounded-bl-md ring-1 ring-slate-200 dark:ring-slate-600'
+                          : 'bg-indigo-600 dark:bg-blue-700 text-white rounded-br-md'
                       }`}
                     >
                       <p className="text-sm break-words whitespace-pre-wrap leading-relaxed">{msg.message}</p>
-                      <p className={`text-[10px] mt-1 text-right ${msg.is_from_user ? 'text-slate-400 dark:text-slate-400' : 'text-indigo-200'}`}>
+                      <p className={`text-[10px] mt-1 text-right ${msg.is_from_user ? 'text-slate-500 dark:text-slate-300' : 'text-indigo-100 dark:text-blue-100'}`}>
                         {new Date(msg.created_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
                         {!msg.is_from_user && (msg.is_read ? ' ✓✓' : ' ✓')}
                       </p>

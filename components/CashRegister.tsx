@@ -5,16 +5,17 @@ import type {MoneyActionContext} from '../src/poolMoneyForms';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Sheet from './Sheet';
 import GlassSheet from './GlassSheet';
+import CreateAccountSheet, {type CreatedAccount} from './CreateAccountSheet';
 import {investorOwnsAccount} from '../src/moneyAccountPolicy';
 import CashProfitSheet, { type CashProfitView } from './CashProfitSheet';
 import { cashProfitLedgers, combineCashProfitLedgers } from '../src/cashProfitLedger';
 import { toInputDate } from '../src/saleMath';
 import ManagementShareSheet from './ManagementShareSheet';
 import PagePush, { useBackInterceptor } from './transitions/PagePush';
-import { RefreshCw, ArrowDownLeft, ArrowUpRight, ArrowLeftRight, Plus, Wallet, Users, UserRound, Landmark, CreditCard, Ellipsis, Eye, EyeOff, LockKeyhole } from 'lucide-react';
+import { History, RefreshCw, ArrowDownLeft, ArrowUpRight, ArrowLeftRight, Plus, Wallet, Users, UserRound, Landmark, CreditCard, Ellipsis, Eye, EyeOff, LockKeyhole } from 'lucide-react';
 import { isPersonalCashAccount, personalProfitLimit } from '../shared/personalCash.js';
 import { buildMoneyOperations } from '../src/moneyOperations';
-import { cashAction, cashCard, CapitalPanel, ProfitTiles, RecentCash } from './CashPanels';
+import { cashAction, cashCard, cashBalanceCard, CapitalPanel, ProfitTiles, RecentCash } from './CashPanels';
 import CashEntrySheet from './CashEntrySheet';
 import { InvestorCapitalPanel } from './CashPanels';
 import { AutoSetting, InvestorReinvestment } from './InvestorReinvestment';
@@ -65,7 +66,7 @@ interface CashRegisterProps {
   customers: Customer[];
   /** Розничные чеки: их выручка и платежи по долгу тоже лежат на счетах */
   retailSales?: RetailSale[];
-  onAddAccount: (name: string, type: Account['type'], partners?: string[]) => void;
+  onAddAccount: (name: string, type: Account['type'], partners?: string[], id?:string) => Promise<CreatedAccount>;
   onInvestorProfile?: (id: string, poolId: string) => void;
   lockedInvestorIds?: string[];
   onAction: (action: string,context?:MoneyActionContext) => void;
@@ -92,57 +93,6 @@ interface CashRegisterProps {
   suppliers?: Supplier[];
   /** Открыть чек в журнале */
   onOpenJournalDoc?: (docId: string) => void;
-}
-
-const CreateAccountModal = ({ onClose, onSubmit }: { onClose: () => void, onSubmit: (name: string, type: Account['type']) => void }) => {
-    const [name, setName] = useState('');
-
-
-    const handleSubmit = (e: React.FormEvent) => {
-        e.preventDefault();
-        if(!name.trim()) return;
-        onSubmit(name, 'CUSTOM');
-    };
-
-    return (
-        <Sheet onClose={onClose} className="sm:max-w-sm p-6">
-                <div className="flex items-center gap-3 mb-6">
-                    <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-indigo-500 to-indigo-600 flex items-center justify-center text-white shadow-lg">
-                        <Plus size={20} aria-hidden/>
-                    </div>
-                    <h3 className="text-xl font-bold bg-gradient-to-r from-slate-800 to-indigo-800 dark:from-white dark:to-indigo-400 bg-clip-text text-transparent">Новый счет</h3>
-                </div>
-
-                <form onSubmit={handleSubmit} className="space-y-5">
-                    <div className="space-y-2">
-                        <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300">Название счета</label>
-                        <input
-                            autoFocus
-                            value={name}
-                            onChange={e => setName(e.target.value)}
-                            className="w-full p-3.5 bg-slate-50 dark:bg-slate-900 dark:text-white border border-slate-200 dark:border-slate-600 rounded-xl outline-none focus:border-indigo-300 focus:ring-2 focus:ring-indigo-100 transition-all"
-                            placeholder="Например: Касса 1"
-                        />
-                    </div>
-
-                    <div className="flex gap-3 mt-6">
-                        <button
-                            type="button"
-                            onClick={onClose}
-                            className="flex-1 py-3.5 bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-xl font-bold hover:bg-slate-200 dark:hover:bg-slate-600 transition-all"
-                        >
-                            Отмена
-                        </button>
-                        <button
-                            type="submit"
-                            className="flex-1 py-3.5 bg-gradient-to-r from-indigo-600 to-indigo-700 text-white rounded-xl font-bold hover:from-indigo-700 hover:to-indigo-800 transition-all"
-                        >
-                            Создать
-                        </button>
-                    </div>
-                </form>
-            </Sheet>
-    )
 }
 
 const EditAccountModal = ({ account, onClose, onUpdate }: { account: Account, onClose: () => void, onUpdate: (acc: Account) => void }) => {
@@ -910,22 +860,11 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
     };
 }, [investorProfitBreakdown, profitFilterInvestorId, investorLedger]);
 
-  const handleCreateAccount = (name: string, type: Account['type'], partners?: string[]) => {
-      onAddAccount(name, type, partners);
-      setIsAdding(false);
-  }
-
-  const getAccountTypeLabel = (type: Account['type']) => {
-      switch(type) {
-          case 'MAIN': return 'Основной счёт';
-          case 'INVESTOR': return 'Счёт инвестора';
-          case 'CUSTOM': return 'Дополнительный';
-          case 'SHARED': return 'Общий счет';
-          case 'POOL': return 'Общий пул';
-          default: return 'Счет';
-      }
-  }
-
+  const handleAccountCreated = (account:CreatedAccount) => {
+    setIsAdding(false);
+    openAccountDetails(account);
+    setReceipt(account._isOffline?'Счёт сохранён на устройстве':'Счёт создан');
+  };
 
   const singleInvestor = isManager && detailsAccount && isInvestorCash(detailsAccount) && !detailsAccount.isArchived
     && !lockedAccountIds.includes(detailsAccount.id) && !partnershipAccountIds.includes(detailsAccount.id)
@@ -942,9 +881,7 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
     : Math.min(totalProfitLimit, Math.max(0, managerLedger.available));
   const openOperations = () => {
     if (!detailsAccount) return;
-    const id = detailsAccount.id;
-    closeAccountDetails();
-    onSelectAccount(id);
+    onSelectAccount(detailsAccount.id);
   };
   const recent = useMemo(() => {
     if (!detailsAccount || !isManager) return [];
@@ -972,7 +909,7 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
         </button>}
       </header>
       {!!visibleAccounts.length && <>
-        <section className={cashCard+' cash-balance @container flex flex-col justify-between gap-5 md:flex-row md:flex-wrap md:items-center'}>
+        <section className={cashBalanceCard+' cash-balance @container flex flex-col justify-between gap-5 md:flex-row md:flex-wrap md:items-center'}>
           <div className="min-w-0">
             <p className="text-sm text-slate-500 dark:text-slate-400">Всего в кассе</p>
             <div className="mt-1 flex items-center gap-2">
@@ -1025,7 +962,8 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
           else onAction('EXPENSE', { ...context, poolPayout: true });
         }}
       />}
-      {isAdding && <CreateAccountModal onClose={() => setIsAdding(false)} onSubmit={handleCreateAccount} />}
+      {isAdding && <CreateAccountSheet onClose={() => setIsAdding(false)}
+        onCreate={(name,id)=>onAddAccount(name,'CUSTOM',undefined,id)} onCreated={handleAccountCreated} />}
       {editingAccount && onUpdateAccount && (
         <EditAccountModal account={editingAccount} onClose={() => setEditingAccount(null)} onUpdate={onUpdateAccount} />
       )}
@@ -1063,15 +1001,12 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
               const kind=realAccountType(acc);
               const Icon=accountIcons[kind] || Wallet;
               const MaskIcon=isMasked(acc.id)?EyeOff:Eye;
-              const count=kind==='POOL'?acc.poolMemberIds?.length:kind==='SHARED'?acc.partners?.length:0;
               return <article key={acc.id} className={cashCard+' relative transition-shadow hover:shadow-md sm:!p-5'}>
                 <div className="flex items-center gap-3">
                   <span className={accountIconStyle}><Icon size={21} strokeWidth={1.8}/></span>
                   <div className="min-w-0 flex-1">
                     <h3 className="truncate font-semibold">{acc.name}</h3>
-                    <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
-                      {(kind==='MAIN' || kind==='CUSTOM') && acc.name === getAccountTypeLabel(kind) ? 'Личный' : getAccountTypeLabel(kind)}{count ? ' · '+count+' уч.' : ''}{acc.isMain && kind!=='MAIN'?' · Основной':''}
-                    </p>
+                    {(acc.isMain || acc.type==='MAIN') && <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">Основной</p>}
                   </div>
                   <button type="button" aria-label={'Действия со счётом '+acc.name} onClick={()=>setActiveMenuAccount(acc)}
                     className="relative z-10 -mr-2 rounded-xl p-2 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-700"><Ellipsis size={20}/></button>
@@ -1112,7 +1047,7 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
                   <div className="flex items-start justify-between gap-2 mb-3">
                     <div>
                       <h3 className="font-bold text-base sm:text-lg text-slate-600 dark:text-slate-300 truncate">{acc.name}</h3>
-                      <p className="text-[11px] text-slate-400 dark:text-slate-500">{getAccountTypeLabel(realAccountType(acc))}</p>
+                      {(acc.isMain || acc.type==='MAIN') && <p className="text-[11px] text-slate-400 dark:text-slate-500">Основной</p>}
                     </div>
                     <span className="shrink-0 px-2 py-1 rounded-full text-[10px] font-bold bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400">
                       Скрыт
@@ -1225,13 +1160,20 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
       {detailsAccount && (
       <PagePush onClose={closeAccountDetails} showBackButton backOnDesktop scrollKey={`ACCOUNT:${detailsAccount.id}`}>
         <div className="mx-auto max-w-5xl space-y-4 pb-12">
-          <header className={cashCard+' cash-balance flex flex-wrap items-center justify-between gap-4'}>
-            <div className="min-w-0">
-              <h2 className="truncate text-sm font-medium text-slate-500 dark:text-slate-400">{detailsAccount.name}</h2>
-              <p className="mt-1 break-words text-3xl font-bold tracking-tight tabular-nums sm:text-4xl">{balanceText(accountBalances[detailsAccount.id]||0)}</p>
+          <header className={cashBalanceCard+' cash-balance flex flex-wrap items-center justify-between gap-4'}>
+            <div className="flex min-w-0 items-center gap-3">
+              <span className={accountIconStyle} aria-hidden="true">{React.createElement(accountIcons[realAccountType(detailsAccount)] || Wallet,{size:23,strokeWidth:1.8})}</span>
+              <div className="min-w-0">
+                <h2 className="truncate text-sm font-medium text-slate-500 dark:text-slate-400">{detailsAccount.name}</h2>
+                <p className="mt-1 break-words text-3xl font-bold tracking-tight tabular-nums sm:text-4xl">{balanceText(accountBalances[detailsAccount.id]||0)}</p>
+              </div>
             </div>
             <div className="flex flex-wrap gap-2">
-              <button className={cashAction} onClick={openOperations}>Операции</button>
+              {isManager && personal && <button type="button" className={cashAction}
+                onClick={()=>onAction('INCOME',{accountId:detailsAccount.id})}>
+                <ArrowDownLeft aria-hidden size={18}/>Пополнить
+              </button>}
+              <button className={cashAction} onClick={openOperations}><History aria-hidden size={18}/>Операции</button>
               {isManager && !detailsAccount.isArchived && !lockedAccountIds.includes(detailsAccount.id) &&
                 <button type="button" className={cashAction} onClick={()=>setShowPayoutChoice(true)}>
                   <ArrowUpRight aria-hidden size={16}/>Сделать выплату
@@ -1247,8 +1189,8 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
                 </button>
               )}
               {isManager && detailsAccount.type==='POOL' && !lockedAccountIds.includes(detailsAccount.id) &&
-                <button className={cashAction} onClick={()=>setPoolAccount(detailsAccount)}>Участники</button>}
-              {detailsAccount.type==='SHARED' && <button className={cashAction} onClick={()=>setSelectedSharedAccount(detailsAccount)}>Участники</button>}
+                <button className={cashAction} onClick={()=>setPoolAccount(detailsAccount)}><Users aria-hidden size={18}/>Участники</button>}
+              {detailsAccount.type==='SHARED' && <button className={cashAction} onClick={()=>setSelectedSharedAccount(detailsAccount)}><Users aria-hidden size={18}/>Участники</button>}
             </div>
           </header>
           {showPayoutChoice && <GlassSheet title="Сделать выплату" subtitle={detailsAccount.name} fit="content" zIndex={10000}
@@ -1303,7 +1245,7 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
           {/* Состав пула. Показываем сразу под балансом: в общей кассе лежат чужие
               деньги, и первый вопрос к такому счёту — чьи именно и сколько. */}
           {isManager && poolComposition && (
-            <div className={`${POOL_PANEL_CLASS} p-4 sm:p-5`}>
+            <div className={`cash-page-card ${POOL_PANEL_CLASS.replace('bg-white','bg-slate-50')} p-4 sm:p-5`}>
               <div className="flex items-start justify-between gap-3 mb-4">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 dark:bg-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">{ICONS.Users}</span>
@@ -1428,10 +1370,14 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
 
      {isManager && (
     <div className="space-y-6">
+        {singleInvestor && <InvestorCapitalPanel investor={singleInvestor.initialAmount} manager={investment.left} showCents={appSettings.showCents}>
+          {onPoolChanged && <AutoSetting account={detailsAccount} open={()=>setCashMode('PLAN')}/>}
+        </InvestorCapitalPanel>}
+        {personal && <CapitalPanel investment={investment} showCents={appSettings.showCents} onOpen={()=>setShowInvestment(true)}/>}
         {/* Фильтры. Свёрнуты по умолчанию: их меняют редко, а места они занимали
             полэкрана всегда. В строке видно текущий выбор — разворачивать, чтобы
             просто посмотреть, не нужно. */}
-        <div className="bg-white dark:bg-slate-800 rounded-2xl p-3 sm:p-4 shadow-sm border border-slate-100 dark:border-slate-700">
+        <div className="cash-page-card bg-slate-50 dark:bg-slate-800 rounded-2xl p-3 sm:p-4 shadow-sm border border-slate-100 dark:border-slate-700">
             <button
                 type="button"
                 onClick={() => setShowProfitFilters(v => !v)}
@@ -1513,10 +1459,6 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
               {[myProfitPeriod.start,myProfitPeriod.end].filter(Boolean).map(d=>formatDate(d)).join(' — ')}
             </p>}
         </div>
-        {singleInvestor && <InvestorCapitalPanel investor={singleInvestor.initialAmount} manager={investment.left} showCents={appSettings.showCents}>
-          {onPoolChanged && <AutoSetting account={detailsAccount} open={()=>setCashMode('PLAN')}/>}
-        </InvestorCapitalPanel>}
-        {personal && <CapitalPanel investment={investment} showCents={appSettings.showCents} onOpen={()=>setShowInvestment(true)}/>}
         {!hideManagerProfit && (
           <ProfitTiles who="manager" origin={selectedManagerInvestor?.name}
             expected={managerExpectedInFilter} received={managerAccrualLedger.received}

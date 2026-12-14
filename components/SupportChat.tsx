@@ -302,14 +302,14 @@ const SupportChat: React.FC<SupportChatProps> = ({ user, onClose, onUnreadChange
                     className={`flex ${msg.is_from_user ? 'justify-end' : 'justify-start'}`}
                   >
                     <div
-                      className={`max-w-[80%] p-3 rounded-2xl ${
+                      className={`support-message min-w-0 max-w-[80%] p-3 rounded-2xl ${
                         msg.is_from_user
-                          ? 'bg-blue-500 text-white rounded-br-none'
-                          : 'bg-white dark:bg-slate-800 text-gray-800 dark:text-white rounded-bl-none shadow'
+                          ? 'bg-blue-600 dark:bg-blue-700 text-white rounded-br-none'
+                          : 'bg-slate-100 dark:bg-slate-700 text-slate-900 dark:text-slate-100 rounded-bl-none shadow-sm ring-1 ring-slate-200 dark:ring-slate-600'
                       }`}
                     >
-                      <p className="text-sm">{msg.message}</p>
-                      <p className={`text-xs mt-1 ${msg.is_from_user ? 'text-blue-100' : 'text-gray-400 dark:text-slate-500'}`}>
+                      <p className="text-sm break-words whitespace-pre-wrap leading-relaxed">{msg.message}</p>
+                      <p className={`text-xs mt-1 ${msg.is_from_user ? 'text-blue-100' : 'text-slate-500 dark:text-slate-300'}`}>
                         {new Date(msg.created_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
                       </p>
                     </div>

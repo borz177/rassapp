@@ -89,7 +89,7 @@ export default function PoolAccountingSheet({ account, onClose, onChanged, onMon
         }[];
     } | null>(null);
     const [excluded, setExcluded] = useState<string[]>([]);
-    const [operation, setOperation] = useState<Operation | ''>(''), [investorId, setInvestorId] = useState(''), [amount, setAmount] = useState(''), [name, setName] = useState(''), [rate, setRate] = useState('50'), [mode, setMode] = useState('PAYABLE');
+    const [operation, setOperation] = useState<Operation | ''>(initialInvestorId ? initialAction || 'capital' : ''), [investorId, setInvestorId] = useState(initialInvestorId || ''), [amount, setAmount] = useState(''), [name, setName] = useState(''), [rate, setRate] = useState('50'), [mode, setMode] = useState('PAYABLE');
     const [breakdown, setBreakdown] = useState(false);
     const [historical, setHistorical] = useState(false);
     const [date, setDate] = useState(''), [effectiveMonth, setEffectiveMonth] = useState(nextPoolMonth(poolMonth(Date.now())));
@@ -167,6 +167,7 @@ export default function PoolAccountingSheet({ account, onClose, onChanged, onMon
     };
     const back = () => {
         setError('');
+        if (initialInvestorId && operation === 'capital') { onClose(); return; }
         if (initialAction && operation === initialAction) { onClose(); return; }
         setOperation(operation === 'entryDate' ? 'terms' : investorAction ? 'capital' : '');
     };
@@ -296,7 +297,7 @@ export default function PoolAccountingSheet({ account, onClose, onChanged, onMon
         </SheetSection>
     );
     return <>
-    <ModalParkContext.Provider value={parentParked || !!operation || (breakdown && !!report)}>
+    {!initialInvestorId && <ModalParkContext.Provider value={parentParked || !!operation || (breakdown && !!report)}>
     <GlassSheet title="Общий пул" subtitle={account.name} onClose={onClose} zIndex={10000} confirmClose={() => !busy}>
     <div className="space-y-5 pb-8">
       {error && !operation && <p role="alert" className="rounded-2xl bg-rose-50 p-4 text-sm text-rose-700 dark:bg-rose-950/30 dark:text-rose-300">{error}</p>}
@@ -373,13 +374,13 @@ export default function PoolAccountingSheet({ account, onClose, onChanged, onMon
       </>}
     </div>
     </GlassSheet>
-    </ModalParkContext.Provider>
+    </ModalParkContext.Provider>}
     {breakdown && report && <PoolProfitBreakdown report={report} onClose={() => setBreakdown(false)}/>}
-    {data && config && operation && <GlassSheet key={operation} title={operation === 'capital' && activeInvestor ? activeInvestor.name : operationTitles[operation]}
+    {operation && (initialInvestorId || data && config) && <GlassSheet key={operation} title={operation === 'capital' ? activeInvestor?.name || 'Участник пула' : operationTitles[operation]}
         onTitleClick={operation === 'capital' ? profileLink(investorId) : undefined}
         subtitle={operation === 'capital' ? account.name : investorAction ? activeInvestor?.name : account.name} onClose={back} cancelLabel="Назад"
         zIndex={10010} confirmClose={confirmLeave} fit="content">
-      <div className="space-y-4 pb-3">
+      {data && config ? <div className="space-y-4 pb-3">
         {error && <p role="alert" className="rounded-2xl bg-rose-50 p-4 text-sm text-rose-700 dark:bg-rose-950/30 dark:text-rose-300">{error}</p>}
         {operation === 'basis' ? <SheetSection>
           <div className="space-y-3 px-4 py-3 text-sm">
@@ -516,7 +517,7 @@ export default function PoolAccountingSheet({ account, onClose, onChanged, onMon
           {investorId && operation === 'capital' && isPoolMemberActiveAt(activeInvestor || {}, Date.now()) && <button disabled={busy} className="w-full p-4 text-sm text-rose-600" onClick={async () => { if (await appConfirm('Оформить выход инвестора? Сначала нужно вернуть вложенный капитал.'))
                 void run('exit', { investorId }); }}>Оформить выход</button>}
         </SheetSection>}
-      </div>
+      </div> : <div className="pb-5 text-sm text-slate-500">{error ? <p role="alert">{error}</p> : 'Загрузка…'}</div>}
     </GlassSheet>}
     </>;
 }
