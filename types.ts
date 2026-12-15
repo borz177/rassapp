@@ -241,7 +241,7 @@ export interface PoolAccounting {
   adjustments?: { id: string; date: string; amount: number; reason: string; saleId?: string }[];
   entryDateAdjustments?: PoolEntryDateAdjustment[];
   excludedSaleIds: string[]; closed: PoolMonthReport[];
-  reinvestments: { id: string; investorId: string; date: string; amount: number; managerAmount?: number; month?: string }[];
+  reinvestments: { id: string; investorId: string; date: string; amount: number; managerAmount?: number; month?: string; reversalOf?:string }[];
   requests?: { id: string; hash: string; action: string; refs?: { investors:string[]; sales:string[]; expenses:string[]; products?: string[]; deleted?: { sales: string[]; expenses: string[]; stockMovements: string[] } } }[];
 }
 export interface CashEntry {
@@ -249,6 +249,7 @@ export interface CashEntry {
   date: string;
   amount: number;
   kind: 'REINVEST' | 'IN' | 'OUT';
+  reversalOf?: string;
   peerId?: string;
   investorId?: string;
   month?: string;

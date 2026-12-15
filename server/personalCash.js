@@ -62,6 +62,10 @@ async function applyCashEntry({ pool, getSubscriptionState, getInvestorLimitStat
 }
 function registerCashRoutes(app, deps) {
   require('./investorCash').registerInvestorCash(app,deps);
+  app.post('/api/cash/reinvestments/cancel',deps.auth,async(req,res)=>{
+    try{res.json(await require('./reinvestmentUndo').cancelCashReinvestment(deps,req.user,req.body));}
+    catch(e){res.status(e.status||503).json({msg:e.status?e.message:'Не удалось отменить реинвестицию. Повторите запрос.'});}
+  });
   app.post('/api/cash/entries', deps.auth, async (req,res) => {
     try { res.json(await applyCashEntry(deps, req.user, req.body)); }
     catch (e) { res.status(e.status || 503).json({msg:e.status ? e.message : 'Не удалось подтвердить операцию. Повторите запрос.'}); }

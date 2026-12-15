@@ -92,7 +92,7 @@ function ProfitContent({view,ledger,periodLabel,showCents,onOpenContract,close}:
           <span className="mt-1 block text-[11px] text-slate-400">{formatDate(r.date)}{r.investorName?` · ${r.investorName}`:''}{r.isDownPayment&&!expenses?' · Первый взнос':''}</span>
           {r.includedInAccruals&&<span className="mt-1.5 inline-block rounded-md bg-amber-50 dark:bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">Учтено в начислениях</span>}
         </span>
-        <span className={`shrink-0 tabular-nums text-sm font-bold ${expenses||r.amount<0?'text-rose-600 dark:text-rose-400':'text-emerald-600 dark:text-emerald-400'}`}>{expenses?negative(r.amount):`${r.amount>0?'+':''}${money(r.amount)}`}</span>
+        <span className={`shrink-0 tabular-nums text-sm font-bold ${(expenses?r.amount>=0:r.amount<0)?'text-rose-600 dark:text-rose-400':'text-emerald-600 dark:text-emerald-400'}`}>{expenses?(r.amount<0?'+'+money(-r.amount):negative(r.amount)):`${r.amount>0?'+':''}${money(r.amount)}`}</span>
         <span aria-hidden className={`text-slate-400 transition-transform motion-reduce:transition-none ${opened?'rotate-90':''}`}>›</span>
       </button>
       <div aria-hidden={!opened} inert={!opened} className={`grid transition-[grid-template-rows,opacity] duration-200 motion-reduce:transition-none ${opened?'grid-rows-[1fr] opacity-100':'grid-rows-[0fr] opacity-0'}`}>
@@ -120,7 +120,7 @@ function ProfitContent({view,ledger,periodLabel,showCents,onOpenContract,close}:
     </div>
     {view==='available'&&<SheetSection title="Как получилась сумма">
       {row('Получено прибыли',ledger.received,()=>choose('accruals'))}
-      {!!ledger.reinvested&&row('Реинвестировано',-ledger.reinvested,()=>choose('expenses','other'))}
+      {!!ledger.reinvested&&row(ledger.reinvested!<0?'Отмена реинвестиции':'Реинвестировано',-ledger.reinvested,()=>choose('expenses','other'))}
       {row('Выплачено',-ledger.paid,()=>choose('expenses','payout'))}
       {row('Прочие расходы',-ledger.other,()=>choose('expenses','other'))}
       {ledger.discountsDeducted>0&&row('Скидки из прибыли',-ledger.discountsDeducted,()=>choose('expenses','discount'))}

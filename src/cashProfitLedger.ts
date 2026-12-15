@@ -128,14 +128,14 @@ export function cashProfitLedgers({sales,expenses,accounts,investors,customers,p
       if(poolTime(r.date)>Date.now()||!inPoolProfitPeriod(r.date,period))continue;
       const entry={date:r.date,kind:'reinvestment' as const,accountId:account.id,accountName:account.name,investorId:r.investorId};
       const investorAmount=round(r.amount-(r.managerAmount||0));
-      if(investorAmount)investorLedger(r.investorId).expenses.push({...entry,id:r.id,amount:investorAmount,title:'Реинвестировано'});
-      if(r.managerAmount)manager.expenses.push({...entry,id:r.id+':manager',amount:r.managerAmount,title:'В капитал владельца за управление'});
+      if(investorAmount)investorLedger(r.investorId).expenses.push({...entry,id:r.id,amount:investorAmount,title:r.reversalOf?'Отмена реинвестиции':'Реинвестировано'});
+      if(r.managerAmount)manager.expenses.push({...entry,id:r.id+':manager',amount:r.managerAmount,title:r.reversalOf?'Отмена реинвестиции за управление':'В капитал владельца за управление'});
     }
   }
   for (const a of accounts) if (scoped(a.id)) for (const r of a.cashEntries || []) {
     if (r.kind === 'REINVEST' && (r.month ? inPoolProfitPeriod(r.date,period) : inProfitPeriod(r.date,period)))
       (r.investorId ? investorLedger(r.investorId) : manager).expenses.push({
-      id:r.id, investorId:r.investorId, date:r.date, kind:'reinvestment', title:'Из прибыли в капитал', amount:r.amount, accountId:a.id, accountName:a.name,
+      id:r.id, investorId:r.investorId, date:r.date, kind:'reinvestment', title:r.reversalOf?'Отмена реинвестиции':'Из прибыли в капитал', amount:r.amount, accountId:a.id, accountName:a.name,
     });
   }
   for(const e of expenses){

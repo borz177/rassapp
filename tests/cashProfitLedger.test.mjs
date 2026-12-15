@@ -90,3 +90,18 @@ test('Личный счёт — прибыль, капитал и перевод
  assert.equal(accountInvestment(a,input.sales,input.expenses).left,101500.25);
  assert.equal(T.turnoverBreakdown({...input,accountIds:['pool'],accountBalances:{pool:0}}).manager.toWithdraw,m.available);
 });
+
+test('отмена реинвестиции возвращает прибыль и отражается текущим периодом без второго начисления',()=>{
+ const a={id:'own',type:'MAIN',name:'Мой счёт',initialBalance:1000,cashEntries:[
+  {id:'r',kind:'REINVEST',date:'2026-10-10',amount:100},
+  {id:'undo',kind:'REINVEST',date:'2026-11-05',amount:-100,reversalOf:'r'},
+ ]};
+ const input=setup({accounts:[a],investors:[],sales:[{...sale,accountId:'own'}]});
+ const full=L.cashProfitLedgers(input).manager;
+ assert.equal(full.reinvested,0);assert.equal(full.available,full.received);
+ const current=L.cashProfitLedgers({...input,period:{start:'2026-11-01',end:'2026-11-30'}}).manager;
+ assert.equal(current.reinvested,-100);assert.equal(current.available,current.received+100);
+ assert(current.expenses.some(r=>r.title==='Отмена реинвестиции'&&r.amount===-100));
+ const past=L.cashProfitLedgers({...input,period:{start:'2026-10-01',end:'2026-10-31'}}).manager;
+ assert.equal(past.reinvested,100);
+});

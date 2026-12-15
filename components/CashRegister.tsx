@@ -12,11 +12,12 @@ import { cashProfitLedgers, combineCashProfitLedgers } from '../src/cashProfitLe
 import { toInputDate } from '../src/saleMath';
 import ManagementShareSheet from './ManagementShareSheet';
 import PagePush, { useBackInterceptor } from './transitions/PagePush';
-import { History, RefreshCw, ArrowDownLeft, ArrowUpRight, ArrowLeftRight, Plus, Wallet, Users, UserRound, Landmark, CreditCard, Ellipsis, Eye, EyeOff, LockKeyhole } from 'lucide-react';
+import { History, RotateCcw, RefreshCw, ArrowDownLeft, ArrowUpRight, ArrowLeftRight, Plus, Wallet, Users, UserRound, Landmark, CreditCard, Ellipsis, Eye, EyeOff, LockKeyhole } from 'lucide-react';
 import { isPersonalCashAccount, personalProfitLimit } from '../shared/personalCash.js';
 import { buildMoneyOperations } from '../src/moneyOperations';
 import { cashAction, cashCard, cashBalanceCard, CapitalPanel, ProfitTiles, RecentCash } from './CashPanels';
 import CashEntrySheet from './CashEntrySheet';
+import ReinvestmentHistorySheet from './ReinvestmentHistorySheet';
 import { InvestorCapitalPanel } from './CashPanels';
 import { AutoSetting, InvestorReinvestment } from './InvestorReinvestment';
 import { investorCashProfit, isInvestorCash } from '../shared/profit.js';
@@ -535,6 +536,7 @@ const CashRegister: React.FC<CashRegisterProps> = ({
   };
   const [showProfitFilters, setShowProfitFilters] = useState(false);
   const [showInvestment, setShowInvestment] = useState(false);
+  const [showReinvestments,setShowReinvestments]=useState(false);
   const [cashMode, setCashMode] = useState<'TRANSFER'|'REINVEST'|'MANUAL'|'PLAN'>();
   const [receipt,setReceipt] = useState('');
   const [showPayoutChoice,setShowPayoutChoice] = useState(false);
@@ -548,6 +550,7 @@ const CashRegister: React.FC<CashRegisterProps> = ({
     // счёта, путала бы — у другого счёта «Наличных» может не быть вовсе.
     setAccountTab('installments');
     setReceipt('');
+    setShowReinvestments(false);
     setDetailsAccountId(acc.id);
   };
   const canOpenMember = isManager && detailsAccount?.type === 'POOL'
@@ -559,6 +562,7 @@ const CashRegister: React.FC<CashRegisterProps> = ({
   };
   const closeAccountDetails = () => {
     setShowPayoutChoice(false);
+    setShowReinvestments(false);
     setCashMode(undefined);
     setReceipt('');
     setDetailsAccountId(null);
@@ -823,7 +827,7 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
     if (!detailsAccount) return [] as { id: string; date: string; title: string; amount: number; kind: 'IN' | 'OUT' }[];
     const rows = [
       ...(detailsAccount.cashEntries || []).filter(r=>r.kind==='REINVEST').map(r=>({
-        id:r.id,date:r.date,title:'Из прибыли в капитал',amount:r.amount,kind:'IN' as const,
+        id:r.id,date:r.date,title:r.reversalOf?'Отмена реинвестиции':'Из прибыли в капитал',amount:Math.abs(r.amount),kind:(r.reversalOf?'OUT':'IN') as 'OUT'|'IN',
       })),
       ...sales
         .filter(x => x.accountId === detailsAccount.id && x.customerId === SYSTEM_INCOME_CUSTOMER)
@@ -893,7 +897,7 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
         amount:r.type==='INCOME' ? r.amount : -r.amount, internal:false,
       }));
     for (const r of detailsAccount.cashEntries || []) if (r.kind === 'REINVEST')
-      rows.push({id:r.id,date:r.date,title:detailsAccount.ownerId ? (r.investorId?'В капитал инвестора':'В капитал управляющего') : 'Из прибыли в капитал',amount:r.amount,internal:true});
+      rows.push({id:r.id,date:r.date,title:r.reversalOf?'Отмена реинвестиции':detailsAccount.ownerId ? (r.investorId?'В капитал инвестора':'В капитал управляющего') : 'Из прибыли в капитал',amount:r.amount,internal:true});
     return rows.sort((a,b)=>Date.parse(b.date)-Date.parse(a.date)).slice(0,5);
   },[detailsAccount,isManager,accounts,customers,investors,retailSales,sales,expenses]);
   const total = visibleAccounts.reduce((sum,a)=>sum+(accountBalances[a.id] || 0),0);
@@ -926,6 +930,8 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
         </section>
         {!detailsAccount && receiptLine}
       </>}
+      {showReinvestments&&detailsAccount&&onPoolChanged&&<ReinvestmentHistorySheet key={detailsAccount.id} account={detailsAccount} investors={investors} showCents={appSettings.showCents}
+        onClose={()=>setShowReinvestments(false)} onSaved={changed=>{onPoolChanged(changed);setReceipt('Реинвестиция отменена');}}/>}
       {(cashMode==='PLAN'||cashMode==='MANUAL') && singleInvestor && detailsAccount && onPoolChanged &&
         <InvestorReinvestment account={detailsAccount} investor={singleInvestor} linked={linked} auto={cashMode==='PLAN'}
           showCents={appSettings.showCents}
@@ -1173,6 +1179,7 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
                 onClick={()=>onAction('INCOME',{accountId:detailsAccount.id})}>
                 <ArrowDownLeft aria-hidden size={18}/>Пополнить
               </button>}
+              {isManager&&onPoolChanged&&!detailsAccount.isArchived&&(detailsAccount.poolAccounting?.reinvestments||detailsAccount.cashEntries||[]).some(r=>r.amount>0&&(!('kind' in r)||r.kind==='REINVEST'))&&<button type="button" className={cashAction} onClick={()=>setShowReinvestments(true)}><RotateCcw aria-hidden size={17}/>Реинвестирования</button>}
               <button className={cashAction} onClick={openOperations}><History aria-hidden size={18}/>Операции</button>
               {isManager && !detailsAccount.isArchived && !lockedAccountIds.includes(detailsAccount.id) &&
                 <button type="button" className={cashAction} onClick={()=>setShowPayoutChoice(true)}>

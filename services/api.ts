@@ -456,12 +456,13 @@ export const api = {
       });
     },
     cashEntry: async (body: {requestId:string; accountId:string; destinationId?:string; amount:number; kind:'REINVEST'|'TRANSFER'; revision:number}
+      | {requestId:string;accountId:string;entryId:string;revision:number;confirmed:true;kind:'CANCEL_REINVEST'}
       | {requestId:string;accountId:string;investorId:string;revision:number;planId:string;kind:'PLAN';manager:boolean;investor:boolean}
       | {requestId:string;accountId:string;investorId:string;revision:number;planId:string;kind:'MANUAL';source:'manager'|'investor';amount:number}) => {
       const owner = sessionOwnerId();
       await requireSyncedAccountingAudit();
       if (!owner || owner !== sessionOwnerId()) throw new Error('Обновите данные.');
-      const res = await fetchWithAuth(API_URL + (body.kind==='MANUAL'||body.kind==='PLAN' ? '/cash/investor' : '/cash/entries'), {
+      const res = await fetchWithAuth(API_URL + (body.kind==='CANCEL_REINVEST'?'/cash/reinvestments/cancel':body.kind==='MANUAL'||body.kind==='PLAN' ? '/cash/investor' : '/cash/entries'), {
         method: 'POST', timeout: 30000, body: JSON.stringify(body),
       });
       const changed = await res.json().catch(() => ({}));

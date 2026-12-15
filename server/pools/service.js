@@ -205,6 +205,14 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
                 endBalances.investors[row.id], endBalances.manager);
             if (!reinvestAmount) continue;
             applyCapitalChange(P, investor, reinvestAmount, date, `reinvest_${report.month}_${row.id}`, P.poolMonthStart(report.month), at);
+            // При пересчёте автоматической записи пересчитывается и её отмена.
+            // Иначе отменённая прибыль превращалась бы в возврат собственного вклада.
+            const reversal=account.poolAccounting.reinvestments.find(r=>r.reversalOf===`reinvest_${report.month}_${row.id}`);
+            if (reversal) {
+                applyCapitalChange(P,investor,-reinvestAmount,reversal.date,reversal.id,P.poolMonthStart(report.month),at);
+                reversal.amount=-reinvestAmount;
+                if (managerAmount) reversal.managerAmount=-managerAmount; else delete reversal.managerAmount;
+            }
             if (!changedInvestors.includes(investor)) changedInvestors.push(investor);
             account.poolAccounting.reinvestments.push({ id: `reinvest_${report.month}_${row.id}`, investorId: row.id, date, amount: reinvestAmount, ...(managerAmount ? { managerAmount } : {}), month: report.month });
         }
@@ -410,7 +418,8 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
             if (!rebuilding.has(account.id)) continue;
             const config = account.poolAccounting;
             const automatic = config.reinvestments.filter(r => r.month);
-            for (const entry of automatic) {
+            const reversals=config.reinvestments.filter(r=>automatic.some(a=>r.reversalOf===a.id));
+            for (const entry of [...automatic,...reversals]) {
                 const investor = data.investors.find(i => i.id === entry.investorId);
                 const period = investor?.investmentPeriods?.find(p => p.capitalChanges?.some(c => c.sourceId === entry.id));
                 const changes = period?.capitalChanges.filter(c => c.sourceId === entry.id);
@@ -421,6 +430,7 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
                 investor.initialAmount = round(investor.initialAmount - entry.amount);
                 changedIds.add(investor.id);
             }
+            for (const reversal of reversals) {reversal.amount=0;delete reversal.managerAmount;}
             config.reinvestments = config.reinvestments.filter(r => !r.month);
             months.push(...config.closed.map(r => `${account.name}: ${r.month}`));
             config.closed = [];
@@ -884,6 +894,18 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
                 if (plan.sale) changedSales.push(plan.sale);
                 changedProducts = plan.products;
                 deleted = plan.deleted;
+            }
+            else if (action === 'cancelReinvestment') {
+                if (!P.isMonthlyPool(account) || input.confirmed !== true || typeof input.entryId !== 'string')
+                    fail(400, 'Подтвердите отмену реинвестиции.');
+                if (input.revision !== (account.poolAccounting.revision || 0))
+                    fail(409, 'Данные пула изменились. Обновите данные.');
+                const entry=account.poolAccounting.reinvestments.find(r=>r.id===input.entryId);
+                const investor=data.investors.find(i=>i.id===entry?.investorId);
+                if (getInvestorLimitState && (await getInvestorLimitState(owner)).lockedIds?.includes(entry?.investorId))
+                    fail(403, 'Инвестор заблокирован по лимиту тарифа.');
+                require('../reinvestmentUndo').reverseReinvestment(P,account,investor,input.entryId,`reinvest_undo_${input.requestId}`,now());
+                if (investor && !changedInvestors.some(i=>i.id===investor.id)) changedInvestors.push(investor);
             }
             else if (action === 'enableHistory') {
                 if (account.poolAccounting) fail(409, 'Месячный учёт уже включён.');

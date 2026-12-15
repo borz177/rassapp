@@ -1239,3 +1239,17 @@ test('прогноз капитала и доли совпадает с закр
         }
     }
 });
+
+test('отмена автоматического реинвестирования сохраняет прошлый отчёт; отмена платежа пересчитывает и обратную запись',async()=>{
+ const f=await fixture({auto:true});const before=await f.svc.preview(f.owner,f.id);
+ const entry=before.account.poolAccounting.reinvestments[0];
+ const undone=await f.call('cancelReinvestment',{entryId:entry.id,confirmed:true,revision:before.account.poolAccounting.revision});
+ assert.equal(undone.investors.find(i=>i.id===f.iid).initialAmount,1000000);
+ assert.equal(undone.balances.investors[f.iid].available,25000);
+ assert.deepEqual(undone.account.poolAccounting.closed,before.account.poolAccounting.closed);
+ const review=await f.svc.preview(f.owner,f.id,{paymentUndo:{saleId:f.sale.id,paymentId:'p'}});
+ const cancelled=await f.call('undoPayment',{saleId:f.sale.id,paymentId:'p',confirmed:true,fingerprint:review.paymentUndo.fingerprint});
+ assert.equal(cancelled.investors.find(i=>i.id===f.iid).initialAmount,1000000);
+ assert.equal(cancelled.balances.investors[f.iid].available,0);
+ assert.equal(cancelled.account.poolAccounting.reinvestments.find(r=>r.reversalOf===entry.id).amount,0);
+});
