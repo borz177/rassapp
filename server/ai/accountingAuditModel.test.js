@@ -136,6 +136,27 @@ test(
         checkFeatureAccess: async () => ({ allowed: true }),
       });
       const user = { id: 'owner', name: 'Владелец' };
+      await t.test('календарный прогноз платежей и прибыли получает таблицу без вызова модели', async()=>{
+        const {mskDay,addMonthsDay}=require('./collections');
+        const month=addMonthsDay(mskDay(),1).slice(0,7);
+        const before=seen.length;
+        for(const text of [
+          `Сколько платежей ожидается в ${month}`,
+          `Какая сумма платежей будет за ${month}`,
+          `Какая прибыль будет в ${month} по счёту «Основной счёт»`,
+        ]){
+          const result=await assistant.reply({user,text,history:[],mode:'confirm',silent:true});
+          assert.match(result.reply,/\| Платежей \|/);
+          assert.match(result.reply,/\| Клиентов \|/);
+          assert.match(result.reply,/\| Ожидаемая прибыль \|/);
+          assert.deepEqual(result.actions,[]);
+        }
+        const scoped=await assistant.reply({user,text:`Прогноз прибыли на ${month} по счёту «Основной счёт»`,history:[],mode:'confirm',silent:true});
+        const followup=await assistant.reply({user,text:`А прибыль в ${month}?`,history:[{role:'assistant',text:scoped.reply,workContext:scoped.workContext}],mode:'confirm',silent:true});
+        assert.match(followup.reply,/Основной счёт/);
+        assert(!followup.reply.includes('Все счета'));
+        assert.equal(seen.length,before,'Прогноз рассчитан сервером без модели');
+      });
       const ask = async (text, steps, extra = {}) => {
         assert.equal(script.length, 0, 'Все ответы предыдущего сценария использованы');
         script.push(...steps);

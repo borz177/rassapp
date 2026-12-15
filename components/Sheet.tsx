@@ -36,6 +36,7 @@ interface SheetProps {
 }
 
 const OUT_MS = { sheet: 280, dialog: 180 };
+const exitDuration = (variant: 'sheet' | 'dialog') => OUT_MS[variant === 'sheet' && isPhoneWidth() ? 'sheet' : 'dialog'];
 
 
 
@@ -54,7 +55,7 @@ const OUT_MS = { sheet: 280, dialog: 180 };
  */
 const Sheet: React.FC<SheetProps> = ({
   onClose, open, variant = 'sheet', className = '', dismissible = true, zIndex, closeRef, children,
-}) => {
+}: SheetProps) => {
   const controlled = open !== undefined;
   // Отложен под страницей, открытой из него (см. ModalParkContext)
   const parked = React.useContext(ModalParkContext);
@@ -73,7 +74,7 @@ const Sheet: React.FC<SheetProps> = ({
     if (!wasOpen.current) return;
     wasOpen.current = false;
     setExiting(true);
-    const timer = setTimeout(() => setExiting(false), OUT_MS[variant]);
+    const timer = setTimeout(() => setExiting(false), exitDuration(variant));
     return () => clearTimeout(timer);
   }, [open, controlled, variant]);
 
@@ -93,7 +94,8 @@ const Sheet: React.FC<SheetProps> = ({
   const visibleRef = useRef(false);
   const isSheetRef = useRef(variant === 'sheet');
   useLayoutEffect(() => () => {
-    if (visibleRef.current && rootRef.current) playGhostExit(rootRef.current, isSheetRef.current ? OUT_MS.sheet : OUT_MS.dialog, isSheetRef.current);
+    const phoneSheet = isSheetRef.current && isPhoneWidth();
+    if (visibleRef.current && rootRef.current) playGhostExit(rootRef.current, phoneSheet ? OUT_MS.sheet : OUT_MS.dialog, phoneSheet);
   }, []);
   // Управляемый лист открыли снова — он снова на месте
   useLayoutEffect(() => {
@@ -106,7 +108,7 @@ const Sheet: React.FC<SheetProps> = ({
     // Управляемый: родитель снимет open, уход доиграется здесь же
     if (controlled) { onClose(); return; }
     setClosing(true);
-    setTimeout(onClose, OUT_MS[variant]);
+    setTimeout(onClose, exitDuration(variant));
   }, [onClose, variant, controlled]);
   if (closeRef) closeRef.current = requestClose;
 
@@ -165,7 +167,7 @@ const Sheet: React.FC<SheetProps> = ({
         {/* Затемнение отдельным слоем: при смахивании гаснет оно, а не лист */}
         <div
           ref={backdropRef}
-          className={`absolute inset-0 bg-slate-900/60 backdrop-blur-sm ${leaving ? 'animate-fade-out' : 'animate-modal-fade-in'}`}
+          className={`absolute inset-0 bg-slate-900/60 backdrop-blur-sm sm:backdrop-blur-none ${leaving ? 'animate-fade-out' : 'animate-modal-fade-in'}`}
           onClick={() => { if (dismissible) requestClose(); }}
         />
         <div
@@ -179,8 +181,8 @@ const Sheet: React.FC<SheetProps> = ({
             isSheet ? 'w-full rounded-t-[38px] sm:rounded-3xl' : 'w-full max-w-xs rounded-3xl'
           } ${
             leaving
-              ? (isSheet ? 'animate-slide-down-sheet' : 'animate-dialog-out')
-              : (isSheet ? 'animate-sheet-in' : 'animate-dialog-in')
+              ? (isSheet ? 'sheet-panel-out' : 'animate-dialog-out')
+              : (isSheet ? 'sheet-panel-in' : 'animate-dialog-in')
           } ${className}`}
         >
           {/* Ручка — подсказка, что лист смахивается. Поверх содержимого, чтобы

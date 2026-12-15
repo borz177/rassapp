@@ -821,8 +821,16 @@ input, textarea, [contenteditable] {
 .animate-sheet-in {
   animation: slide-up-sheet 0.36s cubic-bezier(0.32, 0.72, 0, 1) backwards;
 }
+/* На компьютере Sheet — окно по центру. Короткое появление без выезда
+   снизу уменьшает движение большой панели поверх всей страницы. */
+.sheet-panel-in { animation: slide-up-sheet 0.36s cubic-bezier(0.32, 0.72, 0, 1) backwards; }
+.sheet-panel-out { animation: slide-down-sheet 0.28s cubic-bezier(0.32, 0.72, 0, 1) forwards; }
+@media (min-width: 640px) {
+  .sheet-panel-in { animation: dialog-in 0.18s ease-out backwards; }
+  .sheet-panel-out { animation: dialog-out 0.18s ease forwards; }
+}
 @media (prefers-reduced-motion: reduce) {
-  .animate-sheet-in { animation: none; }
+  .animate-sheet-in, .sheet-panel-in, .sheet-panel-out { animation: none; }
 }
 .animate-fade-out {
   animation: fade-out 0.25s ease forwards;
@@ -1886,80 +1894,21 @@ html.vv-reflow body { padding-bottom: 1px; }
   .ai-busy-ring { animation-duration: 3s; }
 }
 
-/* Светлая поверхность полей и нейтральных кнопок. */
-html:not(.dark) {
-  --app-card-background: #f1f5fb;
-  --app-card-border: color-mix(in srgb, var(--color-primary-500) 5%, #e6ebf2);
-  --app-card-shadow: inset 0 1px rgb(255 255 255 / 85%), 0 2px 4px rgb(30 50 80 / 3%), 0 10px 24px -18px rgb(30 50 80 / 28%);
+/* Ссылки клиента имеют те же скругления, что и соседние карточки. */
+.customer-action-card { border-radius: 18px; }
+@media (min-width: 768px) {
+  .customer-action-card { border-radius: 20px; }
 }
 
-/* Поля и нейтральные кнопки сохраняют выбранную светлую поверхность.
-   Встроенные прозрачные поля остаются частью своей общей обёртки. */
-html:not(.dark) :is(.shell-main, .page-push-layer, .app-modal-portal)
-  :is(input:not([type="hidden"], [type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"]), textarea, select, [role="textbox"]):not(.bg-transparent),
-html:not(.dark) :is(.shell-main, .page-push-layer, .app-modal-portal)
-  :is(input, textarea, select).app-input:not([type="hidden"], [type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
-html:not(.dark) :is(.shell-main, .page-push-layer, .app-modal-portal)
-  :is(div, label):is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(.bg-white, .bg-slate-50, .bg-slate-100, .bg-gray-50, .bg-gray-100):has(> :is(input, textarea).bg-transparent) {
-  background-color: var(--app-card-background);
-  border-width: 1px;
-  border-style: solid;
-  box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), inset 0 1px rgb(255 255 255 / 85%);
-
-  &.app-input {
-    min-height: 44px;
-    padding: 8px 12px;
-    border-radius: 12px;
-
-    &[class*=" pr-"] { padding-right: revert-layer; }
-    &[class*=" pl-"] { padding-left: revert-layer; }
-  }
-
-  &:has(> :is(input, textarea).bg-transparent) {
-    background-image: none;
-  }
-
-  &::placeholder {
-    color: #5f6f85;
-    opacity: 1;
-  }
-
-  &:not([aria-invalid="true"], [class^="border-red-"], [class*=" border-red-"], [class^="border-rose-"], [class*=" border-rose-"]) {
-    border-color: var(--app-card-border);
-  }
-
-  &:is(:focus-visible, :focus-within):not([aria-invalid="true"], [class^="border-red-"], [class*=" border-red-"], [class^="border-rose-"], [class*=" border-rose-"]) {
-    border-color: var(--color-primary-600);
-    outline: 2px solid color-mix(in srgb, var(--color-primary-500) 22%, transparent);
-    outline-offset: 1px;
-  }
-}
-
-/* Подпись пустого поля даты выровнена по тексту ввода. */
-html:not(.dark) :is(.shell-main, .page-push-layer, .app-modal-portal) .app-input-placeholder {
-  padding-left: 12px;
-  color: #5f6f85;
-}
-
-/* Активные вкладки, переключатели и цветные действия сохраняют своё выделение. */
-html:not(.dark) :is(.shell-main, .page-push-layer, .app-modal-portal)
-  :is(button, a):is(.bg-white, .bg-slate-50, .bg-gray-50, .bg-slate-100, .bg-gray-100, [class^="bg-white/"], [class*=" bg-white/"]):not(.app-card, .dashboard-card, .glass-surface, .cash-action,
-    [role="tab"], [role="radio"], [aria-pressed="true"], [aria-selected="true"], [aria-checked="true"], [data-selected="true"], .border-indigo-500, .border-blue-500):not(:where([role="group"] *, [role="radiogroup"] *, [role="tablist"] *, .flex.bg-slate-100 > *)) {
-  background-color: var(--app-card-background);
-  box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--app-card-shadow);
-
-  &:not([class^="border-red-"], [class*=" border-red-"], [class^="border-rose-"], [class*=" border-rose-"]) {
-    border-color: var(--app-card-border);
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--color-primary-600);
-    outline-offset: 2px;
-  }
-
-  @media (hover: hover) and (pointer: fine) {
-    &:hover:not(:disabled, [aria-disabled="true"]) {
-      background-color: color-mix(in srgb, var(--color-primary-500) 3%, var(--app-card-background));
-    }
-  }
+/* Ответы сервера и модели открываются одинаково, без тусклого текста. */
+@keyframes ai-word-reveal { from { visibility: hidden; } to { visibility: visible; } }
+@keyframes ai-answer-in { from { transform: translateY(6px); } to { transform: none; } }
+@keyframes ai-response-card { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0); } }
+.ai-word-reveal { animation: ai-word-reveal .01s steps(1, end) both; }
+.ai-answer-in { animation: ai-answer-in .24s ease-out backwards; }
+.ai-response-card { animation: ai-response-card .48s cubic-bezier(.22, .61, .36, 1) backwards; }
+.ai-response-card :is(.ai-card-in, .ai-msg-in) { animation: none; }
+[data-old] :is(.ai-word-reveal, .ai-response-card), [data-old].ai-answer-in { animation: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .ai-word-reveal, .ai-answer-in, .ai-response-card { animation: none !important; }
 }

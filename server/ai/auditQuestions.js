@@ -72,3 +72,10 @@ function auditExplanation(report, kind) {
 }
 
 module.exports = { localAuditIntent, auditExplanation };
+
+// Статусы отчёта объясняются русскими словами в пользовательском ответе.
+function humanizeAuditStatuses(text) {
+  const labels={review:'Нужно проверить',confirmed:'Подтверждённые расхождения',information:'Для информации'};
+  return String(text || '').replace(/\b(review|confirmed|information)\b/gi,value=>labels[value.toLowerCase()]);
+}
+module.exports.humanizeAuditStatuses=humanizeAuditStatuses;

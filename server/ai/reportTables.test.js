@@ -15,7 +15,7 @@ test('таблицы показывают готовые итоги, нули, �
   assert.match(names,/Товар \\\| X вторая строка/);assert.match(names,/Показаны первые 1 групп/);
 });
 test('прогноз, начисления и фактические поступления имеют разные подписи',()=>{
-  assert.match(reportTable('cash_forecast',{month:'2026-12',from:'2026-12-12',to:'2026-12-31',total:100,realistic:50,profit:20}),/Это не полученные деньги/);
+  assert.match(reportTable('cash_forecast',{month:'2026-12',from:'2026-12-12',to:'2026-12-31',total:100,realistic:50,profit:20}),/Прибыль — наценка в непогашенных платежах выбранного периода/);
   assert.match(reportTable('investor_profit',{investor:'Тест',accounts:[{account:'Счёт',earnedInPeriod:0}],totalInPeriod:0}),/Это начисление/);
   assert.match(reportTable('get_summary',{money:{collected:0},contracts:{total:0}}),/Остатки на сегодня/);
 });

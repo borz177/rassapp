@@ -40,10 +40,17 @@ function reportTable(name, raw, { scope = 'Все счета', args = {}, metric
     ]), 'Это начисление, не подтверждение выплаты. Текущий месяц предварительный; выплаты и доступный остаток — в карточке инвестора.'].join('\n\n');
   }
   if (name === 'cash_forecast' && (r.scheduled || Number.isFinite(r.profit))) {
-    const months = r.byMonth || (r.month ? [r] : []);
-    const rows = months.map(m => [m.from && m.to ? `${date(m.from)} — ${date(m.to)}` : m.month, money(m.total), money(m.realistic), money(m.profit)]);
-    if (r.scheduled) rows.push(['Итого', money(r.scheduled.total), money(r.realistic), money(r.expectedProfit)]);
-    return [heading('Прогноз поступлений'), period(r), table(['Период', 'По графику', 'Оценка', 'Прибыль'], rows), 'Прогноз по графику; оценка учитывает дисциплину оплат. Это не полученные деньги. Прибыль — наценка в ожидаемых платежах до расходов и распределения.'].join('\n\n');
+    const note = 'Прибыль — наценка в непогашенных платежах выбранного периода, до расходов и распределения. Просрочка прошлых периодов в прогноз не включена. Оценка поступлений учитывает историю оплат и не гарантирует получение денег.';
+    if (r.month) {
+      const income = ['Ожидаемые платежи', money(r.total)], profit = ['Ожидаемая прибыль', money(r.profit)];
+      return [heading(metric === 'profit' ? 'Прогноз прибыли' : 'Прогноз платежей'), period(r), table(['Показатель', 'Значение'], [
+        ...(metric === 'profit' ? [profit, income] : [income, profit]),
+        ['Платежей', count(r.count)], ['Клиентов', count(r.customers)], ['Оценка поступлений', money(r.realistic)],
+      ]), r.fullMonth === false ? 'Текущий месяц — оставшиеся платежи с сегодняшнего дня.' : '', note].filter(Boolean).join('\n\n');
+    }
+    const rows = (r.byMonth || []).map(m => [m.from && m.to ? `${date(m.from)} — ${date(m.to)}` : m.month, count(m.count), count(m.customers), money(m.total), money(m.profit)]);
+    if (r.scheduled) rows.push(['Итого', count(r.scheduled.count), count(r.scheduled.customers), money(r.scheduled.total), money(r.expectedProfit)]);
+    return [heading('Прогноз поступлений'), period(r), table(['Период', 'Платежей', 'Клиентов', 'По графику', 'Прибыль'], rows), `Оценка поступлений за период — ${money(r.realistic)}.`, note].join('\n\n');
   }
   if (name === 'balance_threshold' && r.metric && Number.isFinite(r.threshold)) {
     return [`### История показателя\n${cell(r.scope || scope)}`, r.complete === false ? 'Для точной даты не хватает истории записей.' : r.reachedBeforeHistory ? 'Порог достигнут до начала доступной истории. Точная дата неизвестна.' : r.date ? `По сохранившимся записям порог впервые достигнут ${date(r.date)} — на конец дня.` : 'В сохранившихся записях показатель не достиг этого уровня.',

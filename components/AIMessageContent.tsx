@@ -1,10 +1,17 @@
 import React from 'react';
 import { aiMessageBlocks } from '../src/aiMessageBlocks';
-const inline = (text: string) => text.split(/(\*\*[^*]+\*\*)/g).map((part, i) => /^\*\*[^*]+\*\*$/.test(part)
-  ? <strong key={i}>{part.slice(2, -2)}</strong> : <React.Fragment key={i}>{part.replace(/\*\*/g, '')}</React.Fragment>);
-
 /** Только текст и безопасная разметка: HTML из названий и ответов не исполняется. */
-export default function AIMessageContent({ text, omitLines = [] }: { text: string; omitLines?: string[] }) {
+export default function AIMessageContent({ text, omitLines = [], reveal = false }: { text: string; omitLines?: string[]; reveal?: boolean }) {
+  // Разметка сразу целая: таблицы и суммы не пересчитываются из обрезанного текста.
+  // Новые слова открываются по очереди, сохраняя полный контраст.
+  let wordIndex=0;
+  const pace=Math.min(24,1200/Math.max(1,text.trim().split(/\s+/).length));
+  const words=(value:string)=>reveal ? value.split(/(\s+)/).map((word,index)=>/\S/.test(word)
+    ? <span key={index} className="ai-word-reveal" style={{animationDelay:`${wordIndex++*pace}ms`}}>{word}</span>
+    : word) : value;
+  const inline=(value:string)=>value.split(/(\*\*[^*]+\*\*)/g).map((part,index)=>/^\*\*[^*]+\*\*$/.test(part)
+    ? <strong key={index}>{words(part.slice(2,-2))}</strong>
+    : <React.Fragment key={index}>{words(part.replace(/\*\*/g,''))}</React.Fragment>);
   return <div className="min-w-0 space-y-2 whitespace-normal">
     {aiMessageBlocks(text).map((block, index) => {
       if(index<6&&block.kind==='text'&&omitLines.includes(block.text))return null;

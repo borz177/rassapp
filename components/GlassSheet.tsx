@@ -83,7 +83,7 @@ export const SheetField: React.FC<{ label: React.ReactNode; hint?: React.ReactNo
 
 /** Общий ввод внутри SheetField. Размер 16px сохраняет масштаб при фокусе на iOS. */
 export const sheetInputClass =
-  'app-input mt-0.5 w-full bg-transparent outline-none text-[16px] text-slate-900 dark:text-white placeholder:text-slate-300 dark:placeholder:text-slate-600';
+  'mt-0.5 w-full bg-transparent outline-none text-[16px] text-slate-900 dark:text-white placeholder:text-slate-300 dark:placeholder:text-slate-600';
 
 /**
  * Поле даты в SheetField с подписью, пока пусто («Не указана»). Пустое поле даты на
@@ -104,7 +104,7 @@ export const SheetDateInput: React.FC<{ value: string; onChange: (value: string)
       </button>
     )}
     {!value && (
-      <span className="app-input-placeholder pointer-events-none absolute inset-0 flex items-center text-[16px] text-slate-300 dark:text-slate-600 peer-focus:hidden">{placeholder}</span>
+      <span className="pointer-events-none absolute inset-0 flex items-center text-[16px] text-slate-300 dark:text-slate-600 peer-focus:hidden">{placeholder}</span>
     )}
   </span>
 );

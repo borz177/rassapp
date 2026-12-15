@@ -1,4 +1,5 @@
-import AIMyDay, {type DayActions} from './AIMyDay';
+import AIMyDay, {type DayActions, type DayItem} from './AIMyDay';
+import {myDayDetailsRequest} from '../src/myDayDetails';
 import AIWorkflowStatus from './AIWorkflowStatus';
 import AIMessageContent from './AIMessageContent';
 import { hasReportTable } from '../src/aiMessageBlocks';
@@ -10,7 +11,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { createPortal } from 'react-dom';
 import AIOrb from './AIOrb';
 import Sheet from './Sheet';
-import { SquarePen, Trash2, RotateCcw, ShieldCheck, Zap, MoreHorizontal, Settings2, Plus, ChevronDown, Check, FileText } from 'lucide-react';
+import { SquarePen, Trash2, RotateCcw, ShieldCheck, Zap, MoreHorizontal, Settings2, Plus, ChevronDown, Check, FileText, Sun } from 'lucide-react';
 import AIAssistantSettings, { type AISettings } from './AIAssistantSettings';
 import AIActionCard, { type AIAction } from './AIActionCard';
 import WatchlistQuickAddSheet from './WatchlistQuickAddSheet';
@@ -286,6 +287,8 @@ const ChatMenu: React.FC<{ hasChat: boolean; busy: boolean; onNew: () => void; o
 const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContract, onCreateContract, onSendDocument, onDeleteContract, onShowContract, onExportReport, onExportCustomers, whatsappEnabled, onDataChanged, onOpenTariffs, contractAccountName, onOpenWhatsApp, onOpenTemplate, onReschedule, auditRequest, onAuditConsumed, onShowAuditContract }) => {
   const [status, setStatus] = useState<any>(null);
   const [dayRequest,setDayRequest]=useState(0);
+  const [dayDetailIds,setDayDetailIds]=useState<string[]|undefined>();
+  const dayPeople=useRef<DayItem[]>([]);
   const [messages, setMessages] = useState<Msg[]>(() => readStore(userId));
   const [currentSubject, setCurrentSubject] = useState<AIConversationFocus | null>(null);
   // Сообщения, что были при открытии, — без анимации появления: иначе вся
@@ -917,7 +920,11 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
     if (sending) return;
     if (status && !status.consent) { setConsentOpen(true); return; }
     if(!payload.audio&&!payload.image&&!payload.images?.length&&!payload.auditReportId&&/^(мой день|уч[её]т за сегодня)[.!?]*$/iu.test(payload.text?.trim()||'')){
-      setText(''); setDayRequest(x=>x+1); return;
+      setText('');setDayDetailIds(undefined); setDayRequest(x=>x+1); return;
+    }
+    if(dayRequest&&!payload.audio&&!payload.image&&!payload.images?.length&&!payload.auditReportId&&!payload.note){
+      const ids=myDayDetailsRequest(payload.text||'',dayPeople.current);
+      if(ids!==null){setText('');setDayDetailIds(ids);setDayRequest(x=>x+1);return;}
     }
     setDayRequest(0);
     const sentImages = payload.images?.length ? payload.images : payload.image ? [payload.image] : [];
@@ -1272,11 +1279,14 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
             ? <button type="button" onClick={() => onShowContract(currentSubject.contractId!, currentSubject.customerId)} className="mt-1 block max-w-full truncate text-left text-xs text-violet-700 hover:underline dark:text-violet-300" title="Открыть договор">{currentSubject.name} · {currentSubject.product}</button>
             : <p className="mt-1 truncate text-xs text-slate-600 dark:text-slate-300">Клиент · {currentSubject.name}</p>)}
         </div>
-        {status?.allowedRole&&<button type="button" disabled={sending} onClick={()=>{
+        {status?.allowedRole&&<button type="button" aria-label="Мой день" title="Мой день" disabled={sending} onClick={()=>{
           if(!status.consent){setConsentOpen(true);return;}
           inputRef.current?.blur();
-          setDayRequest(x=>x+1);
-        }} className="shrink-0 rounded-xl bg-indigo-50 px-3 py-2.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:bg-indigo-400/15 dark:text-indigo-300">Мой день</button>}
+          setDayDetailIds(undefined);setDayRequest(x=>x+1);
+        }} className="inline-flex h-10 min-w-10 shrink-0 items-center justify-center gap-2 rounded-full border border-slate-200 bg-white px-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500 disabled:cursor-default disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:px-3.5">
+          <Sun size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0 text-amber-600 dark:text-amber-300"/>
+          <span className="hidden whitespace-nowrap sm:inline">Мой день</span>
+        </button>}
         {/* Меню «⋯»: на телефоне — в верхней панели (не уезжает при прокрутке), на компьютере — в закреплённой шапке */}
         {topbarSlot && phone
           ? createPortal(<ChatMenu inTopbar hasChat={!empty} busy={sending} onNew={newChat} onClear={() => setClearOpen(true)} onJournal={() => setJournalOpen(true)} onSettings={() => setSettingsOpen(true)} />, topbarSlot)
@@ -1319,7 +1329,7 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
         {auditError && <div role="alert" className="rounded-2xl p-3 text-sm bg-rose-50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-300">{auditError}<button className="block mt-2 font-semibold" disabled={sending} onClick={()=>{void startAccountingAudit(lastAuditRequest.current?.accountIds || null,lastAuditRequest.current?.requestId || newId()).catch(()=>{});}}>Повторить проверку</button></div>}
         {messages.map(m => (
           <div key={m.id} data-old={shownAtOpen.current.has(m.id) || undefined}
-               className={`ai-msg-in flex ${m.role === 'user' ? 'justify-end' : 'justify-start'} gap-2`}>
+               className={`${m.role === 'assistant' ? 'ai-answer-in' : 'ai-msg-in'} flex ${m.role === 'user' ? 'justify-end' : 'justify-start'} gap-2`}>
             {m.role === 'assistant' && <AIOrb size={28} static className="mt-1" />}
             <div className={`${(m.actions?.some(a=>a.kind==='accounting_audit') || m.role === 'assistant' && hasReportTable(m.text)) ? 'w-full min-w-0' : 'max-w-[85%]'} space-y-2 ${m.role === 'user' ? 'items-end' : ''}`}>
               {(m.text || m.image || m.voice) && (
@@ -1338,7 +1348,7 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
                   {m.voice ? <p className="text-xs opacity-80 mb-0.5">🎙 Голосовое · {m.voice} с</p> : null}
                   {m.heard ? <p className="text-[13px] leading-snug opacity-90 italic mb-0.5">«{m.heard}»</p> : null}
                   {m.role==='assistant'&&m.reportContext&&<div aria-label="Условия отчёта" className="mb-2 flex flex-wrap gap-1.5 text-[11px] leading-normal text-slate-500 dark:text-slate-400">{[m.reportContext.account,m.reportContext.investor,m.reportContext.period].filter(Boolean).map((label,i)=><span key={i} className="rounded-lg bg-slate-100 px-2 py-1 dark:bg-slate-900/60">{label}</span>)}</div>}
-                  {m.role === 'assistant' && !m.error ? <AIMessageContent text={m.text} omitLines={m.reportContext?[m.reportContext.account,m.reportContext.period,m.reportContext.investor].filter((v):v is string=>!!v):[]}/> : m.text}
+                  {m.role === 'assistant' && !m.error ? <AIMessageContent reveal={!shownAtOpen.current.has(m.id)} text={m.text} omitLines={m.reportContext?[m.reportContext.account,m.reportContext.period,m.reportContext.investor].filter((v):v is string=>!!v):[]}/> : m.text}
                   {m.error && /тариф ИИ/.test(m.text) && !iosApp && (
                     <button onClick={onOpenTariffs} className="block mt-2 text-sm font-bold underline">Тарифы ИИ</button>
                   )}
@@ -1353,13 +1363,13 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
                 </p>
               )}
               {m.actions&&<AIWorkflowStatus actions={m.actions}/>}
-              {!!m.workflow?.plan?.length && <details className="rounded-2xl border border-slate-200 dark:border-slate-700 px-4 py-3 text-sm">
+              {!!m.workflow?.plan?.length && <details className="ai-response-card rounded-2xl border border-slate-200 dark:border-slate-700 px-4 py-3 text-sm">
                 <summary className="cursor-pointer font-semibold">План задачи · {m.workflow.plan.filter(s => s.status === 'done').length} из {m.workflow.plan.length}</summary>
                 <ol className="mt-2 space-y-1">{m.workflow.plan.map((s,i) => <li key={i}>{s.status === 'done' ? '✓' : s.status === 'blocked' ? '!' : '○'} {s.title}</li>)}</ol>
                 <p className="mt-2 text-xs text-slate-500">Результаты денежных операций — в журнале действий.</p>
               </details>}
               {m.actions?.map(a => (
-                <AIActionCard key={a.id} action={a} sending={sending} whatsappEnabled={whatsappEnabled}
+                <div key={a.id} className="ai-response-card"><AIActionCard action={a} sending={sending} whatsappEnabled={whatsappEnabled}
                               accountName={a.kind === 'contract_form' ? contractAccountName?.(a.draft) : undefined}
                   choicesActive={m.id === messages[messages.length - 1]?.id}
                   onAuditExplain={id => send({text:'Объясни эту проверку учёта: что нужно проверить первым и какие записи открыть?',auditReportId:id,forceConfirm:true})}
@@ -1396,13 +1406,13 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
                   onCancelDelete={() => patchAction(m.id, a.id, { state: 'cancelled' })}
                   onOpenView={() => onOpenWhatsApp?.()}
                   onOpenTemplate={() => { if (a.kind !== 'template_draft') return; onOpenTemplate?.(a.template, a.warnings); patchAction(m.id, a.id, { state: 'done' }); }}
-                />
+                /></div>
               ))}
             </div>
           </div>
         ))}
 
-        {!!dayRequest&&<AIMyDay key={dayRequest} {...dayActions} onShowContract={onShowContract}/>}
+        {!!dayRequest&&<AIMyDay key={dayRequest} {...dayActions} detailIds={dayDetailIds} onLoaded={items=>{dayPeople.current=items;}} onShowContract={onShowContract}/>}
         {sending && (
           <div className="ai-msg-in flex gap-2">
             <AIOrb size={28} className="mt-1" />

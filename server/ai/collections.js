@@ -27,7 +27,9 @@ const namedCalendarMonth = (period, today, direction) => {
   const offset = direction === 'past' ? (mm > current ? -1 : 0) : (mm < current ? 1 : 0);
   return `${year || (Number(today.slice(0, 4)) + offset)}-${mm}`;
 };
-const requestedProfitMonth = (text, today = mskDay()) => {
+// Только самостоятельный вопрос о календарном прогнозе. Составные команды,
+// личные доли и фактическую прибыль оставляем обычному обработчику агента.
+const requestedForecastMonth = (text, today = mskDay()) => {
   const raw = String(text || '').trim();
   const heading = raw.match(/^сч[её]т\s*:\s*([^\r\n]{1,100})\r?\n+/iu);
   let question = (heading ? raw.slice(heading[0].length) : raw).trim().replace(/[?!.]+$/u, '').trim();
@@ -35,19 +37,30 @@ const requestedProfitMonth = (text, today = mskDay()) => {
   if (heading && account) return null;
   if (account && /[.!?]\s+\p{L}/u.test(account[1])) return null;
   if (account) question = question.slice(0, account.index);
-  const match = question.match(/^(?:(?:какая|покажи|скажи)\s+)?(?:ожидаемая прибыль|прогноз прибыли)\s+(?:на|в|за)\s+([\p{L}\d-]+(?:\s+[\p{L}\d]+){0,2}?)(?:\s+какая)?$/iu);
+  question = question.replace(/^(?:а|теперь)\s+/iu, '').replace(/^(?:покажи|скажи)[,\s]+/iu, '');
+  const match = question.match(/^(какая\s+(?:(?:ожидаемая|будущая)\s+)?прибыль(?:\s+(?:будет|ожидается))?|(?:(?:ожидаемая|будущая)\s+)?прибыль(?:\s+(?:будет|ожидается))?|прогноз\s+(?:прибыли|платежей|поступлений)|сколько\s+прибыли(?:\s+(?:будет|ожидается|ожидать))?|сколько\s+(?:я\s+)?заработаю|(?:какая\s+)?сумма\s+платежей(?:\s+(?:будет|ожидается))?|сколько\s+платежей(?:\s+(?:будет|ожидается|ожидать))?|(?:какие\s+)?платежи(?:\s+(?:будут|ожидаются))?|(?:какие\s+)?поступления(?:\s+(?:будут|ожидаются))?)\s+(?:на|в|за)\s+([\p{L}\d-]+(?:\s+[\p{L}\d]+){0,2}?)(?:\s+какая)?$/iu);
   if (!match) return null;
-  const period = match[1].toLowerCase().replace(/ё/g, 'е');
+  const period = match[2].toLowerCase().replace(/ё/g, 'е');
   let month;
   if (/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) month = period;
   else if (/^(?:следующем|следующий) месяц[е]?$/.test(period)) month = addMonthsDay(today, 1).slice(0, 7);
   else if (/^(?:этом|этот|текущем|текущий) месяц[е]?$/.test(period)) month = today.slice(0, 7);
-  else {
-    month = namedCalendarMonth(period, today, 'future');
-    if (!month) return null;
-  }
+  else if (/^будущем месяце$/.test(period)) month = addMonthsDay(today, 1).slice(0, 7);
+  else month = namedCalendarMonth(period, today, 'future');
+  if (!month) return null;
+  const explicitlyFuture = /ожида|будущ|прогноз|будет|будут|заработаю|следующ|\sна\s/iu.test(question);
+  // «Прибыль за ноябрь» в декабре — вопрос о факте, если прогноз не указан.
+  if (!explicitlyFuture && (month < today.slice(0, 7) ||
+      (!/\d{4}/u.test(period) && /^\p{L}+$/u.test(period) && month.slice(5,7) < today.slice(5,7)))) return null;
   const name = (heading?.[1] || account?.[1] || '').trim().replace(/^[«"][\s]*|[\s]*[»"]$/g, '');
-  return { month, ...(name ? { account: name } : {}) };
+  const metric = /прибыл|заработаю/iu.test(match[1]) ? 'profit' : 'payments';
+  return { month, metric, ...(name ? { account: name } : {}) };
+};
+const requestedProfitMonth = (text, today = mskDay()) => {
+  const parsed = requestedForecastMonth(text, today);
+  if (!parsed || parsed.metric !== 'profit') return null;
+  const {metric, ...requested} = parsed;
+  return requested;
 };
 
 /** День того же числа через k месяцев; 31-е в коротком месяце — последний день */
@@ -161,22 +174,22 @@ const forecast = ({ sales, customers = [], investors = [], today = mskDay(), day
   }
   return {
     from: today, to: end, days: n,
-    scheduled: { count, customers: payers.size, total: Math.round(total) },
+    scheduled: { count, customers: payers.size, total: round(total) },
     // Оценка: каждый платёж умножен на долю платежей, внесённых клиентом без опоздания
-    realistic: Math.round(realistic),
+    realistic: round(realistic),
     // Наценка в ожидаемых деньгах — прибыль, если всё заплатят по графику
-    expectedProfit: Math.round(profit),
+    expectedProfit: round(profit),
     basis: 'Ожидаемо — непогашенные строки графика за период. Реалистично — с учётом того, какую долю платежей каждый клиент вносил без опоздания (новые клиенты — по средней аккуратности). Ожидаемая прибыль — наценка в этих платежах. Месяцев за пределами периода здесь нет — их не называть.',
-    byWeek: weeks.map(w => ({ ...w, total: Math.round(w.total) })),
+    byWeek: weeks.map(w => ({ ...w, total: round(w.total) })),
     // Текущий месяц — с сегодняшнего дня
     // fullMonth: false — месяц обрезан началом (сегодня) или концом периода: не называть это «за месяц»
     byMonth: [...months.values()].sort((a, b) => a.month.localeCompare(b.month)).map(m => {
       const first = `${m.month}-01`, last = new Date(Date.UTC(Number(m.month.slice(0, 4)), Number(m.month.slice(5, 7)), 0)).toISOString().slice(0, 10);
       const from = first < today ? today : first, to = last > end ? end : last;
-      return { month: m.month, from, to, fullMonth: from === first && to === last, count: m.count, customers: m.payers.size, total: Math.round(m.total), realistic: Math.round(m.realistic), profit: Math.round(m.profit) };
+      return { month: m.month, from, to, fullMonth: from === first && to === last, count: m.count, customers: m.payers.size, total: round(m.total), realistic: round(m.realistic), profit: round(m.profit) };
     }),
-    overdueNow: { contracts: overdueContracts, total: Math.round(overdueNow) },
-    risky: [...risky.values()].map(x => ({ ...x, amount: Math.round(x.amount) })).sort((a, b) => b.amount - a.amount).slice(0, 5),
+    overdueNow: { contracts: overdueContracts, total: round(overdueNow) },
+    risky: [...risky.values()].map(x => ({ ...x, amount: round(x.amount) })).sort((a, b) => b.amount - a.amount).slice(0, 5),
   };
 };
 
@@ -335,6 +348,6 @@ const restructurePlan = (sale, months, firstDay, today = mskDay(), now = Date.no
 };
 
 module.exports = {
-  mskDay, addDays, daysBetween, isDay, addMonthsDay, openRows, forecast, requestedProfitMonth, namedCalendarMonth,
+  mskDay, addDays, daysBetween, isDay, addMonthsDay, openRows, forecast, requestedForecastMonth, requestedProfitMonth, namedCalendarMonth,
   promiseStatus, stageOf, collectionQueue, promiseDigest, payoffQuote, restructurePlan,
 };
