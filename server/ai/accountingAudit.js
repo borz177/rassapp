@@ -2,7 +2,7 @@
 const crypto = require('node:crypto');
 const domain = require('../api/domain');
 const {reviewFingerprint} = require('./auditReviewIdentity');
-const VERSION = 4;
+const VERSION = 5;
 const FINDING_VERSION = 2;
 const MIN_SCHEDULE_DIFFERENCE_CENTS = 100;
 const TYPES = [
@@ -59,6 +59,32 @@ const scopeOf = (accounts, accountIds) => {
     includesArchived: accounts.some((a) => a.isArchived && (!ids || ids.includes(a.id))),
   };
 };
+
+// Удаление инвестора не удаляет историю кассы. Отдельно показываем операции,
+// для которых всё ещё нужно сверить участника или сопоставить вложение с возвратом.
+function investorDetails(code, severity) {
+  const payout = code === 'payout_investor';
+  if (code === 'historical_investor_return') return {
+    title: 'Вложение и возврат на одну сумму',
+    explanation: 'На этом счёте сумма возврата совпадает с суммой внесения.',
+    nextStep: 'Обе операции доступны в истории счёта.',
+  };
+  if (severity === 'information') return {
+    title: payout ? 'Выплата в истории счёта' : 'Внесение в истории счёта',
+    explanation: 'Инвестор по этой операции больше не связан с действующими счетами.',
+    nextStep: 'Сумму и дату можно посмотреть в истории счёта.',
+  };
+  if (severity === 'review') return {
+    title: payout ? 'Сверьте возврат вложения' : 'Сверьте внесение',
+    explanation: 'У этого участника есть внесения и возвраты. Не удалось сопоставить их однозначно.',
+    nextStep: 'Сравните суммы и даты операций в истории счёта.',
+  };
+  return {
+    title: payout ? 'Проверьте получателя выплаты' : 'Проверьте, кто внёс деньги',
+    explanation: payout ? 'Не удалось определить, кому выплатили деньги.' : 'Не удалось определить, кому принадлежит вложение.',
+    nextStep: payout ? 'Сверьте получателя в расходе с данными перевода.' : 'Сверьте внесение со списком участников счёта.',
+  };
+}
 
 function buildAccountingAudit(data, accountIds = null, now = new Date().toISOString()) {
   const {
@@ -167,6 +193,10 @@ function buildAccountingAudit(data, accountIds = null, now = new Date().toISOStr
       difference: Number.isFinite(difference) ? round(difference) : undefined,
       nextStep: nextStep || 'Откройте связанные записи и проверьте данные.',
     });
+  };
+  const addInvestorFinding = (code, severity, details) => {
+    const { title, explanation, nextStep } = investorDetails(code, severity);
+    add(code, severity, title, explanation, { ...details, nextStep });
   };
   for (const s of contracts) {
     const sources = [contractRef(s)],
@@ -443,15 +473,15 @@ function buildAccountingAudit(data, accountIds = null, now = new Date().toISOStr
     if (!historicalReturnIds.has(e.id) && e.category !== 'Моя выплата' && (e.category === 'Выплата инвестора' || e.payoutType || e.investorId)) {
       const inv = invById.get(e.investorId),
         a = account.get(e.accountId);
-      if (!inv)
-        add(
-          'payout_investor',
-          !e.investorId || linkedInvestors.has(e.investorId) ? 'confirmed' : 'review',
-          e.investorId ? 'Карточка получателя выплаты не найдена' : 'В выплате не указан получатель',
-          'Расход есть в истории. Без получателя сверка не может отнести его к конкретному инвестору.',
-          { sourceId: e.id, sources, accountName: a?.name || 'Счёт не найден', facts: [fact('Сумма выплаты', num(e.amount)), ...(auditDate(e.date) ? [fact('Дата', auditDate(e.date), 'text')] : [])], nextStep: 'Откройте расход и сверьте получателя с исходной операцией.' }
-        );
-      else if (
+      if (!inv) {
+        const severity = !e.investorId || linkedInvestors.has(e.investorId) ? 'confirmed'
+          : e.payoutType === 'INVESTMENT' && unmatchedDeposits.has(historyKey(e.accountId, e.investorId))
+            ? 'review' : 'information';
+        addInvestorFinding('payout_investor', severity, {
+          sourceId: e.id, sources, accountName: a?.name,
+          facts: [fact('Сумма выплаты', num(e.amount)), ...(auditDate(e.date) ? [fact('Дата', auditDate(e.date), 'text')] : [])],
+        });
+      } else if (
         a &&
         !(
           a.ownerId === inv.id ||
@@ -462,17 +492,19 @@ function buildAccountingAudit(data, accountIds = null, now = new Date().toISOStr
         add(
           'payout_membership',
           'review',
-          'Нужно сверить связь инвестора со счётом',
-          'Текущая связь отсутствует. Она могла измениться после выплаты; история требует проверки.',
-          { sourceId: e.id, sources, facts: [fact('Инвестор', inv.name || 'Инвестор', 'text')] }
+          'Проверьте счёт выплаты',
+          'Сейчас инвестор не участвует в этом счёте. После выплаты состав участников мог измениться.',
+          { sourceId: e.id, sources, accountName: a.name, facts: [fact('Инвестор', inv.name || 'Инвестор', 'text'), fact('Сумма выплаты', num(e.amount))],
+            nextStep: 'Сверьте счёт и получателя на дату выплаты.' }
         );
       if (!['PROFIT', 'INVESTMENT'].includes(e.payoutType))
         add(
           'investor_payout_source',
           'review',
-          'Не указан источник выплаты инвестору',
-          'Нужно уточнить: выплата прибыли или возврат вложений.',
-          { sourceId: e.id, sources }
+          'Уточните вид выплаты',
+          'Не указано, выплатили прибыль или вернули вложение.',
+          { sourceId: e.id, sources, accountName: a?.name, facts: [fact('Сумма выплаты', num(e.amount))],
+            nextStep: 'Откройте расход и проверьте назначение выплаты.' }
         );
     }
   }
@@ -483,24 +515,26 @@ function buildAccountingAudit(data, accountIds = null, now = new Date().toISOStr
     const oldReturn = returnedDeposits.get(s.id);
     const facts = [fact('Сумма внесения', round(domain.collected(s))), ...(auditDate(s.startDate) ? [fact('Дата внесения', auditDate(s.startDate), 'text')] : [])];
     if (oldReturn)
-      add('historical_investor_return', 'information', 'Историческое вложение и возврат',
-        'На одном счёте сохранились внесение и возврат на ту же сумму с одной ссылкой на инвестора. Его карточки больше нет.',
-        { sourceId: s.id, sources: [...sources, ref('expense', oldReturn.id, 'Открыть возврат')], accountName: a?.name, facts: [...facts, fact('Сумма возврата', num(oldReturn.amount)), fact('Дата возврата', auditDate(oldReturn.date), 'text')], nextStep: 'При необходимости откройте обе операции. По этой паре разница между внесением и возвратом — 0 ₽.' });
-    else if (!inv)
-      add(
-        'deposit_investor',
-        linkedInvestors.has(id) ? 'confirmed' : 'review',
-        'Карточка инвестора по внесению не найдена',
-        a ? 'Сумма есть в истории счёта. Внесение ссылается на карточку инвестора, которой сейчас нет.' : 'Внесение сохранилось в истории. Связанные карточка инвестора и счёт не найдены.',
-        { sourceId: s.id, sources, accountName: a?.name || 'Счёт не найден', facts, nextStep: 'Сверьте, кому принадлежали деньги. Сумма внесения сама по себе не показывает остаток капитала или потерю.' }
-      );
-    else if (!a || !(a.ownerId === id || a.poolMemberIds?.includes(id) || a.partners?.includes(id)))
+      addInvestorFinding('historical_investor_return', 'information', {
+        sourceId: s.id, sources: [...sources, ref('expense', oldReturn.id, 'Открыть возврат')], accountName: a?.name,
+        facts: [...facts, fact('Сумма возврата', num(oldReturn.amount)), fact('Дата возврата', auditDate(oldReturn.date), 'text')],
+      });
+    else if (!a)
+      add('deposit_account', !inv && linkedInvestors.has(id) ? 'confirmed' : 'review', 'Проверьте счёт внесения',
+        'Счёт, на который поступили деньги, отсутствует в списке счетов.',
+        { sourceId: s.id, sources, facts, nextStep: 'Сверьте дату и сумму внесения с историей кассы.' });
+    else if (!inv) {
+      const severity = linkedInvestors.has(id) ? 'confirmed'
+        : unmatchedReturns.has(historyKey(s.accountId, id)) ? 'review' : 'information';
+      addInvestorFinding('deposit_investor', severity, { sourceId: s.id, sources, accountName: a.name, facts });
+    } else if (!(a.ownerId === id || a.poolMemberIds?.includes(id) || a.partners?.includes(id)))
       add(
         'deposit_membership',
         'review',
-        'Нужно сверить счёт внесения инвестора',
-        'По текущим данным инвестор не связан со счётом внесения. Возможны изменения состава участников.',
-        { sourceId: s.id, sources, facts: [fact('Внесено', round(domain.collected(s)))] }
+        'Проверьте счёт внесения',
+        'Сейчас инвестор не участвует в этом счёте. После внесения состав участников мог измениться.',
+        { sourceId: s.id, sources, accountName: a.name, facts: [fact('Инвестор', inv.name || 'Инвестор', 'text'), ...facts],
+          nextStep: 'Сверьте счёт и участника на дату внесения.' }
       );
   }
   const legacy = require('./reconciliation').audit({ accounts, sales, expenses, retailSales, customers });
@@ -646,6 +680,11 @@ function createAccountingAudits(pool) {
     const salesById=new Map(data.sales.map(s=>[s.id,s]));
     const {repairRebuiltSchedule}=await import(require('url').pathToFileURL(require('path').join(__dirname,'../../shared/saleSchedule.js')).href);
     const findings=report.findings.map(f=>{
+      // Старый снимок остаётся доступен, но технические формулировки в чат не возвращаем.
+      if (report.version < 5 && ['deposit_investor', 'payout_investor', 'historical_investor_return'].includes(f.code)) {
+        const details = investorDetails(f.code, f.severity === 'review' ? 'confirmed' : f.severity);
+        f = { ...f, ...details };
+      }
       const mark=byId.get(f.id),sale=salesById.get(f.sources.find(ref=>ref.kind==='contract')?.id);
       return {...f,reviewedAt:!stale&&f.severity!=='confirmed'&&mark&&mark.source_fingerprint===reviewFingerprint(f,data,FINDING_VERSION)?mark.checked_at:null,
         repairable:!stale&&f.code==='schedule_review'&&!!sale&&!!repairRebuiltSchedule(sale)};
@@ -779,10 +818,11 @@ function createAccountingAudits(pool) {
       fail(400, 'Неизвестный вид проверки.');
     if (kind && !['contract', 'payment', 'expense', 'account', 'income'].includes(kind))
       fail(400, 'Неизвестный вид записи.');
-    if(!['open','reviewed','all'].includes(status))fail(400,'Неизвестная группа проверки.');
+    if(!['open','attention','reviewed','all'].includes(status))fail(400,'Неизвестная группа проверки.');
     const report = await get(userId, id),
       list = report.findings.filter(
-        (f) => (!severity || f.severity === severity) && (!kind || f.sources.some((s) => s.kind === kind)) &&
+        (f) => (status !== 'attention' || f.severity !== 'information') &&
+          (!severity || f.severity === severity) && (!kind || f.sources.some((s) => s.kind === kind)) &&
           (status==='all'||(status==='reviewed'?!!f.reviewedAt:!f.reviewedAt))
       );
     return {

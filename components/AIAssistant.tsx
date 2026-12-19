@@ -16,6 +16,8 @@ import { toast } from '../src/toast';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import AIOrb from './AIOrb';
+import AIProgress, { useReplyIntro } from './AIProgress';
+import { canPreviewStep, initialAgentStep } from '../src/agentProgress';
 import Sheet from './Sheet';
 import GlassSheet from './GlassSheet';
 import Help, { isHelpTarget } from './Help';
@@ -355,12 +357,14 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
   const MAX_PHOTOS = 3;
   const [sending, setSending] = useState(false);
   // Идущий запрос — для «Стоп»; stopping — «Стоп» нажат, ждём безопасной точки
-  const running = useRef<{ id: string; ctrl: AbortController; userMsgId: string } | null>(null);
+  const running = useRef<{ id: string; ctrl: AbortController; userMsgId: string; stopRequested: boolean } | null>(null);
   const [stopping, setStopping] = useState(false);
   const [elapsed, setElapsed] = useState(0);
-  // Что агент делает сейчас — приходит с сервера по шагам («Ищу клиента…»)
   const [stepLabel, setStepLabel] = useState('');
-  // Ответ, пока он печатается (до итога с карточками)
+  const [introId, showStep] = useReplyIntro();
+  const previewing = !sending && !dayRequest && introId != null && messages.at(-1)?.id === introId;
+  const visibleMessages = previewing ? messages.slice(0, -1) : messages;
+  const showProgress = sending || previewing;
   useEffect(() => {
     if (!sending) { setElapsed(0); return; }
     const started = Date.now();
@@ -876,7 +880,7 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
     opened.current = true;
     // Страница ещё въезжает — поле должно остаться у низа и после этой прокрутки
     syncPpComp.current();
-  }, [messages.length, sending]);
+  }, [visibleMessages.length, showProgress]);
   // Прилипание к низу: пока человек внизу, а лента подросла (догрузились
   // тариф в шапке, фото, карточка действия) — остаёмся внизу. Пролистал
   // вверх — не трогаем.
@@ -955,7 +959,7 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
     setMessages(ms => ms.map(m => m.id !== msgId ? m : { ...m, actions: m.actions?.map(a => a.id === actionId ? { ...a, ...patch } as Action : a) }));
 
   const send = async (payload: { text?: string; image?: string | null; images?: string[]; audio?: { data: string; format: string }; voice?: number; note?: string; forceConfirm?: boolean; auditReportId?: string }) => {
-    if (sending) return;
+    if (sending || running.current) return;
     if (status && !status.consent) { setConsentOpen(true); return; }
     // «Закуп 30 тысяч» в незавершённой форме относится к цене товара.
     const updatingDraft=/^закуп\s/iu.test(payload.text?.trim()||'')&&messages.at(-1)?.actions?.some(a=>a.kind==='contract_form'&&!a.saved);
@@ -986,15 +990,21 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
     setMessages(ms => [...ms, userMsg]);
     setText(''); setImages([]);
     setSending(true);
-    const req = { id: userMsg.id, ctrl: new AbortController(), userMsgId: userMsg.id };
+    const req = { id: userMsg.id, ctrl: new AbortController(), userMsgId: userMsg.id, stopRequested: false };
     running.current = req;
-    setStepLabel('');
+    const startedAt = performance.now();
+    const firstStep = initialAgentStep(payload, screen?.kind);
+    setStepLabel(firstStep);
     try {
       const r = await api.aiAssistant.message({
         text: [payload.text, payload.note && `[${payload.note}]`].filter(Boolean).join(' '),
         screen:screen && !payload.auditReportId ? {kind:screen.kind,id:screen.id,customerId:screen.customerId,from:screen.from,to:screen.to} : undefined,
         auditReportId: payload.auditReportId, history, sharedHistory: !!status?.sharedHistory, image: sentImages[0], images: sentImages.length > 1 ? sentImages : undefined, audio: payload.audio, mode: payload.forceConfirm ? 'confirm' : mode, requestId: req.id,
-      }, req.ctrl.signal, label => { if (running.current === req) setStepLabel(label); });
+      }, req.ctrl.signal, label => {
+        if (running.current !== req || label === 'Думаю…') return;
+        if (label === 'Сверяю условия отчёта…' && firstStep !== 'Думаю…') return;
+        setStepLabel(label);
+      });
       setStatus((s: any) => s ? { ...s, left: r.left } : s);
       if (running.current === req && r.focus !== undefined) setCurrentSubject(r.focus);
       if (typeof r.heard === 'string' && r.heard) setMessages(ms => ms.map(m => m.id === userMsg.id ? { ...m, heard: r.heard } : m));
@@ -1010,6 +1020,7 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
         if (!actions.length) { markStopped(userMsg.id); return; }
       }
       const msgId = `reply_${userMsg.id}`;
+      if (canPreviewStep(actions, req.stopRequested || !!r.cancelled)) showStep(msgId, startedAt);
       setMessages(ms => [...ms, { id: msgId, role: 'assistant', text: r.reply || (r.cancelled ? 'Остановлено.' : ''), reportContext:r.reportContext, rating:r.cancelled?undefined:null, actions }]);
       if (actions.some(a => a.kind === 'done' && a.ok)) onDataChanged();
       if (!r.cancelled) runAuto(msgId, actions);
@@ -1039,16 +1050,18 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
   const lastAuditRequest = useRef<AccountingAuditRequest | null>(auditRequest || null);
   const startAccountingAudit = async (accountIds: string[] | null, requestId: string) => {
     if (running.current) throw new Error('Дождитесь завершения текущего запроса.');
-    const req = {id:requestId,ctrl:new AbortController(),userMsgId:requestId};
+    const req = {id:requestId,ctrl:new AbortController(),userMsgId:requestId,stopRequested:false};
+    const startedAt = performance.now();
     lastAuditRequest.current={accountIds,requestId};
-    running.current=req; setSending(true); setAuditError(''); setStepLabel('Проверяю записи без обращения к модели');
+    running.current=req; setSending(true); setAuditError(''); setStepLabel('Проверяю записи учёта…');
     try {
       const r=await api.aiAssistant.accountingAudit.create({accountIds,requestId});
+      if (!req.stopRequested) showStep(`reply_${requestId}`, startedAt);
       setMessages(ms=>{const ids=new Set(ms.map(m=>m.id));return [...ms,
         ...(!ids.has(requestId)?[{id:requestId,role:'user' as const,text:`Проверь учёт: ${r.actions?.[0]?.report?.scope?.label || 'выбранные счета'}`}]:[]),
         ...(!ids.has(`reply_${requestId}`)?[{id:`reply_${requestId}`,role:'assistant' as const,text:r.reply,actions:r.actions}]:[])];});
     } catch(e:any) { setAuditError(e.message || 'Не удалось проверить записи. Попробуйте ещё раз.'); throw e; }
-    finally {if(running.current===req)running.current=null;setSending(false);setStepLabel('');}
+    finally {if(running.current===req)running.current=null;setSending(false);setStopping(false);}
   };
   useEffect(()=>{
     if(!auditRequest || !status?.allowedRole || running.current || auditStarted.current===auditRequest.requestId)return;
@@ -1062,7 +1075,8 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
   // «Стоп»: просим сервер остановиться в безопасной точке; молчит — обрываем сами
   const stopRequest = () => {
     const req = running.current;
-    if (!req || stopping) return;
+    if (!req || req.stopRequested) return;
+    req.stopRequested = true;
     setStopping(true);
     api.aiAssistant.stop(req.id);
     setTimeout(() => { if (running.current === req) req.ctrl.abort(); }, 12000);
@@ -1423,7 +1437,7 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
         )}
 
         {auditError && <div role="alert" className="rounded-2xl p-3 text-sm bg-rose-50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-300">{auditError}<button className="block mt-2 font-semibold" disabled={sending} onClick={()=>{void startAccountingAudit(lastAuditRequest.current?.accountIds || null,lastAuditRequest.current?.requestId || newId()).catch(()=>{});}}>Повторить проверку</button></div>}
-        {messages.map(m => (
+        {visibleMessages.map(m => (
           <div key={m.id} data-old={shownAtOpen.current.has(m.id) || undefined}
                className={`${m.role === 'assistant' ? 'ai-answer-in' : 'ai-msg-in'} flex ${m.role === 'user' ? 'justify-end' : 'justify-start'} gap-2`}>
             {m.role === 'assistant' && <AIOrb size={28} static className="mt-1" />}
@@ -1546,24 +1560,8 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
           <AIMyDay {...dayActions} onLoaded={items=>{dayPeople.current=items;}} onShowContract={onShowContract}/>
           {!status.settings?.morningDigest && <button className="text-sm font-semibold text-violet-600 dark:text-violet-300" onClick={()=>setSettingsOpen(true)}>Настроить утреннюю сводку</button>}
         </>}
-        {!!dayRequest&&<AIMyDay key={dayRequest} {...dayActions} detailIds={dayDetailIds} lateFilter={lateFilter} onResetFilter={()=>{setLateFilter({});setDayDetailIds(undefined);}} onLoaded={items=>{dayPeople.current=items;}} onShowContract={onShowContract}/>}
-        {sending && (
-          <div className="ai-msg-in flex gap-2">
-            <AIOrb size={28} className="mt-1" />
-            <div role="status" className="rounded-3xl rounded-bl-lg bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 px-4 py-3 flex gap-1.5 items-center">
-                <span className="ai-dot w-2 h-2 rounded-full bg-violet-500" />
-                <span className="ai-dot w-2 h-2 rounded-full bg-violet-500" />
-                <span className="ai-dot w-2 h-2 rounded-full bg-violet-500" />
-                {/* Долгий ответ — видно, что не завис; после «Стоп» — что останавливаем */}
-                {stopping
-                  ? <span className="ml-1.5 text-xs text-slate-500 dark:text-slate-400">Останавливаем…</span>
-                  : <>
-                      {stepLabel && <span key={stepLabel} className="ai-msg-in ml-1.5 text-xs text-slate-500 dark:text-slate-400">{stepLabel}</span>}
-                      {elapsed >= 4 && <span className="ml-1 text-xs tabular-nums text-slate-400 dark:text-slate-500">· {elapsed} с</span>}
-                    </>}
-            </div>
-          </div>
-        )}
+        {!!dayRequest&&<AIMyDay key={dayRequest} requested {...dayActions} detailIds={dayDetailIds} lateFilter={lateFilter} onResetFilter={()=>{setLateFilter({});setDayDetailIds(undefined);}} onLoaded={items=>{dayPeople.current=items;}} onShowContract={onShowContract}/>}
+        {showProgress && <AIProgress label={stopping ? 'Останавливаем…' : stepLabel} elapsed={stopping ? 0 : elapsed} />}
         {/* Место под полем ввода: последнее сообщение не прячется за ним */}
         <div ref={listEnd} style={{ height: endSpace }} />
       </div>

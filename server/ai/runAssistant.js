@@ -100,7 +100,7 @@ const execute = async ({
       accountIds = [matches[0].id];
     }
     const report = await audits.create(userId, accountIds);
-    const reply = local.kind === 'scan' ? `${report.summary} Подробности и исходные записи — в карточке.` : auditExplanation(report, local.kind);
+    const reply = local.kind === 'scan' ? 'Проверка учёта готова.' : auditExplanation(report, local.kind);
     return response(reply, [{ id: `audit_${report.id}`, kind: 'accounting_audit', title: 'Проверка учёта', report: audits.compact(report) }]);
   }
   if (watchlist) {
@@ -111,7 +111,7 @@ const execute = async ({
   const settings = (await pool.query("SELECT data FROM data_items WHERE user_id = $1 AND type = 'settings' LIMIT 1", [userId])).rows[0]?.data;
   let auditContext = null;
   if (auditReportId) {
-    const {accounts, ...report} = await require('./accountingAudit').createAccountingAudits(pool).page(userId,auditReportId,{limit:10});
+    const {accounts, ...report} = await require('./accountingAudit').createAccountingAudits(pool).page(userId,auditReportId,{limit:10,status:'attention'});
     auditContext = report;
     if(auditContext.stale) reject(409,'Учёт изменился. Обновите проверку перед объяснением.','AUDIT_STALE');
   }

@@ -13,6 +13,7 @@ app.whenReady().then(async()=>{let win;try{
   const sale=id=>({id,type:'INSTALLMENT',customerId:'c',accountId:'a',productName:id,buyPrice:100000,totalAmount:120000,downPayment:20000,remainingAmount:100000,paymentPlan:[{id:'plan_'+id,saleId:id,amount:100000,isPaid:false,isRealPayment:false,date:'2026-12-01'}]});
   const sales=['legacy','without','expected','mismatch'].map(sale);
   for(const s of sales.slice(1))s.importInfo={source:'FINPAY',importedAt:'2026-11-14T00:00:00Z',purchaseMode:s.id==='expected'?'WITH_EXPENSE':'WITHOUT_EXPENSE'};
+  sales.push({id:'historic',accountId:'a',type:'CASH',customerId:'system_deposit_former',startDate:'2026-01-03',totalAmount:5000,downPayment:5000});
   const report={...buildAccountingAudit({accounts:[{id:'a',name:'Основной',type:'MAIN',initialBalance:1000000},{id:'b',name:'Другой',type:'CUSTOM',initialBalance:1000000}],customers:[{id:'c',name:'Тестовый Клиент'}],sales,expenses:[{id:'exp_legacy',accountId:'a',category:'Себестоимость',amount:100000},{id:'linked',saleId:'mismatch',accountId:'b',category:'Закуп',amount:90000}]}),id:'ui_report',stale:false};
   assert.equal(report.counts.review,1);assert.equal(report.counts.confirmed,2);
   assert(!report.findings.some(f=>f.sources.some(s=>s.id==='legacy')));
@@ -30,7 +31,7 @@ app.whenReady().then(async()=>{let win;try{
         return json({kind:opts.kind,id:opts.id,contractId:opts.id,customerId:'c',title:'Договор'});
       }
       if(u.pathname.endsWith('/accounting-audit/ui_report')){
-        testState.requests.push(opts);const items=testReport.findings.filter(f=>!opts.severity||f.severity===opts.severity);
+        testState.requests.push(opts);const items=testReport.findings.filter(f=>(opts.status!=='attention'||f.severity!=='information')&&(!opts.severity||f.severity===opts.severity));
         return json({...testReport,findings:items,findingsTotal:items.length,offset:0,hasMore:false});
       }
       if(u.pathname.startsWith('/api/')||!['localhost','127.0.0.1'].includes(u.hostname)||u.port!=='3000')throw Error('Unrelated network blocked');
@@ -44,11 +45,15 @@ app.whenReady().then(async()=>{let win;try{
   for(const width of [1200,390]){
     win.setSize(width,950);if(width===390)await js('mountAudit()');
     await until(`!![...document.querySelectorAll('#audit-ui-test button')].find(b=>b.textContent.includes('Уточнить · 1'))`);
+    await until(`document.querySelector('[aria-label="Записи проверки"]').textContent.includes('Расход закупа не найден')`);
+    assert.equal(await js('testState.requests.at(-1).status'),'attention');
+    assert.doesNotMatch(await js(`document.querySelector('[aria-label="Записи проверки"]').textContent`),/истории счёта|Карточка инвестора|Импорт без истории закупа/);
     await js(`[...document.querySelectorAll('#audit-ui-test button')].find(b=>b.textContent.includes('Уточнить · 1')).click()`);
     await until(`document.querySelector('[aria-label="Записи проверки"]').textContent.includes('Расход закупа не найден')&&!document.querySelector('[aria-label="Записи проверки"]').textContent.includes('Импорт без истории закупа')`);
     assert(!await js(`document.querySelector('[aria-label="Записи проверки"]').textContent.includes('Импорт без истории закупа')`));
-    await js(`[...document.querySelectorAll('#audit-ui-test button')].find(b=>b.textContent.includes('Особенности ·')).click()`);
+    await js(`[...document.querySelectorAll('#audit-ui-test button')].find(b=>b.textContent.includes('Для справки ·')).click()`);
     await until(`document.querySelector('[aria-label="Записи проверки"]').textContent.includes('Импорт без истории закупа')`);
+    assert(await js(`document.querySelector('[aria-label="Записи проверки"]').textContent.includes('Внесение в истории счёта')`));
     await js(`(()=>{const header=[...document.querySelectorAll('[aria-label="Записи проверки"] button')].find(b=>b.textContent.includes('Импорт без истории закупа'));window.importEntry=header.parentElement;header.click();return true})()`);
     await until(`importEntry.querySelector('[aria-expanded]').getAttribute('aria-expanded')==='true'`);
     assert(await js(`importEntry.textContent.includes('Договор перенесён без расходов закупа. Само по себе это не ошибка.')`));

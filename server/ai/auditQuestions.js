@@ -12,7 +12,7 @@ function localAuditIntent({ text, image, images, audio, channel = 'app', auditRe
   const subject = scope ? textOnly.slice(0, scope.index) : textOnly;
   const account = scope?.[1].trim().replace(/^[«"]|[»"]$/gu, '');
   if (account && /\sи\s+(?:добавь|запиши|отправь|удали|переведи|исправь)(?!\p{L})/iu.test(account)) return null;
-  if (/^(?:(?:что значит|почему|откуда|что за|объясни(?:те)?)\s+)?(?:(?:в уч[её]те|в сверке|в отч[её]те)\s+)?(?:показывает\s+)?(?:(?:сумм[ау]|внесение|выплат[ау]|деньги) без инвестора|карточка инвестора по внесению не найдена|инвестор внесения не найден|получатель выплаты не найден)(?:\s+(?:в уч[её]те|в сверке|в отч[её]те))?$/iu.test(subject))
+  if (/^(?:(?:что значит|почему|откуда|что за|объясни(?:те)?)\s+)?(?:(?:в уч[её]те|в сверке|в отч[её]те)\s+)?(?:показывает\s+)?(?:(?:сумм[ау]|внесение|выплат[ау]|деньги) без инвестора|карточка инвестора(?: по внесению)? не найдена|инвестор внесения не найден|получатель выплаты не найден)(?:\s+(?:в уч[её]те|в сверке|в отч[её]те))?$/iu.test(subject))
     return { kind: 'investor', account };
   if (/^(?:почему|откуда)\s+(?:минус|отрицательный (?:баланс|остаток))(?:\s+(?:(?:в|на) кассе|на сч[её]те))?$/iu.test(subject))
     return { kind: 'balance', account };
@@ -28,15 +28,17 @@ function auditExplanation(report, kind) {
   if (kind === 'investor') {
     const linked = findings.filter(f => investorCodes.has(f.code));
     const returned = linked.filter(f => f.code === 'historical_investor_return');
-    const unresolved = linked.find(f => f.code !== 'historical_investor_return');
-    const lines = ['Так сверка обозначает внесение или выплату, для которых сейчас нельзя открыть карточку инвестора. Сумма относится к записи операции.'];
-    if (!linked.length) return `${lines[0]} В выбранном отчёте таких записей нет.`;
+    const unresolved = linked.find(f => !f.reviewedAt && f.severity !== 'information' && f.code !== 'historical_investor_return');
+    if (!linked.length) return 'В выбранной проверке таких операций нет.';
+    const lines = [];
     if (unresolved) {
       const payout = unresolved.code === 'payout_investor';
       const amount = unresolved.facts.find(f => f.label === (payout ? 'Сумма выплаты' : 'Сумма внесения'))?.value;
       const operation = payout ? 'выплата' : 'внесение';
       if (typeof amount === 'number') {
-        lines.push(`В отчёте есть ${operation} на ${money(amount)} (${unresolved.accountName || 'счёт не указан'}). Откройте эту операцию в карточке и сверьте получателя.`);
+        const check = unresolved.severity === 'review' ? 'сравните суммы внесения и возврата'
+          : payout ? 'сверьте получателя' : 'проверьте, кто внёс деньги';
+        lines.push(`В отчёте есть ${operation} на ${money(amount)} (${unresolved.accountName || 'счёт не указан'}). Откройте операцию и ${check}.`);
       }
     }
     if (returned.length) {
@@ -44,7 +46,9 @@ function auditExplanation(report, kind) {
       const amount = item.facts.find(f => f.label === 'Сумма внесения')?.value;
       if (typeof amount === 'number') lines.push(`Например, по счёту «${item.accountName}» есть внесение и возврат по ${money(amount)}. По этой паре разница — 0 ₽.`);
     }
-    if (unresolved) lines.push('По такой записи нельзя определить, сколько капитала сейчас в пуле.');
+    if (linked.some(f => f.code !== 'historical_investor_return' && f.severity === 'information'))
+      lines.push('Операция осталась в истории счёта. Инвестор больше не связан с действующими счетами. Сама по себе такая запись не означает ошибку.');
+    if (!lines.length) return 'По этим операциям нет открытых вопросов.';
     return lines.join('\n\n');
   }
   if (kind === 'balance') {
@@ -62,12 +66,12 @@ function auditExplanation(report, kind) {
     if (!missing.length && !imported.length) return 'В выбранной сверке нет замечаний по расходам закупа и истории импорта.';
     const messages = [];
     if (missing.length) messages.push('В «Уточнить» есть договоры, у которых сверка не нашла связанный расход закупа. Откройте договор и сравните его с записью в кассе.');
-    if (imported.length) messages.push('Импорт без истории закупа показан в «Особенностях». Себестоимость в договоре может быть заполнена, а старого расхода в кассе может не быть. Добавлять расход только из-за этого не нужно.');
+    if (imported.length) messages.push('Импорт без истории закупа доступен в разделе «Для справки». Себестоимость в договоре может быть заполнена, а старого расхода в кассе может не быть. Добавлять расход только из-за этого не нужно.');
     return messages.join('\n\n');
   }
   const first = findings.find(f => !f.reviewedAt && f.severity === 'confirmed') || findings.find(f => !f.reviewedAt && f.severity === 'review');
-  if (!first) return `${report.summary.replace(/\.$/u, '')}. Особенности учёта и исходные записи доступны в карточке проверки.`;
-  if (investorCodes.has(first.code)) return `${report.summary}\n\n${auditExplanation(report, 'investor')}`;
+  if (!first) return report.summary;
+  if (investorCodes.has(first.code)) return `${report.summary}\n\n${auditExplanation({ findings: [first] }, 'investor')}`;
   return `${report.summary}\n\nНачните с пункта «${first.title}». ${first.explanation} ${first.nextStep}`;
 }
 

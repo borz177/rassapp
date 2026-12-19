@@ -15,7 +15,7 @@ const money = (n: number) => `${n.toLocaleString('ru-RU', { maximumFractionDigit
 const levels: { key: AuditSeverity; label: string; color: string }[] = [
   { key: 'confirmed', label: 'Несоответствия', color: 'text-rose-600 dark:text-rose-400' },
   { key: 'review', label: 'Уточнить', color: 'text-amber-600 dark:text-amber-400' },
-  { key: 'information', label: 'Особенности', color: 'text-slate-500 dark:text-slate-400' },
+  { key: 'information', label: 'Для справки', color: 'text-slate-500 dark:text-slate-400' },
 ];
 const button =
   'px-3 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-50 aria-pressed:border-violet-500 aria-pressed:ring-1 aria-pressed:ring-violet-500';
@@ -48,6 +48,12 @@ export default function AccountingAuditCard({
   const [level, setLevel] = useState<string>(() => saved().level || ''),
     [kind, setKind] = useState<string>(() => saved().kind || ''),
     [opened, setOpened] = useState<string | null>(() => saved().opened || null);
+  const filter = {
+    severity: level === 'reviewed' ? '' : level,
+    status: !level ? 'attention' : level === 'reviewed' ? 'reviewed' : 'open',
+    kind,
+    limit: 30,
+  };
   const [data, setData] = useState<AuditReport | null>(null),
     [loading, setLoading] = useState(false),
     [error, setError] = useState(''),
@@ -116,7 +122,7 @@ export default function AccountingAuditCard({
     setError('');
     setData(null);
     api.aiAssistant.accountingAudit
-      .report(report.id, { severity: level==='reviewed'?'':level, status:level==='reviewed'?'reviewed':'open', kind, offset: startOffset, limit: 30 })
+      .report(report.id, { ...filter, offset: startOffset })
       .then((r) => {
         if (alive && n === generation.current) setData(r);
       })
@@ -136,11 +142,8 @@ export default function AccountingAuditCard({
     setLoading(true);
     try {
       const r = await api.aiAssistant.accountingAudit.report(report.id, {
-        severity: level==='reviewed'?'':level,
-        status:level==='reviewed'?'reviewed':'open',
-        kind,
+        ...filter,
         offset: data.offset + data.findings.length,
-        limit: 30,
       });
       if (mounted.current && n === generation.current)
         setData((prev) =>
@@ -180,6 +183,8 @@ export default function AccountingAuditCard({
   };
   const current = data || report,
     stale = !!current.stale;
+  const needsReview = current.counts.confirmed + current.counts.review > 0;
+  const showFilters = !!level || needsReview || !!current.counts.information || !!current.counts.reviewed;
   return (
     <div
       className="rounded-3xl border border-violet-200 dark:border-violet-500/30 bg-violet-50/60 dark:bg-violet-500/10 p-4 space-y-3"
@@ -216,7 +221,7 @@ export default function AccountingAuditCard({
           Проверка устарела. Обновите её перед объяснением ИИ.
         </p>
       )}
-      <div className="flex flex-wrap gap-1.5" aria-label="Вид проверки">
+      {showFilters && <div className="flex flex-wrap gap-1.5" aria-label="Вид проверки">
         <button
           className={button}
           aria-pressed={!level}
@@ -225,9 +230,9 @@ export default function AccountingAuditCard({
             setLevel('');
           }}
         >
-          Все
+          К проверке
         </button>
-        {levels.map((l) => (
+        {levels.filter(l => current.counts[l.key] || level === l.key).map((l) => (
           <button
             key={l.key}
             className={`${button} ${l.color}`}
@@ -241,8 +246,8 @@ export default function AccountingAuditCard({
           </button>
         ))}
         {(!!current.counts.reviewed||level==='reviewed')&&<button className={button} aria-pressed={level==='reviewed'} onClick={()=>{setStartOffset(0);setLevel('reviewed');}}>Проверено · {current.counts.reviewed||0}</button>}
-      </div>
-      <select
+      </div>}
+      {(!!kind || !!level || needsReview) && <select
         aria-label="Тип записи"
         value={kind}
         onChange={(e) => {
@@ -257,7 +262,7 @@ export default function AccountingAuditCard({
         <option value="expense">Расходы</option>
         <option value="income">Внесения</option>
         <option value="account">Счета</option>
-      </select>
+      </select>}
       {error && (
         <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">
           {error}
@@ -320,10 +325,10 @@ export default function AccountingAuditCard({
                   )}
                   {f.difference !== undefined && (
                     <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                      Разница этого сравнения: {money(f.difference)}
+                      Разница {money(f.difference)}
                     </p>
                   )}
-                  <p className="text-xs text-slate-500">{f.nextStep}</p>
+                  {f.severity !== 'information' && <p className="text-xs text-slate-500">{f.nextStep}</p>}
                   {f.reviewedAt&&<p className="text-xs text-emerald-600">Проверено вами. Это отметка, данные учёта не менялись.</p>}
                   <div className="flex gap-1.5 flex-wrap">
                     {f.repairable&&<button className={button} disabled={stale||disabled||repairBusy} onClick={()=>repairOperation(async()=>{
@@ -358,7 +363,7 @@ export default function AccountingAuditCard({
           Читаю записи…
         </p>
       )}
-      {data && !data.findings.length && !loading && (
+      {data && !data.findings.length && !loading && (level || kind || data.offset > 0) && (
         <p className="text-xs text-slate-500">В этой группе записей нет.</p>
       )}
       {repair&&<GlassSheet title="Исправление графика" cancelLabel={repair.status==='pending'?'Отмена':'Закрыть'} onClose={closeRepair} confirmClose={()=>{if(repairLock.current)return false;repairClosing.current=true;return true;}}>
@@ -405,23 +410,23 @@ export default function AccountingAuditCard({
           <RefreshCw size={13} className={`inline mr-1 ${refreshing ? 'animate-spin' : ''}`} />
           Обновить проверку
         </button>
-        <button
+        {needsReview && <button
           className={button}
           disabled={stale || disabled || loading || !!error || !data}
           onClick={() => onExplain(report.id)}
         >
           Объяснить результаты
-        </button>
-        {onExplainWithAI && (
+        </button>}
+        {needsReview && onExplainWithAI && (
           <button className={button} disabled={stale || disabled || loading || !!error || !data} onClick={() => onExplainWithAI(report.id)}>
             <Sparkles size={13} className="inline mr-1" />
             Подробнее с ИИ
           </button>
         )}
       </div>
-      <p className="text-[11px] text-slate-500">
+      {needsReview && onExplainWithAI && <p className="text-[11px] text-slate-500">
         Сверка и краткое объяснение бесплатны. «Подробнее с ИИ» использует запрос из лимита.
-      </p>
+      </p>}
       <details className="text-[11px] text-slate-500">
         <summary className="cursor-pointer">Что проверено</summary>
         <ul className="mt-1 space-y-1">

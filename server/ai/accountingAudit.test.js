@@ -248,6 +248,35 @@ test('совместный закуп проверяется по частям, 
   assert(r.findings.some((f) => f.code === 'payout_investor' && f.severity === 'confirmed'));
 });
 
+test('история без действующего участника не создаёт лишних вопросов в проверке учёта', async () => {
+  const { auditExplanation, localAuditIntent } = require('./auditQuestions');
+  const d = base();
+  d.sales.push({ id: 'old-deposit', type: 'CASH', accountId: 'a', customerId: 'system_deposit_former',
+    startDate: '2025-01-03', totalAmount: 6000, downPayment: 6000 });
+  d.expenses.push({ id: 'old-profit', accountId: 'a', category: 'Выплата инвестора', investorId: 'former',
+    date: '2025-01-11', payoutType:'PROFIT', amount: 800 });
+  const clean = await run(d);
+  assert.equal(clean.counts.review, 0);
+  assert.equal(clean.counts.confirmed, 0);
+  assert.equal(clean.counts.affectedRecords, 0);
+  assert.equal(clean.findings.filter(f => f.code.endsWith('_investor') && f.severity === 'information').length, 2);
+  assert.doesNotMatch(JSON.stringify(clean), /карточка инвестора|карточка получателя/iu);
+  assert.equal(auditExplanation(clean, 'summary'), clean.summary);
+  assert.equal(localAuditIntent({ text: 'Почему карточка инвестора не найдена?' }).kind, 'investor');
+  assert.match(auditExplanation(clean, 'investor'), /истории счёта/);
+  d.expenses.push({ id: 'missing-recipient', accountId: 'a', category: 'Выплата инвестора', payoutType: 'PROFIT', amount: 350 });
+  const withIssue = await run(d);
+  assert.equal(withIssue.counts.confirmed, 1);
+  assert.equal(withIssue.counts.affectedRecords, 1);
+  const explanation = auditExplanation(withIssue, 'summary');
+  assert.match(explanation, /350 ₽.*сверьте получателя/);
+  assert.doesNotMatch(explanation, /800 ₽|истории счёта/);
+  d.sales.at(-1).accountId = 'absent';
+  assert((await run(d)).findings.some(f => f.code === 'deposit_account' && f.severity === 'review'));
+  d.accounts[0].poolMemberIds = ['former'];
+  assert((await run(d)).findings.some(f => f.code === 'deposit_account' && f.severity === 'confirmed'));
+});
+
 test('старый возврат учтён одной парой, незакрытая запись требует уточнения, действующая связь проверяется', async () => {
   const d = base();
   d.accounts[0].type = 'POOL';
@@ -265,6 +294,8 @@ test('старый возврат учтён одной парой, незакр
   assert.equal(report.findings.find(f=>f.code==='deposit_investor'&&f.sources[0].id==='second').severity, 'review');
   assert.equal(report.findings.find(f=>f.code==='deposit_investor'&&f.sources[0].id==='third').severity, 'confirmed');
   assert.equal(report.findings.find(f=>f.code==='payout_investor'&&f.sources[0].id==='part-return').severity, 'review');
+  assert.doesNotMatch(JSON.stringify(report), /карточка инвестора|карточка получателя/iu);
+  assert.match(report.findings.find(f=>f.sources[0].id==='third').title, /кто внёс деньги/);
   assert.equal(JSON.stringify(d), before);
 });
 test('область проверки проверяется сервером, общий капитал не размножается по счетам', async () => {
@@ -394,6 +425,8 @@ test(
         history: [{ role: 'user', text: 'private-history' }],
       });
       assert.equal(runnerInput.analysisOnly, true);
+      assert(runnerInput.auditContext.findings.length > 0);
+      assert(runnerInput.auditContext.findings.every(f => f.severity !== 'information'));
       assert.equal(runnerInput.readOnly, false, 'анализ не означает истёкшую подписку');
       assert.deepEqual(runnerInput.history, []);
       assert.equal(runnerInput.image, null);
@@ -403,6 +436,14 @@ test(
       let report = await call(`${prefix}/${id}`);
       assert.equal(report.stale, false);
       assert(report.findings.some((f) => f.code === 'purchase_account'));
+      const attention = await call(`${prefix}/${id}?status=attention&limit=1`);
+      const issues = report.findings.filter(f => f.severity !== 'information');
+      assert(issues.length > 0 && issues.length < report.findings.length);
+      assert.equal(attention.findingsTotal, issues.length);
+      assert.deepEqual(attention.findings, issues.slice(0, 1));
+      assert.equal(attention.hasMore, issues.length > 1);
+      const info = await call(`${prefix}/${id}?severity=information`);
+      assert.equal(info.findingsTotal, report.counts.information);
       const publicReport = await call(`/api/v1/reports/accounting-audit?accountIds=a`);
       assert.equal(publicReport.data.id, id, 'общий результат через приложение и API');
       await call(`${prefix}/${id}`, null, 404, { 'x-owner': 'other' });
