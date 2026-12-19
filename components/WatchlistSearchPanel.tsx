@@ -35,7 +35,7 @@ const WatchlistSearchPanel: React.FC<{
   if (!search.allowed) return null;
   return <section aria-label="Проверка по чёрному списку" className={props.compact ? 'border-t border-slate-100 px-4 py-3 dark:border-slate-800 space-y-3' : 'space-y-3'}>
     {props.compact && <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Чёрный список</h2>}
-    {search.phase === 'idle' && props.name.trim() && <p className="text-sm text-slate-500 dark:text-slate-400">{props.year ? 'Проверьте ФИО и год рождения.' : 'Введите полное ФИО для проверки.'}</p>}
+    {search.phase === 'idle' && props.name.trim() && <p className="text-sm text-slate-500 dark:text-slate-400">{props.year ? 'Проверьте фамилию, имя и год рождения.' : 'Введите фамилию и имя.'}</p>}
     {(search.phase === 'waiting' || search.phase === 'loading') && <p role="status" className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400"><Loader2 size={16} className="animate-spin" aria-hidden="true" />Проверяем чёрный список…</p>}
     {search.phase === 'error' && <div role="status" className="space-y-2"><p className="text-sm text-amber-700 dark:text-amber-300">{search.error}</p>{search.online && <button type="button" className={wlSecondary} onClick={search.retry}>Повторить проверку</button>}</div>}
     {search.phase === 'expired' && <div className="space-y-2"><p className="text-sm text-slate-500 dark:text-slate-400">Результаты очищены.</p><button type="button" className={wlSecondary} onClick={search.retry}>Повторить проверку</button></div>}

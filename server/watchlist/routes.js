@@ -79,10 +79,35 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
   }
   const payload = r => r.payload ? requireVault().decrypt(r.id, 'entry', r.payload) : null;
   const relatedClientIndex = (ownerId, customerId) => vault.index('related_client', [ownerId, customerId]);
+  // Отдельные ключи для первых двух слов. Полное ФИО остаётся основой проверки дублей.
+  function pairKeys({ name, birthYear = null }) {
+    const pair = P.normalizeName(name).split(' ').slice(0, 2).join(' ');
+    return [vault.index('pair', pair), vault.index('pairYear', [pair, birthYear])];
+  }
+  async function backfillPairKeys() {
+    let after = '';
+    for (;;) {
+      const { rows } = await pool.query(`SELECT id,payload FROM client_watchlist_entries
+        WHERE pair_keys IS NULL AND name_index IS NOT NULL AND payload IS NOT NULL AND id>$1
+        ORDER BY id LIMIT 500`, [after]);
+      if (!rows.length) return;
+      const batch = [];
+      for (const row of rows) {
+        try {
+          batch.push({ ...row, keys: pairKeys(payload(row).identity) });
+        } catch (e) { if (e.status !== 503 && e.status !== 400) throw e; }
+      }
+      if (batch.length) await pool.query(`UPDATE client_watchlist_entries e SET pair_keys=v.keys
+        FROM jsonb_to_recordset($1::jsonb) AS v(id text,payload jsonb,keys text[])
+        WHERE e.id=v.id AND e.payload=v.payload AND e.pair_keys IS NULL`, [JSON.stringify(batch)]);
+      after = rows[rows.length - 1].id;
+    }
+  }
   async function prepareTables() {
     await ensureTables(pool);
     if (!vault) return;
     await backfillPublicationDates(pool, vault);
+    await backfillPairKeys();
     const { rows } = await pool.query(`SELECT id,owner_id,payload FROM client_watchlist_entries
       WHERE customer_id LIKE 'guarantor:%' AND related_client_index IS NULL AND payload IS NOT NULL`);
     for (const row of rows) {
@@ -155,7 +180,7 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     // Никаких изменений в клиентах/договорах. Ограниченное хранение служебных дел.
     await pool.query(`UPDATE client_watchlist_entries SET status='expired',version=version+1,updated_at=now()
       WHERE status IN ('published','hidden') AND expires_at IS NOT NULL AND expires_at<=now();
-      UPDATE client_watchlist_entries SET payload=NULL,name_index=NULL,year_index=NULL,related_client_index=NULL,source_fingerprint=NULL
+      UPDATE client_watchlist_entries SET payload=NULL,name_index=NULL,pair_keys=NULL,year_index=NULL,related_client_index=NULL,source_fingerprint=NULL
       WHERE payload IS NOT NULL AND ((status IN ('rejected','expired') AND updated_at<now()-interval '30 days')
         OR (status IN ('pending','needs_info') AND updated_at<now()-interval '90 days'));
       UPDATE client_watchlist_entries SET status='expired',version=version+1,updated_at=now()
@@ -169,7 +194,7 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     // После SQL-restore применить независимый журнал, прежде чем возвращать реестр в работу.
     if (revocationFile) {
       const ids = [...revocations.read()];
-      if (ids.length) await pool.query(`UPDATE client_watchlist_entries SET status='withdrawn',payload=NULL,name_index=NULL,year_index=NULL,related_client_index=NULL,
+      if (ids.length) await pool.query(`UPDATE client_watchlist_entries SET status='withdrawn',payload=NULL,name_index=NULL,pair_keys=NULL,year_index=NULL,related_client_index=NULL,
         source_fingerprint=NULL,version=version+1,updated_at=now() WHERE id=ANY($1::text[]) AND status NOT IN ('withdrawn','terminated')`, [ids]);
       if (ids.length) await archives.purgeRevoked(pool,ids);
     }
@@ -250,8 +275,11 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     const s = await permitted(db, req, 'search');
     await limit(req.user.id, 'search', s.search_limit);
     const name = P.normalizeName(req.body?.name), year = P.birthYear(req.body?.birthYear);
-    const match = year === null ? 'name_index=$1' : 'year_index=ANY($1::text[])';
-    const key = year === null ? vault.index('name', name) : [vault.index('year', [name, year]), vault.index('year', [name, null])];
+    const pair = name.split(' ').length === 2;
+    const match = pair ? 'pair_keys && $1::text[]' : year === null ? 'name_index=$1' : 'year_index=ANY($1::text[])';
+    const purpose = pair ? 'pairYear' : 'year';
+    const key = year !== null ? [vault.index(purpose, [name, year]), vault.index(purpose, [name, null])]
+      : pair ? [vault.index('pair', name)] : vault.index('name', name);
     const r = await db.query(`SELECT id,owner_id,customer_id,policy_version,payload,published_at FROM client_watchlist_entries WHERE ${match} AND ${publishedSearchFilter()}
       ORDER BY id LIMIT 21`, [key, [...revocations.read()]]);
     // Для «Другой причины» выдаём только её отдельное описание, не старое note.
@@ -335,13 +363,13 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
       ...(guarantor ? { guarantor } : {}),
       ...(adminImport ? { adminImport: true } : {}),
       ...(publicationMode ? { publication: { mode: publicationMode, settingsVersion: s.version, at: new Date().toISOString() } } : {}) };
-    const r = await db.query(`INSERT INTO client_watchlist_entries(id,owner_id,customer_id,payload,name_index,year_index,source_fingerprint,status,policy_version,review_required,published_at,expires_at,related_client_index,displayed_published_at)
+    const r = await db.query(`INSERT INTO client_watchlist_entries(id,owner_id,customer_id,payload,name_index,year_index,source_fingerprint,status,policy_version,review_required,published_at,expires_at,related_client_index,displayed_published_at,pair_keys)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $8='published' THEN now() ELSE NULL END,
         CASE WHEN $8='published' AND NOT $12::boolean THEN now()+($11::int * interval '1 day') ELSE NULL END,$13,
-        CASE WHEN $8='published' THEN COALESCE($14::timestamptz,now()) ELSE NULL END) RETURNING *`, [entryId, owner, preview.customerId, vault.encrypt(entryId, 'entry', data),
+        CASE WHEN $8='published' THEN COALESCE($14::timestamptz,now()) ELSE NULL END,$15) RETURNING *`, [entryId, owner, preview.customerId, vault.encrypt(entryId, 'entry', data),
       vault.index('name', P.normalizeName(preview.name)), vault.index('year', [P.normalizeName(preview.name), preview.birthYear]), preview.fingerprint,
       publicationMode ? 'published' : 'pending', P.POLICY_VERSION, review, s.publication_days, s.publication_until_removed,
-      guarantor ? relatedClientIndex(owner, guarantor.customerId) : null, displayedPublication({}, data) || null]);
+      guarantor ? relatedClientIndex(owner, guarantor.customerId) : null, displayedPublication({}, data) || null, pairKeys(identity)]);
     await event(db, owner, adminImport ? 'ENTRY_ADMIN_IMPORTED' : 'ENTRY_SUBMITTED', entryId);
     if (publicationMode) await event(db, owner, publicationMode === 'auto' ? 'ENTRY_AUTO_PUBLISHED' : 'ENTRY_PUBLISH', entryId);
     return ownEntry(r.rows[0], true);
@@ -381,7 +409,7 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     revocations.add(r.id);
     await archives.purgeEntry(db,r.id);
     // Отзыв разрешён без нового согласия, права поиска, работающих ключей и включённого раздела.
-    await db.query(`UPDATE client_watchlist_entries SET status='withdrawn',payload=NULL,name_index=NULL,year_index=NULL,related_client_index=NULL,
+    await db.query(`UPDATE client_watchlist_entries SET status='withdrawn',payload=NULL,name_index=NULL,pair_keys=NULL,year_index=NULL,related_client_index=NULL,
       source_fingerprint=NULL,version=version+1,updated_at=now() WHERE id=$1`, [r.id]);
     await event(db, req.user.id, 'ENTRY_WITHDRAWN', r.id);
   });
@@ -801,9 +829,9 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
       delete original.publication;
       delete original.decision;
       Object.assign(original,fields,{ identity:{ name:candidate.name,birthYear:candidate.birthYear,birthDate:candidate.birthDate } });
-      await db.query(`UPDATE client_watchlist_entries SET customer_id=$2,name_index=$3,year_index=$4,payload=$5,status='pending',
+      await db.query(`UPDATE client_watchlist_entries SET customer_id=$2,name_index=$3,year_index=$4,pair_keys=$7,payload=$5,status='pending',
         version=version+1,updated_at=now(),review_required=true,policy_version=$6 WHERE id=$1`,
-        [registered.id,candidate.customerId,vault.index('name',P.normalizeName(candidate.name)),candidate.key,vault.encrypt(registered.id,'entry',original),P.POLICY_VERSION]);
+        [registered.id,candidate.customerId,vault.index('name',P.normalizeName(candidate.name)),candidate.key,vault.encrypt(registered.id,'entry',original),P.POLICY_VERSION,pairKeys(original.identity)]);
       await event(db,owner,'ARCHIVE_ENTRY_CORRECTED',registered.id);
       return archives.write(db,row,data,owner,'corrected');
     }
@@ -851,6 +879,7 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     }
     await db.query(`UPDATE client_watchlist_entries SET status=$2,payload=$3,version=version+1,updated_at=now(),
       review_required=review_required OR $2 IN ('hidden','needs_info','rejected','terminated'),
+      pair_keys=CASE WHEN $2='terminated' THEN NULL ELSE pair_keys END,
       name_index=CASE WHEN $2='terminated' THEN NULL ELSE name_index END,
       year_index=CASE WHEN $2='terminated' THEN NULL ELSE year_index END,
       related_client_index=CASE WHEN $2='terminated' THEN NULL ELSE related_client_index END,
@@ -870,7 +899,7 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
     if (b.confirmed !== true) throw P.problem(400, 'Подтвердите удаление записи.');
     revocations.add(r.id);
     await archives.purgeEntry(db,r.id);
-    await db.query(`UPDATE client_watchlist_entries SET status='terminated',deleted_at=now(),payload=NULL,name_index=NULL,year_index=NULL,related_client_index=NULL,
+    await db.query(`UPDATE client_watchlist_entries SET status='terminated',deleted_at=now(),payload=NULL,name_index=NULL,pair_keys=NULL,year_index=NULL,related_client_index=NULL,
       source_fingerprint=NULL,review_required=true,version=version+1,updated_at=now() WHERE id=$1`, [r.id]);
     await event(db, req.user.id, 'ENTRY_DELETED', r.id);
   });
@@ -914,7 +943,7 @@ function registerWatchlistRoutes(app, { pool, auth, vault = loadVault(), totpSec
       if (!['withdrawn', 'terminated'].includes(e.status)) {
         revocations.add(e.id);
         await archives.purgeEntry(db,e.id);
-        await db.query(`UPDATE client_watchlist_entries SET status='terminated',payload=NULL,name_index=NULL,year_index=NULL,related_client_index=NULL,source_fingerprint=NULL,
+        await db.query(`UPDATE client_watchlist_entries SET status='terminated',payload=NULL,name_index=NULL,pair_keys=NULL,year_index=NULL,related_client_index=NULL,source_fingerprint=NULL,
           version=version+1,updated_at=now() WHERE id=$1`, [e.id]);
         await event(db, req.user.id, 'ENTRY_TERMINATE', e.id);
       }

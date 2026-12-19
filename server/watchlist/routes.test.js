@@ -272,6 +272,14 @@ test('общий список: реальная локальная PostgreSQL, �
       let m = (await user('/search', { name: 'семенов тест тестович', birthYear: 1988 })).items;
       assert.equal(m.length, 1); assert.deepEqual(Object.keys(m[0]).sort(), ['birthYear', 'id', 'name', 'publishedAt', 'reason']);
       assert.equal(m[0].reason, 'overdue');
+      assert.deepEqual((await req('admin', 'watchlist/search', { name: ' Семенов  Тест ' })).items, m);
+      // Имитируем запись до обновления и повторный запуск сервера.
+      await pool.query('UPDATE client_watchlist_entries SET pair_keys=NULL WHERE id=$1', [first.id]);
+      const restarted = registerWatchlistRoutes(express(), { pool, auth, vault, totpSecret: secret, revocationFile });
+      try { await restarted.ensure(); } finally { restarted.close(); }
+      assert.deepEqual((await req('admin', 'watchlist/search', { name: 'Семёнов Тест', birthYear: 1988 })).items, m);
+      assert.deepEqual((await req('admin', 'watchlist/search', { name: 'Семёнов Тест', birthYear: 1989 })).items, []);
+      assert.deepEqual((await req('admin', 'watchlist/search', { name: 'Семёнов Тест Другой' })).items, []);
       for (const privateText of [customer.phone, customer.passportNumber, 'Синтетическое согласие', 'Синтетическая ситуация', 'Проверено для теста']) {
         if (privateText) assert.ok(!JSON.stringify(m).includes(privateText));
       }
@@ -581,7 +589,7 @@ test('общий список: реальная локальная PostgreSQL, �
       await adm(`/entries/${published.id}/delete`, { ...deletion, version: 0 }, 409);
       await adm(`/entries/${published.id}/delete`, deletion);
       const erased = (await pool.query('SELECT * FROM client_watchlist_entries WHERE id=$1', [published.id])).rows[0];
-      for (const key of ['payload', 'name_index', 'year_index', 'source_fingerprint']) assert.equal(erased[key], null);
+      for (const key of ['payload', 'name_index', 'pair_keys', 'year_index', 'source_fingerprint']) assert.equal(erased[key], null);
       assert.ok(erased.deleted_at); assert.equal(erased.review_required, true);
       assert.equal((await user('/search', { name: body.name })).items.length, 0);
       const own = (await user('/mine')).items.find(e => e.id === published.id);

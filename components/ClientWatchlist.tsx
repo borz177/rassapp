@@ -118,7 +118,7 @@ const ClientWatchlist: React.FC<{ customers: Customer[]; userId: string }> = ({ 
       {granted && status.accepted && !status.enabled && <p className={wlCard}>Раздел готовится к запуску. Администратор сообщит, когда проверка станет доступна.</p>}
       {canSearch && <div className={`${wlCard} space-y-4`}>
         <div className="space-y-1.5">
-          <label htmlFor={nameInputId} className="block text-sm font-medium text-slate-600 dark:text-slate-300"><span>Полное ФИО</span></label>
+          <label htmlFor={nameInputId} className="block text-sm font-medium text-slate-600 dark:text-slate-300"><span>Фамилия и имя · отчество необязательно</span></label>
           <div className="relative">
             <input id={nameInputId} className={`${wlInput} min-h-12 pr-14`} value={name} autoComplete="off" maxLength={200} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} onChange={e => { setName(e.target.value); }} />
             <PassportScan variant="icon" minimalIdentity onApply={f => { setName(f.name || ''); const m = f.birthDate?.match(/^(\d{4})-/) || f.birthDate?.match(/\.(\d{4})$/); setYear(m?.[1] || ''); }} />
