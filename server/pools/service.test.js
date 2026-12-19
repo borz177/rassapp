@@ -1253,3 +1253,20 @@ test('отмена автоматического реинвестировани
  assert.equal(cancelled.balances.investors[f.iid].available,0);
  assert.equal(cancelled.account.poolAccounting.reinvestments.find(r=>r.reversalOf===entry.id).amount,0);
 });
+
+test('Исправление через агента не меняет платёж закрытого месяца даже при явном подтверждении',async()=>{
+    const f=await fixture();
+    const sale={...f.sale,status:'COMPLETED',remainingAmount:0};
+    await db.query("UPDATE data_items SET data=$1 WHERE user_id=$2 AND id=$3",[sale,f.owner,sale.id]);
+    const preview=await f.svc.preview(f.owner,f.id);
+    await f.call('close',{month:'2026-11',confirmed:true,fingerprint:preview.reports[0].fingerprint});
+    const latest=(await db.query('SELECT data FROM data_items WHERE user_id=$1 AND id=$2',[f.owner,sale.id])).rows[0].data;
+    const client=await db.connect();
+    try {
+        await client.query('BEGIN');
+        const args={contractId:sale.id,customerId:sale.customerId,paymentId:'p',before:200000,amount:150000,version:hash(latest)};
+        const result=await require('../ai/correctPayment').apply(client,f.owner,args,f.svc);
+        assert.equal(result.ok,false);assert.match(result.text,/пула/);
+        assert.deepEqual((await client.query('SELECT data FROM data_items WHERE user_id=$1 AND id=$2',[f.owner,sale.id])).rows[0].data,latest);
+    }finally{await client.query('ROLLBACK');client.release();}
+});

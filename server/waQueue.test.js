@@ -305,3 +305,93 @@ test('отозванная ссылка подписи не отправляет
   const result=await t.sendText('owner',baseSettings,'79000000000','Договор готов к подписанию.','',{signingRequestId:'revoked'});
   await t.stopQueue();assert.equal(result.skipped,true);assert.equal(sentBodies.length,0);
 });
+
+async function agentDocument(){
+  const delivery=require('./ai/contractDelivery');
+  const outbox=require('./ai/contractOutbox');
+  const ledger=require('./ai/clientActions').createClientActions(pool);
+  await ledger.ready();
+  await pool.query("INSERT INTO users(id,whatsapp_settings) VALUES('owner',$1)",[baseSettings]);
+  await pool.query("INSERT INTO wa_builtin(user_id,token,wuz_id,phone,created_at) VALUES('owner','TEST-EXISTING-KEY','existing','79000000000','2020-01-01')");
+  const customer={id:'cust',name:'Тестовый Клиент',phone:'+7 (900) 123-45-67'};
+  const sale={id:'sale',customerId:'cust',productName:'Телефон',status:'ACTIVE',totalAmount:1000};
+  for(const [type,item] of [['customers',customer],['sales',sale]])
+    await pool.query("INSERT INTO data_items(id,user_id,type,data) VALUES($1,'owner',$2,$3)",[item.id,type,item]);
+  const action=delivery.card(sale,customer);
+  await pool.query("INSERT INTO ai_client_actions(id,user_id,kind,payload,status) VALUES($1,'owner','send_doc',$2,'running')",[action.id,action]);
+  const onQueueResult=(job,id)=>outbox.record(pool,job.user_id,id,outbox.outcome(job));
+  const options={onQueueResult,allowAgentContract:async owner=>owner==='owner'};
+  const dispatch=wa=>outbox.send({pool,wa,userId:'owner',id:action.id,base64:Buffer.from('%PDF-1.4\n%%EOF').toString('base64'),fileName:'Договор.pdf'});
+  return {dispatch,options,action,ledger};
+}
+test('агент отправляет договор на номер из карточки один раз при двух нажатиях, только после подтверждения транспорта',async()=>{
+  const {dispatch,options,action,ledger}=await agentDocument();
+  const wa=transportFactory(pool,options);
+  try{
+    const results=await Promise.all([dispatch(wa),dispatch(wa)]);
+    assert.ok(results.some(r=>r.ok&&!r.queued),JSON.stringify(results));
+    assert.equal(sentBodies.length,1);assert.equal(sentBodies[0].Phone,'79001234567');
+    assert.equal(sentBodies[0].FileName,'Договор.pdf');
+    assert.match(sentBodies[0].Document,/^data:application\/pdf;base64,/);
+    assert.equal((await ledger.claim('owner',action.id)).result.ok,true);
+    assert.equal((await dispatch(wa)).ok,true);
+    assert.equal(sentBodies.length,1);
+  }finally{await wa.stopQueue();}
+});
+test('агент не отправляет договор при потере сессии WhatsApp',async()=>{
+  const {dispatch,options}=await agentDocument();
+  state={LoggedIn:false,Connected:false};
+  const wa=transportFactory(pool,options);
+  try{
+    const r=await dispatch(wa);assert.equal(r.ok,false);assert.match(r.text,/Подключите WhatsApp/);
+    assert.equal(sentBodies.length,0);
+  }finally{await wa.stopQueue();}
+});
+test('агент не выдаёт потерянный ответ WhatsApp за отправку и не отправляет повторно',async()=>{
+  const {dispatch,options}=await agentDocument();
+  loseAck=true;
+  const wa=transportFactory(pool,options);
+  try{
+    const first=await dispatch(wa);const repeat=await dispatch(wa);
+    assert.equal(first.uncertain,true);assert.equal(repeat.uncertain,true);
+    assert.match(first.text,/не подтвердил/);assert.equal(sentBodies.length,1);
+  }finally{await wa.stopQueue();}
+});
+test('очередь повторно сверяет получателя перед отправкой и сообщает об изменении в чат',async()=>{
+  const {dispatch,options,ledger,action}=await agentDocument();
+  const enqueue=transportFactory(pool,{...options,enqueueOnly:true});
+  const worker=transportFactory(pool,options);
+  try{
+    const first=await dispatch(enqueue);
+    assert.equal(first.queued,true);
+    await pool.query("UPDATE data_items SET data=jsonb_set(data,'{phone}',to_jsonb('79001112233'::text)) WHERE id='cust'");
+    worker.startQueue();
+    for(let i=0;i<60 && (await ledger.claim('owner',action.id)).result.queued;i++)await sleep(100);
+    const result=(await ledger.claim('owner',action.id)).result;
+    assert.equal(result.ok,false);assert.match(result.text,/изменились/);
+    assert.equal(sentBodies.length,0);
+  }finally{await worker.stopQueue();await enqueue.stopQueue();}
+});
+
+test('агент для Green API отправляет именно PDF и требует idMessage',async t=>{
+  const {dispatch,options}=await agentDocument();
+  const settings={enabled:true,provider:'greenapi',idInstance:'123456',apiTokenInstance:'fake-local'};
+  await pool.query("UPDATE users SET whatsapp_settings=$1 WHERE id='owner'",[settings]);
+  const axios=require('axios');
+  const uploads=[];
+  t.mock.method(axios,'get',async()=>({data:{stateInstance:'authorized'}}));
+  t.mock.method(axios,'post',async(url,form,opts)=>{
+    uploads.push({url,form,opts});
+    return {data:{idMessage:'mock-green-accepted'}};
+  });
+  const wa=transportFactory(pool,options);
+  try{
+    const result=await dispatch(wa);
+    assert.equal(result.ok,true,result.text);assert.equal(uploads.length,1);
+    const {url,form,opts}=uploads[0];
+    assert.match(url,/\/sendFileByUpload\//);assert.equal(opts.maxRedirects,0);
+    assert.equal(form.get('chatId'),'79001234567@c.us');
+    assert.equal(form.get('file').type,'application/pdf');
+    assert.match(await form.get('file').text(),/^%PDF-/);
+  }finally{await wa.stopQueue();}
+});

@@ -1816,13 +1816,47 @@ html.dark:not(.shell-floating) :is(.rounded-xl, .rounded-2xl, .rounded-3xl)[clas
 .animate-toast-out { animation: toast-out .22s ease-in both; }
 @media (prefers-reduced-motion: reduce) { .animate-toast-in, .animate-toast-out { animation-duration: .01s; } }
 
-/* iOS PWA: нижние панели держим у реального низа экрана (src/viewportFix.ts) */
-html.vv-fix .vv-anchor { transform: translate3d(0, var(--vv-shift, 0px), 0); }
+/* На экране «Домой» iOS прокрутка списка не должна смещать документ.
+   Общая рамка служит точкой отсчёта для fixed-шапки, PagePush и навигации.
+   Не ставить contain на main: иначе карточка уедет вместе со списком. */
+html.ios-standalone .shell-root {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  contain: layout;
+  overflow: clip;
+}
+html.ios-standalone .shell-main {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: none;
+}
+html.ios-standalone .shell-content {
+  /* Нижний отступ main идёт после всего списка, включая подгруженные строки. */
+  flex: 1 0 auto;
+}
+html.ios-standalone .page-push-layer {
+  overscroll-behavior-y: contain;
+}
+/* У короткой карточки может не быть своей прокрутки. Жест на ней не должен
+   листать клиентов под ней. hidden сохраняет scrollTop до возврата. */
+html.ios-standalone .shell-main:has(.page-push-layer:not([aria-hidden="true"])) {
+  overflow-y: hidden;
+}
+@media (max-width: 767px) {
+  /* Контент под прозрачными панелями по-прежнему виден при прокрутке.
+     Переносим внешние отступы .mobile-main-offset внутрь прокрутки. */
+  html.ios-standalone .shell-main.mobile-main-offset {
+    margin-block: 0 !important;
+    padding-top: calc(5rem + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
 /* Открыта клавиатура (src/keyboard.ts): нижняя навигация уезжает вниз, как панель
    вкладок в нативных приложениях, — иначе iPhone тянул её вверх при прокрутке */
 html.kb-open .kb-hide { transform: translate3d(0, 130%, 0) !important; opacity: 0; pointer-events: none; }
-/* Принудительная перерисовка после возврата из свёрнутого состояния */
-html.vv-reflow body { padding-bottom: 1px; }
 
 /* ── ИИ-ассистент ─────────────────────────────────────────────────────────
    Шар-иконка: переливающийся градиент, мягкое свечение и «дыхание»; искра
@@ -1900,15 +1934,45 @@ html.vv-reflow body { padding-bottom: 1px; }
   .customer-action-card { border-radius: 20px; }
 }
 
+/* В узком сообщении сравнение читается построчно. Разметка и порядок
+   заголовков таблицы остаются общими для обоих размеров. */
+.ai-comparison { container-type: inline-size; }
+@container (max-width: 540px) {
+  .ai-comparison table, .ai-comparison tbody { display: block; min-width: 0; }
+  .ai-comparison thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .ai-comparison tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .35rem .6rem;
+    padding: .65rem .75rem;
+  }
+  .ai-comparison td {
+    min-width: 0;
+    padding: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+  .ai-comparison td:first-child { grid-column: 1 / -1; font-weight: 650; }
+  .ai-comparison td:nth-child(3) { text-align: right; font-weight: 650; }
+  .ai-comparison .ai-comparison-label { display: block; }
+  .ai-comparison td:last-child {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: space-between;
+    gap: .4rem;
+    align-items: baseline;
+    text-align: right;
+  }
+}
+
 /* Ответы сервера и модели открываются одинаково, без тусклого текста. */
-@keyframes ai-word-reveal { from { visibility: hidden; } to { visibility: visible; } }
 @keyframes ai-answer-in { from { transform: translateY(6px); } to { transform: none; } }
 @keyframes ai-response-card { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0); } }
-.ai-word-reveal { animation: ai-word-reveal .01s steps(1, end) both; }
 .ai-answer-in { animation: ai-answer-in .24s ease-out backwards; }
 .ai-response-card { animation: ai-response-card .48s cubic-bezier(.22, .61, .36, 1) backwards; }
 .ai-response-card :is(.ai-card-in, .ai-msg-in) { animation: none; }
-[data-old] :is(.ai-word-reveal, .ai-response-card), [data-old].ai-answer-in { animation: none !important; }
+[data-old] .ai-response-card, [data-old].ai-answer-in { animation: none !important; }
 @media (prefers-reduced-motion: reduce) {
-  .ai-word-reveal, .ai-answer-in, .ai-response-card { animation: none !important; }
+  .ai-answer-in, .ai-response-card { animation: none !important; }
 }

@@ -13,6 +13,17 @@ const parse = raw => { try { const r = typeof raw === 'string' ? JSON.parse(raw)
 function reportTable(name, raw, { scope = 'Все счета', args = {}, metric } = {}) {
   const r = parse(raw); if (!r || r.error) return null;
   const heading = title => `### ${title}\n${cell(scope)}`;
+  if (name === 'compare_periods' && r.current && r.previous && r.change) {
+    const {current,previous,change}=r;
+    const labels={profit:'Полученная прибыль',collected:'Поступления',expenses:'Расходы'};
+    const keys=Object.hasOwn(labels,metric)?[metric]:Object.keys(labels);
+    if(!keys.every(k=>[current[k],previous[k],change[k]?.delta].every(Number.isFinite)))return null;
+    const delta=k=>(change[k].delta>0?'+':'')+money(change[k].delta);
+    const rows=keys.map(k=>[labels[k],money(previous[k]),money(current[k]),delta(k)]);
+    return [heading('Сравнение периодов'), 'Было — '+period(previous)+'\n\nСтало — '+period(current),
+      table(['Показатель','Было','Стало','Изменение'],rows),
+      keys.includes('collected') ? 'Суммы округлены до рубля. Поступления учтены по дате платежа.' : 'Суммы округлены до рубля.'].join('\n\n');
+  }
   if (name === 'get_summary' && r.money && r.contracts) {
     const focused={profit:['Полученная прибыль',r.money.profit],expenses:['Расходы',r.money.expenses],collected:['Получено от клиентов',r.money.collected],debt:['Долг клиентов',r.money.outstandingDebt],cash:['Деньги на счетах',r.money.cashOnAccounts]}[metric];
     if(focused)return [heading(focused[0]),['debt','cash'].includes(metric)?'Остаток на сегодня':period(r.period),table(['Показатель','Сумма'],[[focused[0],money(focused[1])]]),metric==='profit'?'Наценка в полученных платежах до расходов и распределения. Это не доступная к выводу сумма.':metric==='debt'||metric==='cash'?'Показатель на сегодня. Исторический остаток за прошлый период этим отчётом не подтверждается.':''].filter(Boolean).join('\n\n');
@@ -41,7 +52,7 @@ function reportTable(name, raw, { scope = 'Все счета', args = {}, metric
   }
   if (name === 'cash_forecast' && (r.scheduled || Number.isFinite(r.profit))) {
     const note = 'Прибыль — наценка в непогашенных платежах выбранного периода, до расходов и распределения. Просрочка прошлых периодов в прогноз не включена. Оценка поступлений учитывает историю оплат и не гарантирует получение денег.';
-    if (r.month) {
+    if (r.month || r.range) {
       const income = ['Ожидаемые платежи', money(r.total)], profit = ['Ожидаемая прибыль', money(r.profit)];
       return [heading(metric === 'profit' ? 'Прогноз прибыли' : 'Прогноз платежей'), period(r), table(['Показатель', 'Значение'], [
         ...(metric === 'profit' ? [profit, income] : [income, profit]),

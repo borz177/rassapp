@@ -135,3 +135,28 @@ test('рабочий контекст, распознанный паспорт �
   const s=setup({assistant:{reply:async()=>({reply:'Уточните',actions:[],workContext:context,passportDocuments,responseOutcome:'verified_report',usage:{}})}});
   const r=await s.run({userId:'u'});assert.deepEqual(r.workContext,context);assert.deepEqual(r.passportDocuments,passportDocuments);assert.equal(r.responseOutcome,'verified_report');
 });
+
+test('При нулевом лимите доступны отчёты, медиа блокируются до модели, пробный запрос не тратится',async()=>{
+  const state=async()=>({allowedRole:true,consent:true,trial:true,left:0,settings:{}});
+  let reads=0;
+  const s=setup({state,assistant:{reply:async args=>{
+    assert.ok(args.onlyFree);reads++;
+    return args.text==='Сводка'?{modelUsed:false,reply:'Отчёт',actions:[]}:{limitReached:true};
+  }}});
+  assert.equal((await s.run({userId:'u',text:'Сводка'})).left,0);
+  await assert.rejects(s.run({userId:'u',text:'Другой вопрос'}),{status:402});
+  await assert.rejects(s.run({userId:'u',text:'Сводка',audio:{data:'test'}}),{status:402});
+  assert.equal(reads,2);
+  assert.doesNotMatch(JSON.stringify(s.calls),/INSERT INTO ai_assistant_usage|UPDATE users SET ai_trial_used/);
+});
+
+test('Сводки и правила из приложения не вызывают модель, запись запрещена при чтении',async()=>{
+  const s=setup({state:async()=>({allowedRole:true,consent:true,left:0,settings:{}})});
+  for(const text of ['Как идут мои дела?','Итоги недели']){
+    const r=await s.run({userId:'u',text});
+    assert.equal(r.modelUsed,false);
+    assert.match(r.reply,/Поступления/);
+  }
+  await assert.rejects(s.run({userId:'u',text:'Запомни наценку 30%',allowWrites:false}),{status:403});
+  assert.equal(s.input(),undefined);
+});

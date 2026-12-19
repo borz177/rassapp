@@ -1,207 +1,326 @@
-import React, { useEffect, useState } from 'react';
-import { HELP_ARTICLES, HelpArticle } from '../src/helpArticles';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CalendarDays, ChartColumn, CloudDownload, ChevronDown, ChevronRight,
+  CircleHelp, FilePenLine, FileText, Headphones, Landmark, Link2, ListChecks, Maximize2,
+  MessageCircle, MessagesSquare, Package, Receipt, Search, Users, UserRoundPlus, Wallet, X,
+  ZoomIn, ZoomOut, type LucideIcon,
+} from 'lucide-react';
+import { HELP_ARTICLES, HELP_SECTIONS, type HelpArticle } from '../src/helpArticles';
+import { searchHelp, type HelpMatch } from '../src/helpSearch';
+import { useBackInterceptor } from './transitions/PagePush';
+import './Help.css';
 
-const norm = (t: string) => t.toLowerCase().replace(/ё/g, 'е');
-
-/**
- * «Обучение»: список тем → статья по шагам со снимками экрана.
- *
- * Самостоятельный экран — без данных приложения: тот же компонент показывает
- * и раздел в меню «Ещё», и открытую страницу rassrochka.pro/help, которую можно
- * отправить человеку ссылкой. Ссылка на статью — #<id> (rassrochka.pro/help#sale).
- */
+const icons: Record<string, LucideIcon> = {
+  expense: Receipt, calendar: CalendarDays, backup: CloudDownload,
+  start: Wallet, customer: UserRoundPlus, sale: FileText, payment: Landmark, records: MessagesSquare,
+  signature: FilePenLine, portal: Link2, whatsapp: MessageCircle, assistant: ListChecks,
+  reports: ChartColumn, warehouse: Package, investors: Landmark, employees: Users,
+};
+const sections = Object.entries(HELP_SECTIONS).map(([id, title]) => ({
+  id, title, articles: HELP_ARTICLES.filter(article => article.section === id),
+}));
 
 interface HelpProps {
-  /** Открыть сразу статью */
   initialArticle?: string;
-  /** Кнопка «Написать в поддержку» — только в приложении */
   onSupport?: () => void;
-  /** Публичная страница: своя шапка с названием и ссылкой на сайт */
   standalone?: boolean;
+  embedded?: boolean;
 }
 
-const articleFromHash = () => {
-  if (typeof window === 'undefined') return null;
-  const id = window.location.hash.replace('#', '');
-  return HELP_ARTICLES.find(a => a.id === id) || null;
+type Preview = { src: string; caption: string; focus?: number };
+
+function fromLink(link: string): HelpMatch | null {
+  const [id, part] = link.replace(/^#/, '').split('/');
+  const article = HELP_ARTICLES.find(a => a.id === id);
+  if (!article) return null;
+  if (part?.startsWith('q')) {
+    const faq = Number(part.slice(1)) - 1;
+    if (article.faq[faq]) return { article, step: 0, faq };
+  }
+  const index = Number(part) - 1;
+  return { article, step: article.steps[index] ? index : 0 };
+}
+
+function linkFor({ article, step, faq }: HelpMatch) {
+  const part = faq !== undefined ? '/q' + (faq + 1) : step ? '/' + (step + 1) : '';
+  return '#' + article.id + part;
+}
+
+export function isHelpTarget(key: string) {
+  const page = fromLink(key);
+  return !!page && linkFor(page) === '#' + key;
+}
+
+function ScreenPreview({ preview, close }: { preview: Preview; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const viewer = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = viewer.current;
+    if (box && expanded) {
+      box.scrollLeft = (box.scrollWidth - box.clientWidth) / 2;
+      box.scrollTop = (box.scrollHeight - box.clientHeight) * (preview.focus ?? 50) / 100;
+    }
+  }, [expanded, preview]);
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  const Zoom = expanded ? ZoomOut : ZoomIn;
+  return createPortal(
+    <dialog ref={dialog} className="guide-dialog" aria-label={preview.caption}
+      onCancel={e => { e.preventDefault(); close(); }}>
+      <div className="flex items-center gap-3 py-2 px-4">
+        <span className="text-sm font-semibold flex-1">{preview.caption}</span>
+        <button type="button" aria-label={expanded ? 'Уменьшить' : 'Увеличить'} className="p-3 rounded-full bg-white/10" onClick={() => setExpanded(v => !v)}>
+          <Zoom size={21}/>
+        </button>
+        <button type="button" aria-label="Закрыть снимок" className="p-3 rounded-full bg-white/10" onClick={close}><X size={21}/></button>
+      </div>
+      <div ref={viewer} className="guide-lightbox" onClick={e => { if (e.target === e.currentTarget) close(); }}>
+        <button type="button" className={expanded ? 'is-zoomed' : ''} onClick={() => setExpanded(v => !v)}
+          aria-label={expanded ? 'Показать целиком' : 'Увеличить снимок'}>
+          <img src={preview.src} alt={preview.caption}/>
+        </button>
+      </div>
+    </dialog>, document.body,
+  );
+}
+
+const Topic: React.FC<{
+  match: HelpMatch; open: (match: HelpMatch) => void; number?: number; result?: boolean;
+}> = ({ match, open, number, result }) => {
+  const { article, step, faq } = match;
+  const Icon = faq !== undefined ? CircleHelp : icons[article.id];
+  const title = faq !== undefined ? article.faq[faq].q : article.title;
+  const description = faq !== undefined ? article.title : result
+    ? `Шаг ${step + 1} · ${article.steps[step].title}` : article.summary;
+  return (
+    <button type="button" className="guide-topic" onClick={() => open(match)}>
+      <span className="guide-icon">{number ?? <Icon size={21} strokeWidth={1.8}/>}</span>
+      <span className="flex-1 min-w-0">
+        <span className="block font-semibold text-[15px] leading-snug">{title}</span>
+        <span className="block text-[13px] mt-0.5 leading-snug guide-muted">{description}</span>
+      </span>
+      <ChevronRight size={17} className="text-slate-400 shrink-0" aria-hidden/>
+    </button>
+  );
 };
 
-const Help: React.FC<HelpProps> = ({ initialArticle, onSupport, standalone }) => {
-  const [article, setArticle] = useState<HelpArticle | null>(() =>
-    (initialArticle && HELP_ARTICLES.find(a => a.id === initialArticle)) || (standalone ? articleFromHash() : null));
-  const [zoom, setZoom] = useState<string | null>(null);
-  const [query, setQuery] = useState('');
-  // Вопрос, найденный поиском, — открыть статью уже с ним раскрытым
-  const [openFaq, setOpenFaq] = useState<string | null>(null);
+function Catalog({ query, setQuery, open }: {
+  query: string; setQuery: (q: string) => void; open: (match: HelpMatch) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const results = query.trim() ? searchHelp(query) : null;
+  const clear = () => { setQuery(''); input.current?.focus(); };
+  return (
+    <>
+      <div className="guide-main-head">
+        <h1>Обучение</h1>
+        <div className="guide-search">
+          <Search size={19} aria-hidden className="shrink-0 text-slate-400"/>
+          <input ref={input} type="search" aria-label="Поиск по обучению" placeholder="Поиск по темам и вопросам"
+            value={query} onChange={e => setQuery(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter' && results?.length) open(results[0]); }}
+            className="min-w-0 flex-1 bg-transparent outline-none text-base placeholder:text-slate-400"/>
+          {query && <button type="button" aria-label="Очистить поиск" className="p-3 guide-muted" onClick={clear}><X size={18}/></button>}
+        </div>
+      </div>
+      {results ? (
+        <section>
+          <h2 className="mb-3" role="status">{results.length ? `Найдено · ${results.length}` : 'Ничего не найдено'}</h2>
+          {results.length ? (
+            <div className="guide-grid guide-results">
+              {results.map(m => <Topic key={linkFor(m)} match={m} open={open} result/>)}
+            </div>
+          ) : (
+            <div className="text-sm">
+              <p className="guide-muted">Попробуйте одно слово или выберите тему.</p>
+              <div className="flex flex-wrap gap-2 mt-4">
+                {['Платёж', 'Подпись', 'WhatsApp'].map(word =>
+                  <button type="button" key={word} className="guide-secondary" onClick={() => setQuery(word)}>{word}</button>)}
+              </div>
+              <button type="button" className="guide-link mt-3" onClick={clear}>Все темы</button>
+            </div>
+          )}
+        </section>
+      ) : sections.map(({ id, title, articles }) => {
+        const first = id === 'first';
+        return (
+          <section key={id} className={first ? 'guide-start' : ''}>
+            <h2 className="mb-3">{title}</h2>
+            <div className={first ? "guide-grid" : "guide-grid guide-category"}>
+              {articles.map((article, i) => <Topic key={article.id} match={{ article, step: 0 }} number={first ? i + 1 : undefined} open={open}/>)}
+            </div>
+            {first && <div className="guide-phone" aria-hidden="true">
+              <img src="/guide/steps/lesson-cover.webp" width="390" height="844" alt="" loading="lazy"/>
+            </div>}
+          </section>
+        );
+      })}
+    </>
+  );
+}
 
-  // Поиск по темам, шагам и частым вопросам: «скидка», «выплата», «паспорт»
-  const q = norm(query.trim());
-  const found = !q ? null : HELP_ARTICLES.map(a => {
-    const inArticle = norm([a.title, a.summary, ...a.steps.map(st => st.text + ' ' + (st.note || ''))].join(' ')).includes(q);
-    const faqs = (a.faq || []).filter(f => norm(f.q + ' ' + f.a).includes(q));
-    return { a, inArticle, faqs };
-  }).filter(r => r.inArticle || r.faqs.length);
+// На компьютере пункты из «Ещё» находятся в боковом меню.
+function Instruction({ text }: { text: string }) {
+  const mobilePrefix = '«Ещё» → ';
+  const [start, rest] = text.split(mobilePrefix);
+  if (!rest) return <>{text}</>;
+  return <>{start}<span className="md:hidden">{mobilePrefix}</span>{rest}</>;
+}
 
-  // На публичной странице статья — в адресе: «назад» в браузере возвращает к списку
-  useEffect(() => {
-    if (!standalone) return;
-    const onHash = () => setArticle(articleFromHash());
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
-  }, [standalone]);
-
-  const open = (a: HelpArticle | null, faqQ: string | null = null) => {
-    setOpenFaq(faqQ);
-    if (standalone) window.location.hash = a ? a.id : '';
-    setArticle(a);
-    window.scrollTo(0, 0);
-    document.querySelectorAll('.page-push-layer').forEach(l => { (l as HTMLElement).scrollTop = 0; });
-  };
+function Lesson({ match, go, back, preview, selectQuestion, searching }: {
+  searching: boolean;
+  match: HelpMatch; go: (match: HelpMatch) => void; back: () => void;
+  preview: (image: Preview) => void; selectQuestion: (index?: number) => void;
+}) {
+  const { article, step, faq } = match;
+  const { steps } = article;
+  const current = steps[step];
+  const atEnd = step === steps.length - 1;
+  const course = sections[0].articles;
+  const next = !searching && article.section === 'first' ? course[course.indexOf(article) + 1] : undefined;
+  const showStep = (index: number) => go({ article, step: index });
 
   return (
-    <div className={`space-y-4 pb-24 ${standalone ? 'max-w-2xl mx-auto px-4 pt-6' : ''}`}>
-      {standalone && (
-        <a href="/" className="flex w-fit items-center gap-2 text-sm font-bold text-indigo-600 dark:text-indigo-400">
-          FinUchet · rassrochka.pro
-        </a>
-      )}
-
-      {!article ? (
-        <>
-          <div>
-            <h2 className="text-2xl font-bold text-slate-900 dark:text-white">Обучение</h2>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">Коротко, по шагам и со снимками экрана</p>
-          </div>
-          <input value={query} onChange={e => setQuery(e.target.value)} type="search"
-                 placeholder="Поиск: скидка, выплата, паспорт…"
-                 className="w-full px-4 py-3 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[16px] text-slate-900 dark:text-white placeholder:text-slate-400 outline-none focus:border-indigo-400" />
-          {found && (
-            found.length === 0
-              ? <p className="text-sm text-slate-500 dark:text-slate-400 px-1">Ничего не нашлось — попробуйте другое слово{onSupport ? ' или напишите в поддержку' : ''}.</p>
-              : <div className="space-y-2">
-                  {found.map(({ a, faqs }) => (
-                    <div key={a.id} className="rounded-2xl bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 overflow-hidden">
-                      <button onClick={() => open(a)} className="w-full flex items-center gap-3 p-3.5 text-left">
-                        <span className="text-xl" aria-hidden>{a.icon}</span>
-                        <span className="font-semibold text-slate-900 dark:text-white">{a.title}</span>
-                      </button>
-                      {faqs.map(f => (
-                        <button key={f.q} onClick={() => open(a, f.q)}
-                                className="w-full text-left px-3.5 py-2.5 border-t border-slate-100 dark:border-slate-700 text-sm text-indigo-700 dark:text-indigo-300">
-                          {f.q}
-                        </button>
-                      ))}
-                    </div>
-                  ))}
-                </div>
-          )}
-          {!found && <div className="grid gap-2.5 sm:grid-cols-2">
-            {HELP_ARTICLES.map((a, i) => (
-              <button key={a.id} onClick={() => open(a)}
-                      className="flex items-center gap-3.5 p-4 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-left active:scale-[0.99] hover:border-indigo-300 dark:hover:border-indigo-500/50 transition-all">
-                <span className="w-11 h-11 shrink-0 rounded-xl bg-slate-100 dark:bg-slate-700 flex items-center justify-center text-xl" aria-hidden>{a.icon}</span>
-                <span className="flex-1 min-w-0">
-                  <span className="block font-semibold text-slate-900 dark:text-white">{i + 1}. {a.title}</span>
-                  <span className="block text-xs text-slate-500 dark:text-slate-400 mt-0.5">{a.summary}</span>
-                </span>
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" className="shrink-0 text-slate-300 dark:text-slate-600" aria-hidden><polyline points="9 18 15 12 9 6" /></svg>
-              </button>
+    <>
+      <button type="button" className="guide-link" onClick={back}><ArrowLeft size={17}/> {searching ? 'К результатам' : 'Все темы'}</button>
+      <div className="guide-lesson-head">
+        <h1>{article.title}</h1>
+        <span className="text-sm font-medium guide-muted whitespace-nowrap">Шаг {step + 1} из {steps.length}</span>
+      </div>
+      <div className="guide-lesson">
+        <div className="guide-instructions">
+          <div className="guide-progress">
+            {steps.map((item, i) => (
+              <button type="button" key={item.image} aria-current={i === step ? 'step' : undefined}
+                aria-label={`Шаг ${i + 1}. ${item.title}`} className={i <= step ? 'is-filled' : ''} onClick={() => showStep(i)} />
             ))}
-          </div>}
-        </>
-      ) : (
-        <>
-          <button onClick={() => open(null)} className="inline-flex items-center gap-1 text-sm font-bold text-indigo-600 dark:text-indigo-400">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden><polyline points="15 18 9 12 15 6" /></svg>
-            Все темы
-          </button>
-          <div className="flex items-center gap-3">
-            <span className="text-3xl" aria-hidden>{article.icon}</span>
-            <h2 className="text-2xl font-bold text-slate-900 dark:text-white leading-tight">{article.title}</h2>
           </div>
-
-          <ol className="space-y-5">
-            {article.steps.map((s, i) => (
-              <li key={i} className="rounded-2xl bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 p-4">
-                <div className="flex gap-3">
-                  <span className="w-7 h-7 shrink-0 rounded-full bg-indigo-600 text-white text-sm font-bold flex items-center justify-center">{i + 1}</span>
-                  <div className="min-w-0 pt-0.5">
-                    <p className="text-[15px] leading-snug text-slate-800 dark:text-slate-100">{s.text}</p>
-                    {s.note && <p className="mt-1.5 text-xs leading-snug text-slate-500 dark:text-slate-400">{s.note}</p>}
-                  </div>
-                </div>
-                {s.image && (
-                  <button onClick={() => setZoom(s.image!)} className="mt-3.5 block mx-auto" aria-label="Открыть снимок крупно">
-                    <img src={s.image} alt="" loading="lazy" width={270} height={584}
-                         className="w-[240px] sm:w-[270px] h-auto rounded-[22px] border border-slate-200 dark:border-slate-700 shadow-md bg-slate-100 dark:bg-slate-900" />
-                  </button>
-                )}
+          <ol>
+            {steps.map((item, i) => (
+              <li className={i === step ? 'is-current' : ''} key={item.image}>
+                <button type="button" className="guide-step" aria-current={i === step ? 'step' : undefined} onClick={() => showStep(i)}>
+                  <span className="guide-number">{i + 1}</span>
+                  <span>{item.title}</span>
+                </button>
+                {i === step && <div className="guide-text" aria-live="polite">
+                  <p><Instruction text={current.text}/></p>
+                  {current.note && <p className="guide-note">{current.note}</p>}
+                </div>}
               </li>
             ))}
           </ol>
+          <div className="guide-nav">
+            {step > 0 && <button type="button" className="guide-secondary" onClick={() => showStep(step - 1)}>
+              <ArrowLeft size={17}/> Назад
+            </button>}
+            <button type="button" className="guide-next" onClick={() => {
+              if (!atEnd) showStep(step + 1);
+              else if (next) go({ article: next, step: 0 });
+              else back();
+            }}>{!atEnd ? 'Дальше' : next ? next.title : searching ? 'К результатам' : 'К темам'} <ArrowRight size={17} className="shrink-0"/></button>
+          </div>
+        </div>
+        <button type="button" className="guide-screen" onClick={() => preview({ src: current.image, caption: current.title, focus: current.focus })}
+          aria-label={`Увеличить снимок. ${current.title}`}>
+          <img key={current.image} width="390" height="844" style={{ objectPosition: '50% ' + current.focus + '%' }} src={current.image} alt={current.title}/>
+          <span><Maximize2 size={16} aria-hidden/> Увеличить</span>
+        </button>
+      </div>
+      <section className="guide-questions">
+        <h2 className="mb-3">Частые вопросы</h2>
+        {article.faq.map(({ q, a, image }, i) => (
+          <div key={q} data-question={i}>
+            <button type="button" aria-expanded={faq === i} onClick={() => selectQuestion(faq === i ? undefined : i)}>
+              {q}<ChevronDown size={18} className={`shrink-0 guide-muted transition-transform ${faq === i ? 'rotate-180' : ''}`}/>
+            </button>
+            {faq === i && <div className="pb-4">
+              <p className="text-[15px] leading-relaxed"><Instruction text={a}/></p>
+              {image && <button type="button" className="guide-link mt-1" onClick={() => preview({ src: image, caption: q })}>
+                <Maximize2 size={15}/> Показать на экране
+              </button>}
+            </div>}
+          </div>
+        ))}
+      </section>
+    </>
+  );
+}
 
-          {article.faq && article.faq.length > 0 && (
-            <section>
-              <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2 px-1">Частые вопросы</h3>
-              <div className="rounded-2xl bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-700 overflow-hidden">
-                {article.faq.map(f => (
-                  <details key={f.q} open={openFaq === f.q} className="group">
-                    <summary className="flex items-center justify-between gap-3 px-4 py-3.5 cursor-pointer list-none [&::-webkit-details-marker]:hidden">
-                      <span className="text-[15px] font-semibold text-slate-800 dark:text-slate-100">{f.q}</span>
-                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" className="shrink-0 text-slate-400 transition-transform group-open:rotate-180" aria-hidden><polyline points="6 9 12 15 18 9" /></svg>
-                    </summary>
-                    <div className="px-4 pb-4 -mt-1">
-                      <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">{f.a}</p>
-                      {f.image && (
-                        <button onClick={() => setZoom(f.image!)} className="mt-3 block mx-auto" aria-label="Открыть снимок крупно">
-                          <img src={f.image} alt="" loading="lazy" width={220} height={476}
-                               className="w-[200px] sm:w-[220px] h-auto rounded-[18px] border border-slate-200 dark:border-slate-700 shadow-md bg-slate-100 dark:bg-slate-900" />
-                        </button>
-                      )}
-                    </div>
-                  </details>
-                ))}
-              </div>
-            </section>
-          )}
+const Help: React.FC<HelpProps> = ({ initialArticle, onSupport, standalone, embedded }) => {
+  const root = useRef<HTMLDivElement>(null);
+  const listPosition = useRef(0);
+  const fromCatalog = useRef(false);
+  const scrollOnChange = useRef(true);
+  const [page, setPage] = useState(() => fromLink(initialArticle || (standalone ? window.location.hash : '')));
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [query, setQuery] = useState('');
+  const scroller = () => embedded ? root.current?.closest('.overflow-y-auto')
+    : root.current?.closest('.page-push-layer') ?? document.scrollingElement;
 
-          {(() => {
-            const idx = HELP_ARTICLES.findIndex(a => a.id === article.id);
-            const next = HELP_ARTICLES[idx + 1];
-            return next && (
-              <button onClick={() => open(next)}
-                      className="w-full flex items-center justify-between gap-3 p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 text-left">
-                <span>
-                  <span className="block text-xs text-indigo-600/70 dark:text-indigo-300/70">Дальше</span>
-                  <span className="block font-semibold text-indigo-700 dark:text-indigo-300">{next.icon} {next.title}</span>
-                </span>
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" className="text-indigo-400" aria-hidden><polyline points="9 18 15 12 9 6" /></svg>
-              </button>
-            );
-          })()}
-        </>
-      )}
+  function navigate(target: HelpMatch | null, options: { fromHistory?: boolean; keepScroll?: boolean } = {}) {
+    if (!page && target) listPosition.current = scroller()?.scrollTop ?? 0;
+    if (standalone && !options.fromHistory) {
+      const url = window.location.pathname + window.location.search + (target ? linkFor(target) : '');
+      // У браузера один переход на тему. Перелистывание шагов не засоряет историю.
+      if (!target && page && fromCatalog.current) {
+        window.history.back();
+        return;
+      }
+      if (target && !page) {
+        fromCatalog.current = true;
+        window.history.pushState(null, '', url);
+      } else window.history.replaceState(null, '', url);
+    }
+    if (!target) fromCatalog.current = false;
+    scrollOnChange.current = !options.keepScroll;
+    setPreview(null);
+    setPage(target);
+  }
 
-      {standalone && (
-        <a href="/" className="block w-full text-center py-3.5 rounded-2xl bg-indigo-600 text-white font-bold">
-          Начать пользоваться
+  useBackInterceptor(!standalone && !embedded && !!page && !preview, () => navigate(null));
+  useBackInterceptor(!standalone && !!preview, () => setPreview(null));
+
+  useEffect(() => {
+    if (!standalone) return;
+    const onHash = () => navigate(fromLink(window.location.hash), { fromHistory: true });
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [standalone, !!page]);
+
+  useLayoutEffect(() => {
+    if (standalone) document.title = page ? page.article.title + ' — Обучение FinUchet' : 'Обучение — FinUchet';
+    if (!scrollOnChange.current) return;
+    if (page?.faq !== undefined) {
+      const question = root.current?.querySelector(`[data-question="${page.faq}"]`);
+      question?.scrollIntoView({ block: 'center' });
+      question?.querySelector('button')?.focus({ preventScroll: true });
+    } else {
+      const el = scroller();
+      if (el) el.scrollTop = page ? 0 : listPosition.current;
+    }
+  }, [page, standalone]);
+
+  return (
+    <div className={`guide ${standalone ? 'guide-public' : ''}`} ref={root}>
+      {standalone && <div className="guide-brand">
+        <a href="/" className="inline-flex items-center gap-2 font-bold text-lg tracking-tight">
+          <span className="guide-brand-icon"><BookOpen size={18}/></span>FinUchet
         </a>
-      )}
-
-      {onSupport && (
-        <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-600 p-4 text-center">
-          <p className="text-sm text-slate-600 dark:text-slate-300">Не нашли ответ?</p>
-          <button onClick={onSupport} className="mt-2 px-4 py-2 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-sm font-bold">
-            Написать в поддержку
-          </button>
-        </div>
-      )}
-
-      {zoom && (
-        <div className="fixed inset-0 z-modal-top bg-slate-950/90 flex items-center justify-center p-4" onClick={() => setZoom(null)}>
-          <img src={zoom} alt="" className="max-h-full max-w-full rounded-2xl shadow-2xl" />
-        </div>
-      )}
+        <a href="/" className="guide-link">Открыть <span className="guide-brand-extra">приложение</span> <ArrowUpRight size={16}/></a>
+      </div>}
+      {page ? <Lesson searching={!!query.trim()} match={page} go={navigate} back={() => navigate(null)} preview={setPreview}
+        selectQuestion={faq => navigate({ ...page, faq }, { keepScroll: true })}/>
+        : <Catalog query={query} setQuery={setQuery} open={navigate}/>}
+      {onSupport && <footer className="guide-support">
+        <span className="guide-muted">Не нашли ответ?</span>
+        <button type="button" onClick={onSupport} className="guide-link"><Headphones size={17}/> Написать в поддержку</button>
+      </footer>}
+      {preview && <ScreenPreview preview={preview} close={() => setPreview(null)}/>}
     </div>
   );
 };

@@ -20,3 +20,35 @@ test('результат задачи разделяет деньги, отпр�
  const actions=[{id:'p',kind:'done',tool:'create_payment',title:'Платёж',ok:true},{id:'r',kind:'send_doc',doc:'receipt',title:'Чек',state:'error',result:'Отправка не подтверждена'},{id:'q',kind:'done',tool:'send_reminder',title:'Напоминание',ok:true,queued:true}];
  const steps=aiWorkflowStatus(actions);assert.equal(steps[0].status,'Выполнено');assert.equal(steps[1].status,'Нужна проверка');assert.equal(steps[2].status,'В очереди');
 });
+
+test('Карточки оплаты и чека · подтверждение, ожидание, отказ и неизвестный результат',()=>{
+  const React=require('react');
+  const {renderToStaticMarkup}=require('react-dom/server');
+  const output=ts.transpileModule(fs.readFileSync('components/AIActionCard.tsx','utf8'),{
+    fileName:'AIActionCard.tsx',compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}
+  }).outputText;
+  const workflow=load('src/aiWorkflowStatus.ts');
+  const context={exports:{},require:path=>path==='../src/aiWorkflowStatus'?workflow:
+    path==='./AccountingAuditCard'?{default:()=>null}:require(path)};
+  vm.runInNewContext(output,context);
+  const pay={id:'p',title:'Платёж',kind:'confirm',tool:'create_payment',withReceipt:true,summary:'Проверка'};
+  const doc={id:'r',title:'Чек',kind:'send_doc',doc:'receipt',dependsOn:'p',boundReceipt:true};
+  const show=(action,extra={})=>renderToStaticMarkup(React.createElement(context.exports.default,{
+    action,whatsappEnabled:true,separateReceipt:true,choicesActive:true,
+    waitingPayment:workflow.waitingForPayment(action,[pay,doc]),...extra
+  }));
+  assert.match(show(pay),/Принять и отправить чек/);
+  assert.doesNotMatch(show(doc),/<button/);
+  pay.state='done';
+  assert.doesNotMatch(show(pay),/Отправить чек/);
+  assert.match(show(doc),/Отправить чек/);
+  const failure={...doc,state:'error',result:'Чек не отправлен.'};
+  assert.match(show(failure),/Повторить только чек/);
+  for(const html of [show(failure,{choicesActive:false}),show({...failure,needsReview:true})]){
+    assert.match(html,/Открыть договор/);
+    assert.doesNotMatch(html,/Повторить только чек/);
+  }
+  assert.doesNotMatch(show({...doc,state:'done',queued:true,result:'Чек в очереди WhatsApp.'}),/<button|✓/);
+  pay.state='undone';
+  assert.doesNotMatch(show(doc),/<button/);
+});

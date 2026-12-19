@@ -614,12 +614,13 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
         if (rows.length)
             fail(409, 'Оформите выход инвестора через «Учёт общего пула». Его карточка нужна для сохранения истории.');
     };
-    const guardWrite = async (owner, type, item, previous = null, isDelete = false) => {
+    const guardWrite = async (owner, type, item, previous = null, isDelete = false, validationDb = null) => {
         if (!['accounts', 'investors', 'sales', 'expenses', 'settings', 'retailSales', 'stockMovements'].includes(type))
             return;
         const P = await modulePromise;
-        await settleOwner(owner);
-        const data = await load(pool, owner), active = data.accounts.filter(P.isMonthlyPool);
+        // В просмотре исправления и под блокировкой договора нужна только проверка.
+        if (!validationDb) await settleOwner(owner);
+        const data = await load(validationDb || pool, owner), active = data.accounts.filter(P.isMonthlyPool);
         if (!isDelete && item && active.some(a => (a.poolAccounting.contractDeletions || []).some(entry =>
             type === 'sales' ? entry.saleId === item.id : type === 'stockMovements' ? entry.saleId === item.contractId || entry.saleId === item.saleId
                 : type === 'expenses' && entry.expenseIds?.includes(item.id))))

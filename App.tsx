@@ -1,3 +1,6 @@
+import {currentAgentScreen,type AgentScreen} from './src/agentScreen';
+import {clearAgentCache} from './src/agentPrivacy';
+import {isContractSigningEnabled} from './shared/contractSigning.js';
 import { undoPoolPayment, deletePoolContract } from './src/poolPaymentUndo';
 import type { AccountingAuditRequest } from './src/accountingAudit';
 import type {CustomerRecord,CustomerRecordContent} from './types';
@@ -889,6 +892,7 @@ useEffect(() => {
             if (localUser) setUser(localUser);
         } catch (e) {
             console.error("❌ Failed to parse local user", e);
+            clearAgentCache();
             localStorage.removeItem('user');
             localStorage.removeItem('token');
             window.dispatchEvent(new Event('finuchet-session-cleared'));
@@ -1714,6 +1718,7 @@ const dashboardStats = useMemo(() => {
   // пока жив токен входа, без него сервер запрос не примет. Без сети выход не ждёт
   // дольше трёх секунд.
   const afterPushForgotten = (logout: () => void) => {
+    clearAgentCache();
     withTimeout(forgetNativePushOnLogout(), 3000, 'push logout')
       .catch(() => {})
       .finally(logout);
@@ -4327,7 +4332,14 @@ const handleQuickAddCustomer = async (data: NewCustomerData) => {
   // Откуда открыли агента: «назад» возвращает туда, а не в тарифы ИИ,
   // открытые из него же
   const [accountingAuditRequest, setAccountingAuditRequest] = useState<AccountingAuditRequest | null>(null);
+  const [agentScreen,setAgentScreen]=useState<AgentScreen>();
   const openAssistant = () => {
+    const investor=currentView==='INVESTOR_DETAILS' && investors.find(i=>i.id===selectedInvestorId);
+    const reportAccount=reportFilters.accountId==='ALL'?undefined:reportFilters.accountId;
+    setAgentScreen(investor?{kind:'investors',id:investor.id,label:investor.name}:
+      currentView==='REPORTS'?{kind:'reports',id:reportAccount,from:reportFilters.period.start,to:reportFilters.period.end,
+        label:'Отчёты · '+(reportAccount?accounts.find(a=>a.id===reportAccount)?.name||'Счёт':'Все счета')}:
+      currentAgentScreen(currentView));
     if (currentView !== 'AI_ASSISTANT' && currentView !== 'AI_TARIFFS') aiBackRef.current = currentView;
     setPreviousView(currentView);
     setCurrentView('AI_ASSISTANT');
@@ -4335,6 +4347,7 @@ const handleQuickAddCustomer = async (data: NewCustomerData) => {
   const openAccountingAudit = (accountIds: string[] | null) => {
     setAccountingAuditRequest({requestId: crypto.randomUUID(), accountIds});
     openAssistant();
+    setAgentScreen(undefined);
   };
   // Нажали пуш сводки, а приложение уже открыто: сервис-воркер просит перейти (public/push-sw.js)
   const openAssistantRef = useRef(openAssistant);
@@ -4399,10 +4412,17 @@ const handleQuickAddCustomer = async (data: NewCustomerData) => {
     }
     return customerId;
   };
-  const draftAccountId = (draft: any) => draft.accountId && accounts.some((a: Account) => a.id === draft.accountId)
-    ? draft.accountId
-    // Как форма: основной счёт, иначе первый
-    : (accounts.find((a: Account) => a.isMain || a.type === 'MAIN') || accounts[0])?.id || '';
+  const draftAccountId = (draft: any) => {
+    const active = accounts.filter(a=>!a.isArchived);
+    if (draft.funding?.length && (!draft.funding[0]?.accountId ||
+      draft.accountId && draft.accountId!==draft.funding[0]?.accountId)) return '';
+    const specified = draft.accountId || draft.funding?.[0]?.accountId;
+    if (specified) return active.find(a=>a.id===specified)?.id || '';
+    return (active.find(a=>a.isMain || a.type==='MAIN') || active[0])?.id || '';
+  };
+  const reviewContract = (draft:any) => !draft || !draftAccountId(draft) || isContractSigningEnabled(appSettings)
+    || draft.requiresForm || draft.productId || draft.funding?.length || draft.secondGuarantorName
+    || draft.guarantorPassportNumber || (shopAvailable && products.some(p=>p.name?.trim().toLowerCase()===draft.productName?.trim().toLowerCase()));
 
   // Свежие договоры и клиенты для PDF: отправка может идти сразу за платежом,
   // проведённым на сервере, когда в замыкании данные ещё прежние
@@ -4425,6 +4445,7 @@ const handleQuickAddCustomer = async (data: NewCustomerData) => {
   };
   const createContractFromAssistant = async (draft: any): Promise<{ ok: boolean; text: string; saleId?: string; customerId?: string; number?: string; monthly?: number; total?: number; offline?: boolean }> => {
     try {
+      if (reviewContract(draft)) return {ok:false,text:'Проверьте счёт и сохраните договор в форме.'};
       const customerId = await resolveDraftCustomer(draft);
       attachGuarantorPhoto(customerId, draft);
       const accountId = draftAccountId(draft);
@@ -4450,9 +4471,10 @@ const handleQuickAddCustomer = async (data: NewCustomerData) => {
   const assistantWhatsApp = (user?.whatsapp_settings?.enabled ? user.whatsapp_settings : appSettings.whatsapp) || undefined;
 
   /** PDF договора или чека клиенту в WhatsApp — тот же лист, что печать */
-  const sendDocumentFromAssistant = async (saleId: string, kind: 'contract' | 'receipt', opts: { fresh?: boolean } = {}): Promise<{ ok: boolean; text: string; queued?: boolean }> => {
-    if (!assistantWhatsApp?.enabled) return { ok: false, text: 'WhatsApp не подключён — Настройки → WhatsApp.' };
+  const sendDocumentFromAssistant = async (saleId: string, kind: 'contract' | 'receipt', opts: { fresh?: boolean; actionId?:string; document?:{sale:Sale;customer:Customer} } = {}): Promise<{ ok: boolean; text: string; queued?: boolean; recorded?:boolean; uncertain?:boolean }> => {
+    if (!opts.actionId && !assistantWhatsApp?.enabled) return { ok: false, text: 'WhatsApp не подключён — Настройки → WhatsApp.' };
     try {
+      await api.aiAssistant.ensureSynced();
       // Чек сразу после платежа: сначала подтянуть сам платёж
       if (opts.fresh) {
         for (let i = 0; i < 4; i++) {
@@ -4465,11 +4487,18 @@ const handleQuickAddCustomer = async (data: NewCustomerData) => {
       // Только что оформленный договор попадает в данные со следующей отрисовкой
       for (let i = 0; i < 15 && !aiDataRef.current.sales.some(s => s.id === saleId); i++) await new Promise(r => setTimeout(r, 100));
       const { sales: allSales, customers: allCustomers } = aiDataRef.current;
-      const sale = allSales.find(s => s.id === saleId);
-      if (!sale) return { ok: false, text: 'Договор не найден — обновите данные и попробуйте ещё раз.' };
+      const checked=opts.document;
+      if(opts.actionId && (!checked || checked.sale.id!==saleId || checked.customer.id!==checked.sale.customerId))
+        return {ok:false,text:'Документ не отправлен. Проверьте получателя.'};
+      const sale = checked?.sale || allSales.find(s => s.id === saleId);
+      if (!sale || checked && (!allSales.some(s=>s.id===saleId) || !allCustomers.some(c=>c.id===sale.customerId)))
+        return { ok: false, text: 'Договор не найден — обновите данные и попробуйте ещё раз.' };
       const { blob, fileName, customer } = await contractPdfFile({
-        sale, sales: allSales, customers: allCustomers, appSettings, user, contractTemplatesAllowed: checkAccess('CONTRACT_TEMPLATES'),
+        sale, sales: checked ? allSales.map(s=>s.id===saleId?sale:s) : allSales,
+        customers: checked ? allCustomers.map(c=>c.id===sale.customerId?checked.customer:c) : allCustomers,
+        appSettings, user, contractTemplatesAllowed: checkAccess('CONTRACT_TEMPLATES'),
       }, kind);
+      if(opts.actionId)return await api.aiAssistant.sendContractDocument(opts.actionId,fileName,blob);
       // Номер с учётом страны, как при оформлении договора: иностранный не получает «7» спереди
       const digits = String(customer?.phone || '').replace(/\D/g, '');
       if (digits.length < 10) return { ok: false, text: 'У клиента нет телефона — добавьте его в карточке клиента.' };
@@ -4596,8 +4625,15 @@ const handleQuickAddCustomer = async (data: NewCustomerData) => {
   };
 
   const openContractFromAssistant = async (draft: any) => {
-    const customerId = await resolveDraftCustomer(draft);
-    attachGuarantorPhoto(customerId, draft);
+    await api.aiAssistant.ensureSynced();
+    const accountId = draftAccountId(draft);
+    const funding = Array.isArray(draft.funding) ? draft.funding.slice(1).map((row:any)=>({
+      accountId:accounts.find(a=>!a.isArchived && a.id===row?.accountId)?.id || '',
+      amount:String(Number(row?.amount)||'')
+    })) : [];
+    const product = shopAvailable && products.find(p=>p.id===draft.productId && p.name===draft.productName && Number(p.price)===Number(draft.buyPrice));
+    const customerId = accountId ? await resolveDraftCustomer(draft) : draft.customerId && customers.find(c=>c.id===draft.customerId)?.id;
+    if (customerId) attachGuarantorPhoto(customerId, draft);
     const totalPrice = Number(draft.totalPrice) || 0;
     const buy = Number(draft.buyPrice) || 0;
     const down = Number(draft.downPayment) || 0;
@@ -4616,7 +4652,15 @@ const handleQuickAddCustomer = async (data: NewCustomerData) => {
       ...(draft.guarantorName ? { guarantorName: String(draft.guarantorName).trim() } : {}),
       ...(draft.guarantorPhone ? { guarantorPhone: String(draft.guarantorPhone).trim() } : {}),
       ...(totalPrice ? { totalAmount: totalPrice } : {}),
-      ...(draft.accountId && accounts.some((a: Account) => a.id === draft.accountId) ? { accountId: draft.accountId } : {}),
+      accountId,
+      ...Object.fromEntries(['guarantorPhone2', 'guarantorPassportSeries', 'guarantorPassportNumber', 'guarantorPassportIssuedBy', 'guarantorAddress', 'secondGuarantorName', 'secondGuarantorPhone', 'secondGuarantorPhone2', 'secondGuarantorPassportSeries', 'secondGuarantorPassportNumber', 'secondGuarantorPassportIssuedBy', 'secondGuarantorAddress'].filter(k=>typeof draft[k]==='string').map(k=>[k,draft[k].trim().slice(0,500)])),
+      ...(funding.length ? {fundingExtra:funding} : {}),
+      ...(product && !funding.length ? {stockItems:[{productId:product.id,name:product.name,quantity:1,price:product.price,unit:product.unit}]} : {}),
+      type: 'INSTALLMENT',
+      agentDraft: true,
+      agentReview: !accountId ? 'Выберите доступный счёт и проверьте клиента.' :
+        funding.length ? 'Проверьте распределение закупа между счетами.' :
+        !product && reviewContract(draft) && shopAvailable ? 'Проверьте состав и выберите складской товар при необходимости.' : '',
     });
     setFormReturnView('AI_ASSISTANT');
     setCurrentView('CREATE_SALE');
@@ -5585,15 +5629,32 @@ if (!user && !showSplash) {
                   {(requestClose: () => void) => (
                     <Suspense fallback={null}>
                       <AIAssistant
-                        dayActions={{recordsVersion:visibleCustomerRecords.length,onAddRecord:canAddCustomerRecord?handleAddCustomerRecord:undefined}}
+                        onHelpPage={page=>{
+                          if(user.role!=='manager' && user.role!=='admin')return;
+                          if(page!=='SUPPLIERS' && page!=='SETTINGS' && page!=='CONTRACT_SETTINGS' && page!=='INTEGRATIONS' && page!=='REPORTS')return;
+                          if(page==='SUPPLIERS' && user.role!=='admin' && !checkAccess('SUPPLIERS')){
+                            showUpgradeAlert('Раздел «Партнеры» недоступен на текущем тарифе.');return;
+                          }
+                          if(page==='CONTRACT_SETTINGS'||page==='INTEGRATIONS')settingsParents.current[page]='SETTINGS';
+                          setPreviousView('AI_ASSISTANT');setCurrentView(page);
+                        }}
+                        dayActions={{onPayment:(id,customerId)=>{
+                          const sale=sales.find(s=>s.id===id&&s.customerId===customerId&&s.status==='ACTIVE'&&s.remainingAmount>0);
+                          if(!sale || !checkAccess('WRITE')){showUpgradeAlert('Договор или запись платежа недоступны. Обновите данные.');return;}
+                          setDraftSaleData({type:'CUSTOMER_PAYMENT',customerId,saleId:id});
+                          rememberFormReturn();setCurrentView('CREATE_INCOME');
+                        },recordsVersion:visibleCustomerRecords.length,onAddRecord:canAddCustomerRecord?handleAddCustomerRecord:undefined}}
                         key={user.id}
                         userId={user.id}
                         onBack={requestClose}
                         onDataChanged={() => { handleSync(); }}
                         onOpenTariffs={() => { setPreviousView('AI_ASSISTANT'); setCurrentView('AI_TARIFFS'); }}
                         onOpenWhatsApp={() => { settingsParents.current.INTEGRATIONS='SETTINGS';setPreviousView('AI_ASSISTANT'); setCurrentView('INTEGRATIONS'); }}
+                        cashSource={{accounts,accountBalances,sales:moneySales,expenses,investors,retailSales,profitFromPaymentsOnly}}
                         onOpenContract={openContractFromAssistant}
                         onOpenTemplate={(template: any, warnings?: string[]) => setAssistantTemplate({ template, warnings: warnings || [] })}
+                        screen={agentScreen} onClearScreen={()=>setAgentScreen(undefined)}
+                        reviewContract={reviewContract}
                         onCreateContract={createContractFromAssistant}
                         onSendDocument={sendDocumentFromAssistant}
                         onDeleteContract={deleteContractFromAssistant}

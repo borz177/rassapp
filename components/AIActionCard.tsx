@@ -22,14 +22,14 @@ export type AIAction =
   | { id: string; kind: 'accounting_audit'; title: string; report: AuditSummary }
   | { id: string; kind: 'watchlist_prepare'; title: string; customerId: string; summary: string; watchlistReason?: WatchlistReasonDraft }
   | { id: string; kind: 'choices'; title: string; options: { label: string; ref?: string; description?: string }[]; watchlistReason?: WatchlistReasonDraft; state?: 'done'; chosen?: number }
-  | { id: string; kind: 'confirm'; tool: string; title: string; summary: string; contractId?: string; overLimit?: number; always?: boolean; checkPhone?: string;
+  | { id: string; kind: 'confirm'; withReceipt?:boolean; warning?:string; suggestReceipt?:boolean; recipients?:{name:string;product:string;amount:number}[]; tool: string; title: string; summary: string; contractId?: string; overLimit?: number; always?: boolean; checkPhone?: string;
       /** Сумма прочитана с фото чека — сверить */
       fromPhoto?: boolean;
       state?: 'busy' | 'done' | 'error' | 'cancelled' | 'undoing' | 'undone'; queued?: boolean; result?: string; undoable?: boolean;
       undoResult?: string; receipt?: SendState; receiptResult?: string }
-  | { id: string; kind: 'done'; tool: string; title: string; summary: string; contractId?: string; queued?: boolean; ok: boolean; result: string; undoable?: boolean;
+  | { id: string; kind: 'done'; suggestReceipt?:boolean; tool: string; title: string; summary: string; contractId?: string; queued?: boolean; ok: boolean; result: string; undoable?: boolean;
       state?: 'undoing' | 'undone'; undoResult?: string; receipt?: SendState; receiptResult?: string }
-  | { id: string; kind: 'contract_form'; title: string; draft: any; auto?: boolean; overLimit?: number; checkPhone?: string;
+  | { id: string; kind: 'contract_form'; facts?:{contracts:number;closed:number;debt:number;punctual:number|null;maxDelay:number;total:number;kept:number}; warnings?:string[]; suggested?:string[]; privateExpired?:boolean; review?:boolean; title: string; draft: any; auto?: boolean; overLimit?: number; checkPhone?: string;
       state?: 'done' | 'saving' | 'saved' | 'failed' | 'deleting' | 'deleted';
       saved?: { saleId: string; customerId?: string; number?: string; total?: number; monthly?: number; offline?: boolean };
       result?: string; send?: SendState; sendResult?: string }
@@ -50,7 +50,7 @@ export type AIAction =
   | { id: string; kind: 'open_view'; title: string; summary?: string; view: 'whatsapp' }
   /** Шаблон договора, собранный из фото образца: кнопка открывает его в конструкторе (не сохранён) */
   | { id: string; kind: 'template_draft'; title: string; summary: string; template: any; warnings?: string[]; state?: 'done' }
-  | { id: string; kind: 'send_doc'; title: string; summary: string; doc: 'contract' | 'receipt'; saleId: string; auto?: boolean; needsReview?: boolean; queued?: boolean;
+  | { id: string; kind: 'send_doc'; boundReceipt?:boolean; dependsOn?:string; paymentConfirmed?:boolean; title: string; summary: string; doc: 'contract' | 'receipt'; saleId: string; auto?: boolean; needsReview?: boolean; queued?: boolean;
       state?: 'busy' | 'done' | 'error' | 'cancelled'; result?: string };
 
 const fmt = (n: any) => (Number(n) ? `${Math.round(Number(n)).toLocaleString('ru-RU')} ₽` : '—');
@@ -70,6 +70,8 @@ interface Props {
   onAuditOpenContract?: (id: string, customerId?: string) => void | Promise<void>;
   onAuditChanged?: () => void;
   action: AIAction;
+  waitingPayment?:boolean;
+  separateReceipt?:boolean;
   /** Договор: счёт, с которого он оформится (агент не назвал — основной, как в форме) */
   accountName?: string;
   /** Варианты нажимаются только у последнего сообщения и пока агент не занят */
@@ -154,7 +156,9 @@ const AIActionCard: React.FC<Props> = (p) => {
     return (
       <div className="flex flex-wrap gap-2">
         {a.options.map((o, i) => {
-          const stale = a.state === 'done' || !p.choicesActive;
+          // Инструкцию можно перечитать после следующих сообщений. Выборы для операций остаются одноразовыми.
+          const tutorial = typeof o.ref === 'string' && o.ref.startsWith('help:guide:');
+          const stale = !tutorial && (a.state === 'done' || !p.choicesActive);
           const chosen = a.chosen === i;
           return (
             <button key={i} disabled={stale || p.sending} onClick={() => p.onChoose(i)} style={{ animationDelay: `${i * 50}ms` }}
@@ -176,11 +180,19 @@ const AIActionCard: React.FC<Props> = (p) => {
   if (a.kind === 'confirm' || a.kind === 'done') {
     const executed = a.kind === 'done' ? a.ok : a.state === 'done' || a.state === 'undoing';
     const undone = a.state === 'undone';
-    const receiptFor = a.tool === 'create_payment' && a.contractId && p.whatsappEnabled;
+    const receiptFor = !p.separateReceipt && a.tool === 'create_payment' && a.contractId && p.whatsappEnabled;
     return (
       <div className={shell}>
         {title}
         <p className="mt-1 text-[15px] text-slate-800 dark:text-slate-100">{a.summary}</p>
+        {a.kind==='confirm'&&a.warning&&!a.state&&<p className="mt-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200" role="alert">{a.warning}</p>}
+        {a.kind==='confirm'&&a.recipients?.length&&<details className="my-2 rounded-xl bg-slate-50 p-3 text-sm dark:bg-slate-900">
+          <summary className="cursor-pointer font-medium">Проверить получателей · {a.recipients.length}</summary>
+          <ul className="mt-2 max-h-52 divide-y divide-slate-200 overflow-y-auto dark:divide-slate-700">{a.recipients.map((r,i)=><li key={i} className="flex justify-between gap-2 py-2">
+            <span className="min-w-0 break-words">{r.name}<small className="block text-slate-500 dark:text-slate-400">{r.product}</small></span>
+            <strong className="shrink-0 tabular-nums">{r.amount.toLocaleString('ru-RU')} ₽</strong>
+          </li>)}</ul>
+        </details>}
         {a.kind === 'confirm' && !a.state && a.overLimit != null && <OverLimit limit={a.overLimit} />}
         {a.kind === 'confirm' && !a.state && a.checkPhone && <CheckPhone phone={a.checkPhone} />}
         {a.kind === 'confirm' && !a.state && a.fromPhoto && <FromPhoto />}
@@ -191,7 +203,7 @@ const AIActionCard: React.FC<Props> = (p) => {
         )}
         {a.kind === 'confirm' && !a.state && (
           <div className="mt-3 flex gap-2">
-            <button onClick={p.onConfirm} className={primary}>Подтвердить</button>
+            <button onClick={p.onConfirm} className={primary}>{a.withReceipt?'Принять и отправить чек':'Подтвердить'}</button>
             <button onClick={p.onCancel} className={secondary}>Отмена</button>
           </div>
         )}
@@ -207,6 +219,7 @@ const AIActionCard: React.FC<Props> = (p) => {
           <>
             <p className={okLine}>✓ {a.result}</p>
             {a.undoResult && <p className={errLine}>{a.undoResult}</p>}
+            {receiptFor&&a.suggestReceipt&&!a.receipt&&<p className="mt-2 text-sm font-medium text-violet-700 dark:text-violet-300">Отправить клиенту чек?</p>}
             {receiptFor && <ReceiptRow state={a.receipt} result={a.receiptResult} onSend={p.onSendReceipt} />}
             {a.undoable && (
               <button onClick={p.onUndo} disabled={a.state === 'undoing'} className={`${secondary} mt-2 w-full`}>
@@ -298,18 +311,18 @@ const AIActionCard: React.FC<Props> = (p) => {
 
   if (a.kind === 'send_doc') {
     const Icon = a.doc === 'receipt' ? Receipt : FileText;
-    const needsReview=a.needsReview||a.state==='error'&&requiresResultCheck(a.result);
+    const needsReview=a.needsReview||a.state==='error'&&(a.doc==='contract'||requiresResultCheck(a.result));
     return (
       <div className={shell}>
         {title}
-        <p className="mt-1 text-[15px] text-slate-800 dark:text-slate-100 flex items-start gap-2"><Icon size={18} className="mt-0.5 shrink-0 text-violet-500" />{a.summary}</p>
-        {a.state === 'done' && <p className={okLine}>✓ {a.result}</p>}
+        <p className="mt-1 text-[15px] text-slate-800 dark:text-slate-100 flex items-start gap-2"><Icon size={18} className="mt-0.5 shrink-0 text-violet-500" /><span className="min-w-0 whitespace-pre-line break-words">{a.summary}</span></p>
+        {a.state === 'done' && <p role="status" className={a.queued?mutedLine:okLine}>{a.queued?'':'✓ '}{a.result}</p>}
         {a.state === 'cancelled' && <p className={mutedLine}>Не отправлено</p>}
         {a.state === 'error' && <p className={errLine}>{a.result}</p>}
-        {needsReview?<button type="button" onClick={p.onShowContract} className={`${secondary} mt-3`}>Открыть договор</button>:(!a.state || a.state === 'error' || a.state === 'busy') && (
+        {p.waitingPayment&&a.state!=='done'&&!needsReview?<p className={mutedLine}>Сначала подтвердите платёж по этому договору.</p>:needsReview?<button type="button" onClick={p.onShowContract} className={`${secondary} mt-3`}>Открыть договор</button>:(!a.state || a.state === 'error' || a.state === 'busy') && (
           <div className="mt-3 flex gap-2">
             <button onClick={p.onSendDoc} disabled={a.state === 'busy'} className={primary}>
-              <Send size={16} /> {a.state === 'busy' ? 'Отправляем…' : a.state === 'error' ? 'Ещё раз' : 'Отправить'}
+              <Send size={16} /> {a.state === 'busy' ? 'Отправляем…' : a.state === 'error' ? (a.boundReceipt ? (p.choicesActive?'Повторить только чек':'Открыть договор') : 'Ещё раз') : a.dependsOn ? 'Отправить чек' : 'Отправить'}
             </button>
             {!a.state && <button onClick={p.onCancelDoc} className={secondary}>Отмена</button>}
           </div>
@@ -394,16 +407,28 @@ const AIActionCard: React.FC<Props> = (p) => {
     );
   }
 
+  if (a.privateExpired) return <div className={shell}>{title}<p className={mutedLine}>Личные данные удалены из черновика. Пришлите их повторно.</p></div>;
   // Черновик: форма (режим «Подтверждение») или не получилось оформить сразу
   return (
     <div className={shell}>
       {title}
       {rows}
+      {!!a.suggested?.length&&<p className="mt-2 text-xs text-violet-700 dark:text-violet-300">Из ваших настроек · {a.suggested.join(', ')}</p>}
+      {a.warnings?.map(w=><p role="alert" key={w} className="mt-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">{w}</p>)}
+      {a.facts&&<details className="mt-3 rounded-xl bg-slate-50 px-3 py-2 text-sm dark:bg-slate-900">
+        <summary className="cursor-pointer font-semibold">История клиента · {a.facts.closed} из {a.facts.contracts} закрыто</summary>
+        <dl className="mt-2 grid grid-cols-[1fr_auto] gap-2 tabular-nums [&>dd]:text-right">
+          <dt>Остаток долга</dt><dd>{a.facts.debt.toLocaleString('ru-RU')} ₽</dd>
+          <dt>В срок по графику</dt><dd>{a.facts.punctual==null?'—':a.facts.punctual+'%'}</dd>
+          <dt>Макс. задержка</dt><dd>{a.facts.maxDelay} дн.</dd>
+          <dt>Погашено по последним обещаниям</dt><dd>{a.facts.total?a.facts.kept+' из '+a.facts.total:'—'}</dd>
+        </dl>
+      </details>}
       {d.newCustomer?.passportNumber && (
-        <p className="mt-2 text-xs text-slate-500">Паспорт {d.newCustomer.passportSeries} {d.newCustomer.passportNumber} — новый клиент будет заведён с этими данными</p>
+        <p className="mt-2 text-xs text-slate-500">Паспорт •••• ••••{String(d.newCustomer.passportNumber).slice(-2)} — новый клиент будет заведён с этими данными</p>
       )}
       {a.state === 'failed' && <p className={errLine}>Сразу не оформил: {a.result}</p>}
-      {(a.overLimit != null || a.checkPhone) && !a.state ? (
+      {!a.review && (a.overLimit != null || a.checkPhone) && !a.state ? (
         <>
           {a.overLimit != null && <OverLimit limit={a.overLimit} what="Закуп" />}
           {a.checkPhone && <CheckPhone phone={a.checkPhone} />}

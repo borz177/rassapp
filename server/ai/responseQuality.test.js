@@ -22,7 +22,7 @@ test('ответ агента: неподтверждённые суммы не 
   const admin=new Pool({connectionString:url});let pool,server;
   try{
     await admin.query(`CREATE SCHEMA ${schema}`);pool=new Pool({connectionString:url,options:`-c search_path=${schema}`});
-    await pool.query(`CREATE TABLE users(id text PRIMARY KEY,name text,role text,manager_id text,subscription jsonb,whatsapp_settings jsonb);
+    await pool.query(`CREATE TABLE users(id text PRIMARY KEY,name text,role text,blocked boolean DEFAULT false,manager_id text,subscription jsonb,whatsapp_settings jsonb);
       CREATE TABLE data_items(id text PRIMARY KEY,user_id text,type text,data jsonb,updated_at timestamptz DEFAULT NOW());
       CREATE TABLE api_idempotency(user_id text,key text,endpoint text,request_hash text,status int,response jsonb,PRIMARY KEY(user_id,key));
       INSERT INTO users(id,name,role,subscription) VALUES('owner','Владелец','manager','{"plan":"BUSINESS_PRO"}');`);
@@ -45,6 +45,35 @@ test('ответ агента: неподтверждённые суммы не 
     const photo='data:image/jpeg;base64,c3ludGhldGlj';
     const draft={newCustomer:{name:passport.name},noPhone:true,productName:'Ноутбук',buyPrice:90000,months:10,markupPercent:20};
     const contractText='Оформи договор на ноутбук, закуп 90000, наценка 20%, срок 10 месяцев, клиент без телефона';
+    await t.test('Несколько исправлений без модели, выбор единиц и проверка формы в Авто',async()=>{
+      const conversations=require('./conversations').createConversations(pool);
+      const opts={userId:'owner',sharedHistory:true,mode:'auto'};
+      const work=require('./workContext').create([],contractText);
+      work.draft(structuredClone(draft),[],'test-draft');
+      await conversations.run({...opts,requestId:'draft-start',text:contractText},async()=>({reply:'Проверьте договор.',actions:[],workContext:work.export()}));
+      const revise=(text,id)=>conversations.run({...opts,requestId:'draft-'+id,text},args=>assistant.reply({...args,user,silent:true,onlyFree:true}));
+      seen.length=0;
+      const question=await revise('Нет, закуп 45 тысяч, а продажа 60',1);
+      assert.equal(question.actions[0]?.kind,'choices',question.reply);
+      assert.equal(question.workContext.draft.buyPrice,90000);
+      const changed=await revise(question.actions[0].options[0].label,2);
+      const card=changed.actions[0];
+      assert.equal(card?.kind,'contract_form',changed.reply);
+      assert.equal(card.auto,false);
+      assert.equal(card.draft.requiresForm,true);
+      assert.equal(card.draft.buyPrice,45000);
+      assert.equal(card.draft.totalPrice,60000);
+      assert.equal(card.draft.markupPercent,undefined);
+      assert.equal(card.draft.months,10);
+      assert.equal(card.draft.newCustomer.name,draft.newCustomer.name);
+      assert.match(changed.reply,/Было.*Стало/);
+      const next=await revise('И первый взнос 10 тысяч, срок 8 месяцев',3);
+      assert.equal(next.actions[0].draft.months,8);
+      assert.equal(next.actions[0].draft.downPayment,10000);
+      assert.equal(next.actions[0].draft.totalPrice,60000);
+      assert.equal(seen.length,0);
+      await conversations.clear('owner');
+    });
     await t.test('паспорт читается автоматически, серия и номер попадают в черновик без отдельной просьбы',async()=>{
       const r=await ask(contractText,[{content:JSON.stringify({documents:[passport]})},{tool:'prepare_contract',args:structuredClone(draft)},{content:'Черновик готов — откройте форму договора.'}],{image:photo});
       const card=r.actions.find(a=>a.kind==='contract_form');assert(card,r.reply);assert.equal(card.draft.newCustomer.passportSeries,'00 12');assert.equal(card.draft.newCustomer.passportNumber,'003456');assert.equal(card.draft.buyPrice,90000);assert.equal(card.draft.months,10);
@@ -128,6 +157,320 @@ test('ответ агента: неподтверждённые суммы не 
       assert.match(answer.reply,/не подтверждён/);assert.equal(executions,1);assert.equal(seen.length,0);assert.deepEqual(answer.actions,[]);
       await conversations.clear('owner');
     });
+    await t.test('Составная команда, проверка получателя, отказ WhatsApp, повтор только чека и отмена',async()=>{
+      const conversations=require('./conversations').createConversations(pool);
+      const clients=require('./clientActions').createClientActions(pool);
+      const outbox=require('./contractOutbox');
+      await conversations.clear('owner');seen.length=0;
+      const runner=require('./runAssistant').createAssistantRunner({pool,assistant,conversations,
+        state:async()=>({allowedRole:true,consent:true,left:0,settings:{}}),subscriptionState:async()=>({expired:false})});
+      const send=(text,options={})=>runner({userId:'owner',requestId:crypto.randomUUID(),sharedHistory:true,mode:'auto',text,...options});
+      const cmd='Тестовый Клиент внёс 10 тысяч, отправь ему чек и скажи, сколько осталось';
+      const saved=async()=> (await pool.query("SELECT data FROM data_items WHERE id='loan'")).rows[0].data;
+      const original=await saved();
+      const setPhone=c=>pool.query("UPDATE data_items SET data=$1 WHERE id='cust'",[c]);
+      const enable=async value=>pool.query("UPDATE users SET whatsapp_settings=$1 WHERE id='owner'",[{enabled:value,provider:'builtin'}]);
+      const click=o=>send(o.label+' ['+o.ref+']');
+      try{
+        await enable(false);
+        const inconsistent=await send(cmd);
+        assert.match(inconsistent.reply,/не совпадает/);
+        assert.deepEqual(inconsistent.actions,[]);
+        const reconciled={...original,paymentPlan:[...original.paymentPlan,{id:'previous',amount:168000,date:'2026-09-10',isPaid:true,isRealPayment:true,saleId:'loan'}]};
+        await pool.query("UPDATE data_items SET data=$1 WHERE id='loan'",[reconciled]);
+        assert.equal((await send(cmd,{allowWrites:false})).actions.length,0);
+        const disabled=await send(cmd);assert.equal(disabled.actions.length,1);assert.match(disabled.reply,/недоступен/);
+        await assistant.cancelAction('owner',disabled.actions[0].id);
+        await enable(true);
+        await pool.query("INSERT INTO data_items(id,user_id,type,data) VALUES('duplicate','owner','sales',$1)",[{...original,id:'duplicate',productName:'Ноутбук'}]);
+        const pick=await send(cmd);
+        assert.equal(pick.actions[0].kind,'choices');
+        const laptop=pick.actions[0].options.find(o=>o.label==='Ноутбук');
+        await pool.query("DELETE FROM data_items WHERE id='duplicate'");
+        assert.match((await click(laptop)).reply,/устарел/);
+        const stale=await send(cmd);
+        await setPhone({...fixtures.customers[0],phone:'+79005550000'});
+        assert.equal((await assistant.confirmAction('owner',stale.actions[0].id)).ok,false);
+        await setPhone(fixtures.customers[0]);
+        const first=await send(cmd);
+        assert.equal(first.modelUsed,false);
+        const [pay,doc]=first.actions;
+        assert.equal(pay.kind,'confirm');assert.equal(pay.withReceipt,true);
+        assert.equal(doc.dependsOn,pay.id);assert.equal(doc.boundReceipt,true);assert.equal(doc.auto,false);
+        assert.match(first.reply,/23\s600 ₽/);
+        const claim=id=>clients.claim('owner',id,{receiptDelivery:true});
+        await assert.rejects(claim(doc.id),/изменились/);
+        assert.deepEqual(await saved(),reconciled);
+        const repeated=await send(cmd);
+        assert.deepEqual(repeated.actions,[]);
+        assert.match(repeated.reply,/Повторный платёж не создан/);
+        assert.match((await send('Повтори')).reply,/подтверждения/);
+        const done=await assistant.confirmAction('owner',pay.id);
+        assert.ok(done.ok,done.text);
+        await assistant.confirmAction('owner',pay.id);
+        assert.equal((await saved()).remainingAmount,23600);
+        await assert.rejects(clients.claim('owner',doc.id),/Обновите/);
+        await assert.rejects(clients.claim('other',doc.id,{receiptDelivery:true}),/устарело/);
+        const repeatedDone=await send(cmd);
+        assert.match(repeatedDone.reply,/23\s600 ₽/);
+        assert.deepEqual(repeatedDone.actions,[]);
+        assert.match((await send('Сколько осталось?')).reply,/23\s600 ₽/);
+        const source=await claim(doc.id);
+        assert.equal(source.document.sale.remainingAmount,23600);
+        assert.equal((await clients.finish('owner',doc.id,{ok:true,text:'успех'})).ok,false);
+        let calls=0;
+        const dispatch=(id,state)=>outbox.send({pool,userId:'owner',id,base64:Buffer.from('%PDF-1.4\n%%EOF').toString('base64'),fileName:'Чек.pdf',
+          wa:{isConfigured:async()=>true,getState:async()=>'authorized',sendDocument:async(...args)=>{
+            calls++;assert.equal(args[1],'79001234567');assert.equal(args[5].agentContract.dependsOn,pay.id);
+            return {state,ok:state==='sent',queued:state==='queued'};
+          }}});
+        await setPhone({...fixtures.customers[0],phone:'+79005550000'});
+        assert.equal(await require('./paymentTask').verifyReceipt(pool,'owner',doc),null);
+        await setPhone(fixtures.customers[0]);
+        const failure=await dispatch(doc.id,'failed');
+        assert.match(failure.text,/Чек не отправлен/);
+        const retry=await send('Повтори отправку чека');
+        assert.equal(retry.actions.length,1,retry.reply);
+        const only=retry.actions[0];
+        assert.equal(only.kind,'send_doc');assert.equal(only.dependsOn,pay.id);assert.equal(only.paymentConfirmed,true);
+        assert.notEqual(only.id,doc.id);
+        await claim(only.id);
+        assert.equal((await dispatch(only.id,'queued')).queued,true);
+        assert.match((await send('Что с чеком?')).reply,/в очереди/);
+        assert.deepEqual((await send('Повтори')).actions,[]);
+        await outbox.record(pool,'owner',only.id,outbox.outcome({state:'sent'}),true);
+        assert.match((await send('Статус')).reply,/подтверждена/);
+        await dispatch(only.id,'sent');
+        assert.equal(calls,2);
+        assert.equal((await saved()).remainingAmount,23600);
+        const paidVersion=await saved();
+        await pool.query("UPDATE data_items SET data=$1 WHERE id='loan'",[reconciled]);
+        const missing=await send('Повтори отправку чека');
+        assert.match(missing.reply,/Проверьте историю оплат/);
+        assert.deepEqual(missing.actions,[]);
+        await pool.query("UPDATE data_items SET data=$1 WHERE id='loan'",[paidVersion]);
+        const undone=await assistant.undoAction('owner',pay.id);assert.ok(undone.ok,undone.text);
+        assert.match((await send('Повтори отправку чека')).reply,/отмен/);
+        const full=cmd.replace('10 тысяч','33 600');
+        const closing=await send(full);
+        const closePayment=closing.actions[0];
+        assert.ok((await assistant.confirmAction('owner',closePayment.id)).ok);
+        assert.equal((await saved()).remainingAmount,0);
+        await pool.query("INSERT INTO data_items(id,user_id,type,data) VALUES('duplicate','owner','sales',$1)",[{...reconciled,id:'duplicate',productName:'Ноутбук'}]);
+        const another=await send(full);
+        assert.deepEqual(another.actions,[]);
+        assert.match(another.reply,/Повторный платёж не создан/);
+        const cancelled=await clients.claim('owner',closing.actions[1].id,{receiptDelivery:true,cancelDocument:true});
+        assert.ok(cancelled.result.cancelled);
+        const stop=await send('Повтори отправку чека');
+        assert.match(stop.reply,/Отправка чека отменена/);
+        assert.deepEqual(stop.actions,[]);
+        assert.ok((await assistant.undoAction('owner',closePayment.id)).ok);
+        assert.equal(seen.length,0);
+      }finally{
+        await pool.query("UPDATE data_items SET data=$1 WHERE id='loan'",[original]);
+        await pool.query("DELETE FROM data_items WHERE id='duplicate'");
+        await setPhone(fixtures.customers[0]);
+        await pool.query("UPDATE users SET whatsapp_settings=NULL WHERE id='owner'");
+        await conversations.clear('owner');
+      }
+    });
+
+    await t.test('договор в WhatsApp по имени, выбор адресата, проверка номера и результата в общей истории',async()=>{
+      const conversations=require('./conversations').createConversations(pool);
+      const actions=require('./clientActions').createClientActions(pool);
+      await conversations.clear('owner');seen.length=0;
+      const state=async()=>({allowedRole:true,consent:true,left:0,settings:{}});
+      const runner=require('./runAssistant').createAssistantRunner({pool,assistant,state,conversations,subscriptionState:async()=>({expired:false})});
+      const send=(text,params={})=>runner({userId:'owner',requestId:crypto.randomUUID(),sharedHistory:true,text,...params});
+      const choose=({label,ref})=>send(label+' ['+ref+']',{mode:'auto'});
+      const wa={enabled:true,provider:'builtin'};
+      const setWA=value=>pool.query("UPDATE users SET whatsapp_settings=$1 WHERE id='owner'",[value]);
+      const customer=fixtures.customers[0];
+      const add=(type,item)=>pool.query("INSERT INTO data_items(id,user_id,type,data) VALUES($1,'owner',$2,$3)",[item.id,type,item]);
+      const update=c=>pool.query("UPDATE data_items SET data=$1 WHERE id='cust'",[c]);
+      const outbox=require('./contractOutbox');
+      const disabled=process.env.AI_DISABLED_TOOLS;
+      try{
+        const command='Отправь договор клиенту Тестовый Клиент';
+        const disconnected=await send(command);
+        assert.match(disconnected.reply,/Подключите WhatsApp/);assert.equal(disconnected.actions[0].view,'whatsapp');
+        await setWA(wa);
+        const spoken=await ask('',[{content:command}],{mode:'auto',audio:{data:'AA==',format:'wav'}});
+        assert.equal(spoken.actions[0]?.saleId,'loan',spoken.reply);
+        assert.equal(spoken.actions[0].auto,false);assert.equal(seen.length,1);seen.length=0;
+        assert.deepEqual((await send(command,{allowWrites:false})).actions,[]);
+        process.env.AI_DISABLED_TOOLS='send_document';
+        assert.deepEqual((await send(command)).actions,[]);
+        process.env.AI_DISABLED_TOOLS='';
+        const spokenBalance=await ask('',[{content:'Сколько должен Тестовый Клиент?'}],{mode:'auto',audio:{data:'AA==',format:'wav'}});
+        assert.match(spokenBalance.reply,/33\s600 ₽/);
+        assert.equal(seen.length,1);seen.length=0;
+        assert.ok(spokenBalance.actions.every(a=>a.kind==='choices'));
+        const one=await send(command,{mode:'auto'});
+        const a=one.actions[0];
+        assert.equal(a.kind,'send_doc');assert.equal(a.auto,true);assert.equal(a.saleId,'loan');
+        assert.match(a.summary,/4567/);assert.doesNotMatch(a.summary,/7900123/);
+        assert.equal(one.modelUsed,false);
+        assert.match((await send('Ты отправил договор?')).reply,/ещё не отправлен/);
+        await assert.rejects(actions.claim('other',a.id),/устарело/);
+        await assert.rejects(actions.claim('owner',a.id,{contractDelivery:false}),/Обновите/);
+        const claimed=await actions.claim('owner',a.id);
+        assert.equal(claimed.document.customer.id,'cust');assert.equal(claimed.document.sale.id,'loan');
+        assert.equal((await actions.claim('owner',a.id)).claimed,false);
+        assert.equal((await actions.finish('owner',a.id,{ok:true,text:'Ложный успех'})).ok,false);
+        const sends=[];
+        const fake={isConfigured:async()=>true,getState:async()=>'authorized',
+          sendDocument:async(...args)=>{sends.push(args);return {queued:true,ok:false};}};
+        const dispatch=(id,except={})=>outbox.send({pool,wa:{...fake,...except},userId:'owner',id,base64:Buffer.from('%PDF-1.4\n%%EOF').toString('base64'),fileName:'Договор.pdf'});
+        const running=await send('А сейчас?');
+        assert.match(running.reply,/отправляется/);
+        assert.equal(running.actions[0].kind,'choices');
+        const response=await dispatch(a.id);assert.equal(response.queued,true);
+        const queued=await send('Проверить отправку');
+        assert.match(queued.reply,/в очереди/);
+        assert.equal(queued.documentStatusContext.at,running.documentStatusContext.at);
+        assert.deepEqual(queued.clientContext,{customerId:'cust',contractId:'loan'});
+        await dispatch(a.id);assert.equal(sends.length,1);assert.equal(sends[0][1],'79001234567');
+        assert.equal(sends[0][5].operationKey,'ai-contract:'+a.id);
+        await outbox.record(pool,'owner',a.id,outbox.outcome({state:'sent'}));
+        const repeat=await actions.claim('owner',a.id);
+        assert.equal(repeat.result.ok,true);assert.equal(repeat.result.queued,undefined);
+        const status=await send('Дошёл ли договор?');
+        assert.match(status.reply,/подтвердил отправку/);
+        assert.match(status.reply,/прочтение клиентом не проверялись/);
+        assert.deepEqual(status.actions,[]);
+        const balance=await send('А сколько он должен?');
+        assert.match(balance.reply,/33\s600 ₽/);
+        assert.equal(balance.clientContext.contractId,'loan');
+        assert.match((await send('А он получил договор?')).reply,/не проверялись/);
+        assert.equal(sends.length,1);
+        const another=await send(command,{mode:'auto'});
+        assert.equal(another.actions[0].auto,false);
+        assert.match(another.reply,/проверьте чат/);
+        const toCancel=another.actions[0].id;
+        assert.equal((await actions.claim('owner',toCancel,{cancelDocument:true})).result.cancelled,true);
+        assert.equal((await actions.claim('owner',toCancel)).claimed,false);
+        assert.equal((await dispatch(toCancel)).cancelled,true);
+        assert.match((await send('Отправил?')).reply,/отменена/);
+        assert.match((await send('Отправь договор')).reply,/Кому/);
+        assert.match((await send('Не отправляй')).reply,/Выбор отменён/);
+        const missingName=await send('Отправь договор');
+        assert.match(missingName.reply,/Кому/);
+        const partial=await send('Тестовый',{mode:'auto'});
+        assert.equal(partial.actions[0].auto,false);
+        await update({...customer,phone:'+79009999999'});
+        await assert.rejects(actions.claim('owner',partial.actions[0].id),/изменились/);
+        assert.match((await actions.claim('owner',partial.actions[0].id)).result.text,/изменились/);
+        await update({...customer,phone:''});
+        assert.match((await send(command)).reply,/проверьте телефон/i);
+        await update(customer);
+        await add('customers',{...customer,id:'other-cust',phone:'+79112225566'});
+        await add('sales',{...fixtures.sales[0],id:'closed-loan',productName:'Планшет',status:'COMPLETED',remainingAmount:0});
+        const people=await send(command,{mode:'auto'});
+        assert.match(people.reply,/Кому/);const person=people.actions[0].options.find(o=>o.description.includes('4567'));
+        const beforeQuestion=await choose(person);
+        const question=await send('А какая у него просрочка?');
+        assert.match(question.reply,/Просрочка/);
+        assert.equal(question.clientContext.customerId,'cust');
+        assert.ok(question.actions.every(a=>a.kind==='choices'));
+        assert.match((await choose(beforeQuestion.actions[0].options[0])).reply,/устарел/);
+        const again=await send(command,{mode:'auto'});
+        const contracts=await choose(again.actions[0].options.find(o=>o.description.includes('4567')));
+        assert.match(contracts.reply,/Какой договор/);assert.equal(contracts.actions[0].options.length,2);
+        const closed=contracts.actions[0].options.find(o=>o.label.includes('Планшет'));
+        assert.match(closed.description,/Закрыт/);
+        const chosen=await choose(closed);
+        const card=chosen.actions[0];assert.equal(card.saleId,'closed-loan');assert.equal(card.auto,false);
+        await actions.claim('owner',card.id);
+        await update({...customer,phone:'+79009999999'});
+        const stale=await dispatch(card.id);assert.equal(stale.ok,false);assert.match(stale.text,/изменились/);
+        assert.match((await send('Отправил?')).reply,/изменились/);
+        assert.match((await choose(closed)).reply,/устарел/);
+        assert.deepEqual((await send('Отправь договор Тестовый Клиент на номер +79005555555')).actions,[]);
+        assert.equal(sends.length,1);assert.equal(seen.length,0);
+      }finally{
+        if(disabled===undefined)delete process.env.AI_DISABLED_TOOLS;else process.env.AI_DISABLED_TOOLS=disabled;
+        await setWA(null);await update(customer);
+        await pool.query("DELETE FROM data_items WHERE id IN ('other-cust','closed-loan')");
+        await conversations.clear('owner');
+      }
+    });
+
+    await t.test('инструкция и её уточнение в истории работают без модели, запросов записи и внешних ссылок',async()=>{
+      const conversations=require('./conversations').createConversations(pool);
+      await conversations.clear('owner');seen.length=0;
+      const state=async()=>({allowedRole:true,consent:true,left:0,settings:{}});
+      const runner=require('./runAssistant').createAssistantRunner({pool,assistant,state,conversations,subscriptionState:async()=>({expired:false})});
+      const send=text=>runner({userId:'owner',requestId:crypto.randomUUID(),sharedHistory:true,text});
+      try{
+        const first=await send('Как отправить договор на подпись?');
+        assert.equal(first.modelUsed,false);assert.match(first.reply,/Отправить на подпись/);
+        assert.deepEqual(first.actions[0].options.map(o=>o.ref),['help:guide:signature/4','help:CONTRACT_SETTINGS']);
+        const follow=await send('А поручителю?');
+        assert.equal(follow.modelUsed,false);assert.match(follow.reply,/номер отдельно/);
+        assert.equal(follow.actions[0].options[0].ref,'help:guide:signature/q1');
+        const payment=await send('Как принять платёж?');
+        assert.equal(payment.actions.length,1);assert.equal(payment.actions[0].kind,'choices');
+        assert.equal(payment.actions[0].options[0].ref,'help:guide:payment');
+        assert.equal(seen.length,0);
+      }finally{await conversations.clear('owner');}
+    });
+    await t.test('Разговорные финансовые вопросы через весь обработчик, без модели',async()=>{
+      const conversations=require('./conversations').createConversations(pool);
+      const state=async()=>({allowedRole:true,consent:true,left:0,settings:{}});
+      const runner=require('./runAssistant').createAssistantRunner({pool,assistant,state,conversations,subscriptionState:async()=>({expired:false})});
+      seen.length=0;
+      for(const [text,expected] of [
+        ['Кто сегодня так и не оплатил?',/Кто должен оплатить/],
+        ['Сколько денег освободится за 30 дней?',/Возврат капитала/],
+        ['Какие договоры требуют внимания?',/Договоры на/],
+        ['Суна х1инца кхана платежаш гойта',/Кто должен оплатить/],
+        ['Суна селхана платежаш гойта',/Получено от клиентов/],
+        ['Суна тахана расходы гойта',/Расходы/],
+        ['Суна долг Тестового гойта',/33\s600 ₽/],
+      ]){
+        await conversations.clear('owner');
+        const out=await runner({userId:'owner',requestId:crypto.randomUUID(),sharedHistory:true,text});
+        assert.match(out.reply,expected,text+' → '+out.reply);
+        assert.equal(out.modelUsed,false);
+      }
+      assert.equal(seen.length,0);
+      await conversations.clear('owner');
+    });
+    await t.test('сравнение отчётов без модели проверяет даты и сохраняет оба периода только для связанных вопросов',async()=>{
+      const conversations=require('./conversations').createConversations(pool);
+      await conversations.clear('owner');seen.length=0;
+      const state=async()=>({allowedRole:true,consent:true,left:0,settings:{}});
+      const runner=require('./runAssistant').createAssistantRunner({pool,assistant,state,conversations,subscriptionState:async()=>({expired:false})});
+      const send=text=>runner({userId:'owner',requestId:crypto.randomUUID(),sharedHistory:true,text});
+      const expense={id:'compare-qa',accountId:'acc',date:'2025-11-10',amount:2721,category:'Тест'};
+      try{
+        const first=await send('Сравни прибыль по счёту Основной счёт за октябрь и ноябрь 2025');
+        assert.equal(first.modelUsed,false);assert.match(first.reply,/Сравнение периодов/);
+        assert.match(first.reply,/01\.10\.2025/);assert.match(first.reply,/30\.11\.2025/);
+        assert.equal(first.reportContext.account,'Основной счёт');
+        await pool.query("INSERT INTO data_items(id,user_id,type,data) VALUES($1,'owner','expenses',$2)",[expense.id,expense]);
+        const follow=await send('А расходы?');
+        assert.match(follow.reply,/\+2\s721 ₽/);assert.match(follow.reply,/31\.10\.2025/);
+        assert.equal(follow.reportContext.account,'Основной счёт');
+        const single=await send('А за 10.11.2025?');
+        assert.doesNotMatch(single.reply,/Сравнение/);
+        assert.equal(single.reportContext.account,'Основной счёт');assert.match(single.reply,/2\s721 ₽/);
+        const ambiguous=await send('Покажи расходы за октябрь и ноябрь 2025 по счёту Основной счёт');
+        assert.equal(ambiguous.actions[0].options[0].ref,'finance:compare');
+        const compare=await send('Сравнить периоды [finance:compare]');
+        assert.match(compare.reply,/\+2\s721 ₽/);assert.equal(compare.reportContext.account,'Основной счёт');
+        const year=await send('Сравни расходы за октябрь и ноябрь по счёту Основной счёт');
+        assert.match(year.reply,/какой год/);
+        const selected=await send('2025');
+        assert.match(selected.reply,/\+2\s721 ₽/);assert.equal(selected.reportContext.account,'Основной счёт');
+        assert.equal(seen.length,0);
+      }finally{
+        await pool.query('DELETE FROM data_items WHERE id=$1',[expense.id]);
+        await conversations.clear('owner');
+      }
+    });
     await t.test('контекст отчёта проходит через общую историю: новый показатель и свежие данные без модели',async()=>{
       const conversations=require('./conversations').createConversations(pool);await conversations.clear('owner');seen.length=0;
       const run=text=>conversations.run({userId:'owner',requestId:crypto.randomUUID(),sharedHistory:true,text},args=>assistant.reply({...args,user,silent:true}));
@@ -139,15 +482,62 @@ test('ответ агента: неподтверждённые суммы не 
         assert.equal((await conversations.list('owner')).messages.at(-1).reportContext.account,'Основной счёт');
       }finally{await pool.query('DELETE FROM data_items WHERE id=$1',[expense.id]);await conversations.clear('owner');}
     });
+    await t.test('кнопка расшифровки в обычном финансовом отчёте сохраняет период и счёт',async()=>{
+      const conversations=require('./conversations').createConversations(pool);
+      await conversations.clear('owner');
+      const state=async()=>({allowedRole:true,consent:true,left:0,settings:{}});
+      const runner=require('./runAssistant').createAssistantRunner({pool,assistant,state,conversations,subscriptionState:async()=>({expired:false})});
+      const ask=text=>runner({userId:'owner',requestId:crypto.randomUUID(),sharedHistory:true,text});
+      try{
+        const r=await ask('Покажи прибыль по счёту Основной счёт за ноябрь 2025');
+        assert.equal(r.actions[0]?.options?.[0]?.label,'Расшифруй сумму',r.reply);
+        const detail=await ask('Расшифруй сумму');
+        assert.equal(detail.reportContext.account,'Основной счёт');
+        assert.match(detail.reportContext.period,/30\.11\.2025/);
+        assert.equal(detail.modelUsed,false);
+      }finally{await conversations.clear('owner');}
+    });
+    await t.test('сводка сохраняет условия только в текущей ветке и читает свежие расходы без обращения к модели',async()=>{
+      const conversations=require('./conversations').createConversations(pool);
+      await conversations.clear('owner');
+      const state=async()=>({allowedRole:true,consent:true,left:0,settings:{}});
+      const runner=require('./runAssistant').createAssistantRunner({pool,assistant,conversations,state,subscriptionState:async()=>({expired:false})});
+      const ask=text=>runner({userId:'owner',requestId:crypto.randomUUID(),sharedHistory:true,text});
+      const start=await ask('Как идут дела?');
+      assert.equal(start.modelUsed,false);
+      assert.ok(start.actions[0].options.some(x=>x.label==='Расходы по статьям'));
+      const month=await ask('А за ноябрь 2025?');
+      assert.match(month.reportContext.period,/30\.11\.2025/);
+      const select=await ask('По счёту');
+      const chosen=await ask(select.actions[0].options[0].label);
+      assert.equal(chosen.reportContext.account,'Основной счёт');
+      const e={id:'live-review',accountId:'acc',date:'2025-11-12',amount:3000,category:'Обслуживание'};
+      await pool.query("INSERT INTO data_items(id,user_id,type,data) VALUES($1,'owner','expenses',$2)",[e.id,e]);
+      try{
+        const fresh=await ask('А расходы?');
+        assert.equal(fresh.reportContext.period,month.reportContext.period);
+        assert.equal(fresh.reportContext.account,'Основной счёт');
+        assert.match(fresh.reply,/3\s000 ₽/);
+        assert.equal(fresh.modelUsed,false);
+        await pool.query('DELETE FROM data_items WHERE id=$1',[e.id]);
+        assert.doesNotMatch((await ask('Расходы по статьям')).reply,/Обслуживание/);
+        await conversations.clear('owner');
+        const next=await conversations.run({userId:'owner',text:'тест',sharedHistory:true},async a=>({reply:String(!!a.previousReview)}));
+        assert.equal(next.reply,'false');
+      }finally{
+        await pool.query('DELETE FROM data_items WHERE id=$1',[e.id]);
+        await conversations.clear('owner');
+      }
+    });
     await t.test('продолжение возвращает только неотправленный чек; проведённая операция и неопределённая отправка не повторяются',async()=>{
       const conversations=require('./conversations').createConversations(pool);await conversations.clear('owner');seen.length=0;let executions=0;
       await conversations.run({userId:'owner',requestId:'resume-source',sharedHistory:true,text:'Запиши платёж и отправь чек'},async()=>{
         await assistant.actionStore.prepare('resume-payment',{userId:'owner',tool:'create_payment',args:{contractId:'loan',amount:5000},summary:'Платёж'});
         await assistant.actionStore.run('owner','resume-payment',async()=>{executions++;return {ok:true,text:'Платёж сохранён'};});
-        return {reply:'Платёж сохранён, чек подготовлен',actions:[{id:'resume-payment',kind:'done',tool:'create_payment',title:'Платёж',ok:true},{id:'resume-doc',kind:'send_doc',title:'Чек',doc:'receipt',saleId:'loan',auto:true}]};
+        return {reply:'Платёж сохранён, чек подготовлен',actions:[{id:'resume-payment',kind:'done',tool:'create_payment',title:'Платёж',ok:true},{id:'resume-doc',kind:'send_doc',dependsOn:'resume-payment',title:'Чек',doc:'receipt',saleId:'loan',auto:true}]};
       });
       const next=await conversations.run({userId:'owner',requestId:'resume-next',sharedHistory:true,text:'Продолжи отправку чека',mode:'auto'},args=>assistant.reply({...args,user,silent:true}));
-      assert.equal(next.actions.length,1);assert.equal(next.actions[0].id,'resume-doc');assert.equal(next.actions[0].auto,false);assert.equal(executions,1);assert.equal(seen.length,0);assert(next.actions[0].expiresAt);
+      assert.equal(next.actions.length,1);assert.equal(next.actions[0].id,'resume-doc');assert.equal(next.actions[0].auto,false);assert.equal(executions,1);assert.equal(seen.length,0);assert(next.actions[0].expiresAt);assert.equal(next.actions[0].paymentConfirmed,true);
       const client=require('./clientActions').createClientActions(pool);assert.equal((await client.claim('owner','resume-doc')).claimed,true);
       await client.finish('owner','resume-doc',{ok:false,text:'Ответ отправки потерян'});
       const uncertain=await conversations.run({userId:'owner',requestId:'resume-uncertain',sharedHistory:true,text:'Продолжи',mode:'auto'},args=>assistant.reply({...args,user,silent:true}));
@@ -220,6 +610,35 @@ test('ответ агента: неподтверждённые суммы не 
       assert(!r.reply.includes('987654321'));assert.equal(r.actions[0].kind,'confirm');assert.equal(seen.length,4);
       assert.deepEqual(events,[]);
       assert.equal((await pool.query("SELECT count(*)::int AS n FROM data_items WHERE type='tasks'")).rows[0].n,0);
+    });
+    await t.test('вопросы из журнала, голос и продолжение прогноза без лишних вызовов',async()=>{
+      for(const text of ['Можно ди добавить партнера?','Само приложение, само приложение бесплатное?','Что ты еще умеешь ?','Есть ли тут ддс?','Скинь мне образец договора']){
+        const out=await ask(text,[]);
+        assert.equal(seen.length,0);
+        assert.doesNotMatch(out.reply,/reconcile_accounts|не выполнено|недоступен/);
+        assert.ok(out.actions.every(a=>a.kind==='choices'));
+      }
+      const week=await ask('Прогноз платежей на следующей неделе по счёту «Основной счёт»',[]);
+      assert.match(week.reply,/Клиентов/);
+      const history=[{role:'assistant',text:week.reply,workContext:week.workContext}];
+      const who=await ask('А кто именно?',[],{history});
+      assert.match(who.reply,/Основной счёт/);assert.equal(seen.length,0);
+      await pool.query("INSERT INTO data_items(id,user_id,type,data) VALUES('foreign','other','accounts',$1)",[{id:'foreign',name:'Чужой'}]);
+      const other=await ask('Кто платит сегодня по счёту «Чужой»',[]);
+      const forged=structuredClone(history);
+      forged[0].workContext.financial.accountId='foreign';
+      const denied=await ask('А кто именно?',[],{history:forged});
+      assert.match(denied.reply,/Уточните/);assert.equal(seen.length,0);
+      await pool.query("DELETE FROM data_items WHERE user_id='other' AND id='foreign'");
+      assert.match(other.reply,/Уточните/);assert.equal(seen.length,0);
+      const audio={data:'AA==',format:'wav'};
+      const voice=await ask('',[{content:'Тахана платежи гойта'}],{audio,mode:'auto'});
+      assert.match(voice.reply,/Кто должен оплатить/);assert.equal(seen.length,1);
+      assert.match(JSON.stringify(seen[0]),/чеченской/);assert.deepEqual(voice.actions,[]);
+      const unclear=await ask('',[{content:'Прими [неразборчиво] рублей'}],{audio,mode:'auto'});
+      assert.match(unclear.reply,/Не расслышал/);assert.deepEqual(unclear.actions,[]);
+      const card=await ask('Расскажи про клиента Тестовый Клиент',[]);
+      assert.match(card.reply,/Остаток долга/);assert.equal(seen.length,0);
     });
     await t.test('справка о возможностях отвечает без модели и без карточки операции',async()=>{
       const r=await ask('Что ты умеешь?',[]);assert.match(r.reply,/подготовить договор/);assert.deepEqual(r.actions,[]);assert.equal(seen.length,0);

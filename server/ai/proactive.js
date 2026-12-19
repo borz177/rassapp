@@ -78,14 +78,11 @@ const buildTips = ({ sales, customers = [], investors = [], promises = [], produ
 const tipsText = (tips) => tips.map(t => `• ${t.text}`).join('\n');
 
 module.exports = ({ pool, createNotification, aiTrialRequests, aiPlans, checkFeatureAccess }) => {
+  const commitments=require('./promises').createPromises(pool);
   const load = (userId, type) => pool.query(`SELECT data FROM data_items WHERE user_id = $1 AND type = $2`, [userId, type]).then(r => r.rows.map(x => x.data));
   const tipsFor = async (userId, today = mskDay()) => {
     const [sales, customers, investors, products] = await Promise.all(['sales', 'customers', 'investors', 'products'].map(t => load(userId, t)));
-    let promises = [];
-    try {
-      promises = (await pool.query(`SELECT id, sale_id, amount::float AS amount, due_date, status, created_at FROM ai_payment_promises
-        WHERE user_id = $1 AND created_at > NOW() - INTERVAL '120 days'`, [userId])).rows;
-    } catch { /* обещаний ещё не записывали — таблицы нет */ }
+    const promises=await commitments.list(userId);
     const shop = checkFeatureAccess ? !!(await checkFeatureAccess(userId, 'shop').catch(() => null))?.allowed : false;
     return buildTips({ sales, customers, investors, promises, products, shop, today });
   };

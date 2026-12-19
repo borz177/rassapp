@@ -94,6 +94,15 @@ const AdminAI: React.FC = () => {
               hint="из кэша в ~10 раз дешевле" tone="text-violet-600 dark:text-violet-300" />
       </div>
 
+      {report?.activity && <section className="space-y-2">
+        <h3 className="text-sm font-semibold text-slate-600 dark:text-slate-300">За последние 7 дней</h3>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <Stat label="В чате" value={report.activity.users} hint="Пользователи с ответами"/>
+          <Stat label="Вернулись" value={report.activity.returning} hint="Писали в разные дни"/>
+          <Stat label="Выполнено" value={report.activity.completed} hint="Действия без отмены"/>
+          <Stat label="Проверить" value={report.activity.uncertain} hint="Результат неизвестен"/>
+        </div>
+      </section>}
       <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Поиск по имени или почте"
              className="w-full px-4 py-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-800 dark:text-white outline-none" />
 

@@ -1,5 +1,4 @@
 const P = require('./policy');
-
 const word = String.raw`[\p{L}\p{M}][\p{L}\p{M}'’.-]*`;
 const namePattern = String.raw`${word}(?:[ \t]+${word}){1,3}`;
 const dateSeparator = String.raw`[ \t]*[.,/\-]+[ \t]*`;
@@ -32,11 +31,27 @@ const conversationalReason = /^(?!.*(?:интервью|сайтом|прило�
 const paymentExperience = /^(?:(?:ему|ей|им)\s+не\s+(?:давать|давайте|выдавать|выдавайте)|не\s+(?:давайте|выдавайте)(?:\s+(?:ему|ей|им|рассрочку|товар|кредит))?|(?:я\s+)?не\s+рекомендую\s+(?:давать|выдавать|оформлять)|(?:трудн(?:ый|ая)|тяж[её]л(?:ый|ая))\s+клиент(?:ка)?|(?:не\s+бер[её]т\s+трубку|трубку\s+не\s+бер[её]т)|(?:платит|оплачивает|платежи)\s+(?:с\s+задержк(?:ой|ами)|с\s+опозданием)|(?:постоянно\s+)?задерживает\s+(?:платежи|оплату)|кормит\s+обещаниями|(?:только\s+)?обещает\s*[,—–-]?\s*(?:но\s+)?не\s+(?:платит|отда[её]т)|(?:еле|с\s+трудом)\s+(?:забрали|вернул|отдал)(?:\s+(?:деньги|долг))?)(?=$|[\s.,!❌⛔])/iu;
 const archiveReasonVariants = /^(?:(?:(?:категорически|вообще|никогда|пока)\s+)?(?:ничего|нечего)\s+не\s+давать|(?:категорически|вообще|никогда|пока)\s+не\s+давать|не\s+давать\s+(?:ничего|вообще)|(?:очень\s+)?проблемн(?:ый|ая|ые)|неплат[её]жеспособн(?:ый|ая|ые)|в\s+просрочке|просрочки)(?=$|[\s\p{P}\p{S}])/iu;
 const reportedReason = /^(?:(?:мать|мама|отец|родители)\s+просил(?:а|и)?(?=\s).*?(?:не\s+давать|ничего(?:\s+ему|\s+ей)?\s+(?:не\s+)?давать)|на\s+звонки\s+не\s+отвечает|полный\s+бл[эе]к|мне\s+(?:(?:он|она)\s+)?(?:должен|должна|долг))(?=$|[\s\p{P}\p{S}])/iu;
+
+// Phrase matches for manual review only; never used to assign reasonText.
+const reviewPhrases = Object.freeze([
+  'деш да вац', 'дош лар деш вац', 'дешан да вац', 'ас кхи лур яц',
+  'я не дам', 'я не дам больше', 'я больше не дам',
+  'проблемный', 'проблемная', 'проблемные',
+  'сложный', 'сложная', 'сложные',
+]);
+function normalizeReviewText(text) {
+  return text.normalize('NFC').toLowerCase().replace(/ё/g, 'е')
+    .replace(/[\p{P}\p{S}]/gu, ' ').replace(/\s+/gu, ' ').trim();
+}
+function findReviewPhrases(text) {
+  const normalized = ` ${normalizeReviewText(text)} `;
+  return reviewPhrases.filter(phrase => normalized.includes(` ${normalizeReviewText(phrase)} `));
+}
+
 const isExperience = text => {
   if (/^(?:проблемные\s+вопросы|в\s+просрочке\s+нет)(?=$|[\s.,!])/iu.test(text)) return false;
   return conversationalReason.test(text) || paymentExperience.test(text) || archiveReasonVariants.test(text) || reportedReason.test(text);
 };
-
 function resolveStatement(line) {
   const text = line.replace(/^[\p{P}\p{S}\s]+/u, '').trim();
   if (isExperience(text)) return text;
@@ -53,11 +68,9 @@ function resolveStatement(line) {
   if (embeddedRefusal) return embeddedRefusal[1].trim();
   return '';
 }
-
 function reasonFromLine(line) {
   return knownValue(reasonLabel.exec(line)?.[1]?.trim() || '') || resolveStatement(line);
 }
-
 function standaloneReason(text) {
   const lines = text.trim().split(/[\r\n]+/u).map(line => line.trim()).filter(Boolean);
   if (lines.length > 1) {
@@ -66,7 +79,6 @@ function standaloneReason(text) {
   if (!lines.length) return '';
   return /^(?:[❌❎✖\uFE0F\s]+)$/u.test(lines[0]) ? crossReason : reasonFromLine(lines[0]);
 }
-
 function birthField(value, labelled = false) {
   const raw = value.trim();
   const match = dateMatch.exec(raw);
@@ -83,7 +95,6 @@ function birthField(value, labelled = false) {
   const date = numbers[0].length === 4 ? numbers.join('-') : numbers.join('.');
   return { date, tail: raw.slice(match[0].length).replace(/^[\s.),:–—-]+/u, '') };
 }
-
 function personHeader(line, nextLine) {
   const content = cleanLine(line).replace(/^\[\d{1,2}\.\d{1,2}(?:\.\d{2,4})?,\s*\d{1,2}:\d{2}(?::\d{2})?\]\s*[^:\n]{1,100}:\s*/u, '');
   const matchRole = content.match(role);
@@ -117,7 +128,6 @@ function personHeader(line, nextLine) {
     return { name: candidate, birth: { date: '', tail: '' }, lines: 1 };
   return null;
 }
-
 function archivePeople(text) {
   // Точка с запятой может разделять карточки в одной строке. Если после неё
   // нет нового ФИО, текст остаётся частью той же карточки.
@@ -162,5 +172,4 @@ function archivePeople(text) {
     ...person, reasonText: comment || (cross || (people.length === 1 && preface.some(line => crossMark.test(line))) ? crossReason : common),
   }));
 }
-
-module.exports = { archivePeople, standaloneReason };
+module.exports = { archivePeople, standaloneReason, findReviewPhrases };

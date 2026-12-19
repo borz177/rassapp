@@ -3,6 +3,8 @@ import { api } from '../services/api';
 import { ICONS } from '../constants';
 import { appConfirm } from '../src/dialogs';
 import BroadcastSheet from './BroadcastSheet';
+import {useSupportDraft,SupportFilePicker,SupportFileDrafts,SupportMessageFiles} from './SupportAttachments';
+import type {SupportAttachment} from '../src/supportAttachments';
 
 interface AdminSupportPanelProps {
   onBack: () => void;
@@ -27,6 +29,7 @@ interface Ticket {
 }
 
 interface Message {
+  attachments?:SupportAttachment[];
   id: string;
   message: string;
   is_from_user: boolean;
@@ -122,6 +125,8 @@ const AdminSupportPanel: React.FC<AdminSupportPanelProps> = ({ onBack }) => {
   const [isInitialLoading, setIsInitialLoading] = useState(true);
   const [showQuickReplies, setShowQuickReplies] = useState(false);
 
+  const draft=useSupportDraft(selectedTicket?.id||'none');
+  const sending=useRef(false);
   const chatContainerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // Держим актуальный выбранный тикет в ref, чтобы поллинг не зависел от замыкания
@@ -168,7 +173,7 @@ const AdminSupportPanel: React.FC<AdminSupportPanelProps> = ({ onBack }) => {
 
   const loadMessages = useCallback(async (ticketId: string) => {
     const response = await api.get<Message[]>(`/support/tickets/${ticketId}/messages`);
-    setMessages(response);
+    if(selectedIdRef.current===ticketId)setMessages(previous=>JSON.stringify(previous)===JSON.stringify(response)?previous:response);
     return response;
   }, []);
 
@@ -190,6 +195,8 @@ const AdminSupportPanel: React.FC<AdminSupportPanelProps> = ({ onBack }) => {
   }, [messages, selectedTicket?.id]);
 
   const openTicket = async (ticket: Ticket) => {
+    if(sending.current)return;
+    selectedIdRef.current=ticket.id;setNewMessage('');
     // Счётчик гасим сразу в UI — сервер пометит сообщения прочитанными этим же запросом
     setSelectedTicket({ ...ticket, unread_count: 0 });
     setTickets(prev => prev.map(t => (t.id === ticket.id ? { ...t, unread_count: 0 } : t)));
@@ -206,33 +213,16 @@ const AdminSupportPanel: React.FC<AdminSupportPanelProps> = ({ onBack }) => {
   };
 
   const sendMessage = async () => {
-    const text = newMessage.trim();
-    if (!text || !selectedTicket || isSending) return;
-
-    setIsSending(true);
-    // Оптимистично показываем сообщение, чтобы чат не «залипал» на время запроса
-    const optimistic: Message = {
-      id: `tmp_${Date.now()}`,
-      message: text,
-      is_from_user: false,
-      is_read: false,
-      created_at: new Date().toISOString(),
-    };
-    setMessages(prev => [...prev, optimistic]);
-    setNewMessage('');
-
-    try {
-      await api.post(`/admin/support/tickets/${selectedTicket.id}/messages`, { message: text });
-      await loadMessages(selectedTicket.id);
-      loadData({ silent: true });
-    } catch (error) {
-      console.error('Failed to send message:', error);
-      setMessages(prev => prev.filter(m => m.id !== optimistic.id));
-      setNewMessage(text);
-      alert('Не удалось отправить сообщение');
-    } finally {
-      setIsSending(false);
-    }
+    const text=newMessage.trim();
+    if((!text&&!draft.files.length)||!selectedTicket||sending.current)return;
+    sending.current=true;setIsSending(true);draft.setError('');
+    const ticketId=selectedTicket.id;
+    try{
+      await api.support.send({ticketId,admin:true,message:text,files:draft.files,requestId:draft.requestId(text)});
+      setNewMessage('');draft.clear();
+      await loadMessages(ticketId).catch(()=>draft.setError('Отправлено. Не удалось обновить переписку.'));void loadData({silent:true});
+    }catch(error){draft.setError(error instanceof Error?error.message:'Не удалось отправить сообщение.');}
+    finally{sending.current=false;setIsSending(false);}
   };
 
   const changeStatus = async (ticket: Ticket, action: 'close' | 'reopen' | 'assign') => {
@@ -295,6 +285,7 @@ const AdminSupportPanel: React.FC<AdminSupportPanelProps> = ({ onBack }) => {
       <button
         key={ticket.id}
         data-selected={isActive || undefined}
+        disabled={isSending}
         onClick={() => openTicket(ticket)}
         className={`app-card w-full text-left p-3 rounded-xl border transition-colors ${
           isActive
@@ -459,7 +450,8 @@ const AdminSupportPanel: React.FC<AdminSupportPanelProps> = ({ onBack }) => {
                           : 'bg-indigo-600 dark:bg-blue-700 text-white rounded-br-md'
                       }`}
                     >
-                      <p className="text-sm break-words whitespace-pre-wrap leading-relaxed">{msg.message}</p>
+                      <SupportMessageFiles files={msg.attachments} own={!msg.is_from_user}/>
+                      {!!msg.message&&<p className="text-sm break-words whitespace-pre-wrap leading-relaxed">{msg.message}</p>}
                       <p className={`text-[10px] mt-1 text-right ${msg.is_from_user ? 'text-slate-500 dark:text-slate-300' : 'text-indigo-100 dark:text-blue-100'}`}>
                         {new Date(msg.created_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
                         {!msg.is_from_user && (msg.is_read ? ' ✓✓' : ' ✓')}
@@ -479,6 +471,7 @@ const AdminSupportPanel: React.FC<AdminSupportPanelProps> = ({ onBack }) => {
               {QUICK_REPLIES.map((reply, i) => (
                 <button
                   key={i}
+                  disabled={isSending}
                   onClick={() => { setNewMessage(reply); setShowQuickReplies(false); inputRef.current?.focus(); }}
                   className="w-full text-left text-xs p-2 rounded-lg bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-100 dark:border-slate-700"
                 >
@@ -488,8 +481,11 @@ const AdminSupportPanel: React.FC<AdminSupportPanelProps> = ({ onBack }) => {
             </div>
           )}
 
+          <SupportFileDrafts draft={draft} disabled={isSending}/>
           <div className="flex items-end gap-2">
+            <SupportFilePicker draft={draft} disabled={isSending}/>
             <button
+              disabled={isSending}
               onClick={() => setShowQuickReplies(v => !v)}
               className={`p-2.5 rounded-xl border shrink-0 transition-colors ${
                 showQuickReplies
@@ -503,22 +499,25 @@ const AdminSupportPanel: React.FC<AdminSupportPanelProps> = ({ onBack }) => {
             <textarea
               ref={inputRef}
               value={newMessage}
+              disabled={isSending}
+              maxLength={10000}
+              onPaste={draft.onPaste}
               onChange={e => setNewMessage(e.target.value)}
               onKeyDown={e => {
                 // Enter — отправить, Shift+Enter — перенос строки
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   sendMessage();
                 }
               }}
               rows={1}
-              placeholder={isClosed ? 'Тикет закрыт — ответ переоткроет обсуждение' : 'Ответ пользователю... (Enter — отправить)'}
-              className="flex-1 resize-none max-h-32 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 focus:bg-white dark:focus:bg-slate-900"
+              placeholder="Ответ…"
+              className="min-w-0 flex-1 resize-none max-h-32 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 focus:bg-white dark:focus:bg-slate-900"
               style={{ minHeight: '44px' }}
             />
             <button
               onClick={sendMessage}
-              disabled={isSending || !newMessage.trim()}
+              disabled={isSending || (!newMessage.trim()&&!draft.files.length)}
               className="bg-indigo-600 text-white p-2.5 rounded-xl hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center"
               aria-label="Отправить"
             >

@@ -60,6 +60,19 @@ const AdminAIQuality: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      {q?.feedback&&<section className="rounded-2xl border border-slate-100 bg-white p-4 dark:border-slate-700 dark:bg-slate-800">
+        <h3 className="text-sm font-semibold">Оценки ответов · 30 дней</h3>
+        <div className="mt-2 grid grid-cols-1 gap-x-6 sm:grid-cols-2">{q.feedback.ratings.map(r=><div key={r.key} className="flex justify-between py-1 text-sm"><span>{r.label}</span><strong className="tabular-nums">{r.count}</strong></div>)}</div>
+        {q.feedback.checks.map(c=><div className="mt-3 border-t border-slate-200 pt-3 text-sm dark:border-slate-700" key={c.key}>
+          <p>{c.label}</p>
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span>Отрицательных оценок по теме · {c.count}</span>
+            {c.active&&<span className={c.passed?'text-emerald-600':'text-rose-500'}>{c.passed?'Пройдено':'Нужна проверка'} · {when(c.at||null)}</span>}
+            <button type="button" disabled={!!busy} className="rounded-lg px-3 py-2 font-semibold text-violet-700 bg-violet-50 dark:bg-violet-900/50 dark:text-violet-200" onClick={()=>act(c.key,()=>api.adminCheckAiFeedback(c.key))}>{c.active?'Проверить снова':'Одобрить ежедневный тест'}</button>
+          </div>
+        </div>)}
+        <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">После двух жалоб по поддерживаемой теме можно включить проверку на тестовых данных. Переписка в тесты не попадает.</p>
+      </section>}
       {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
 
       <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 p-4">

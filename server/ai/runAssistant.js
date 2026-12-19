@@ -2,9 +2,10 @@
 const { localAuditIntent, auditExplanation } = require('./auditQuestions');
 const { watchlistIntent } = require('./watchlistIntent');
 const { poolQuestionIntent, answerPoolQuestion } = require('./poolQuestions');
+const businessReview = require('./businessReview');
 const createAssistantRunner = ({ pool, assistant, state, subscriptionState, month, conversations = null, audits = null }) => {
 const execute = async ({
-  userId, text = '', history = [], image = null, images = null, audio = null, mode = 'confirm',
+  userId, screen, text = '', history = [], previousReview, previousTurn, image = null, images = null, audio = null, mode = 'confirm',
   signal, onStep, onStream, auditReportId = null, silent = false, channel = 'app', allowWrites = true, verifiedState,
 }) => {
   const st = verifiedState || await state(userId);
@@ -14,9 +15,67 @@ const execute = async ({
   const reject = (status, message, code) => { throw Object.assign(new Error(message), { status, code }); };
   if (!st?.allowedRole) reject(403, 'Агент доступен владельцу аккаунта.');
   if (!st.consent) reject(403, 'Откройте агента в FinUchet и подтвердите согласие на обработку данных.', 'AI_CONSENT_REQUIRED');
-  if (!local && !watchlist && !poolQuestion && st.left <= 0) reject(402, 'Запросы к агенту закончились. Откройте тарифы ИИ в FinUchet.', 'AI_LIMIT');
+  const onlyFree = st.left <= 0;
+  if (!local && !watchlist && !poolQuestion && onlyFree && (!String(text).trim() || image || images?.length || audio || auditReportId)) reject(402, 'Запросы к агенту закончились. Откройте тарифы ИИ в FinUchet.', 'AI_LIMIT');
   const me = (await pool.query('SELECT id, name, role, blocked FROM users WHERE id = $1', [userId])).rows[0];
   if (!me || me.blocked) reject(403, 'Аккаунт недоступен.');
+  const plain=channel==='app' && !image && !images?.length && !audio && !auditReportId && typeof text==='string';
+  const offline=response=>({...response,left:Math.max(0,st.left),modelUsed:false});
+  const disabled=new Set(String(process.env.AI_DISABLED_TOOLS||'').split(',').map(k=>k.trim()));
+  if(plain && assistant.customerOverview){
+    const payment=await require('./paymentTask').handle({text,previousTurn,screen,disabled,userId,pool,assistant,signal,
+      canWrite:async()=>allowWrites && (me.role==='admin'|| !(await subscriptionState(userId)).expired)});
+    if(payment)return offline(payment);
+    const delivery=await require('./contractDelivery').handle({text,previousTurn,screen,mode,disabled,userId,pool,assistant,signal,
+      canWrite:async()=>allowWrites && (me.role==='admin' || !(await subscriptionState(userId)).expired) &&
+        (!assistant.canUseWhatsApp || await assistant.canUseWhatsApp(userId))});
+    if(delivery)return offline(delivery);
+  }
+  const correction=plain&&require('./correctPayment').intent(text);
+  if(correction){
+    if(!allowWrites||disabled.has('correct_payment')||me.role!=='admin'&&(await subscriptionState(userId)).expired)reject(403,'Исправление недоступно.');
+    if(screen)return offline({reply:'Сбросьте выбранный экран и уточните платёж в чате.',actions:[]});
+    return offline(await assistant.prepareCorrection(userId,correction,previousTurn));
+  }
+  const rule=plain && require('./rules').intent(text);
+  if(rule){
+    if(!allowWrites || me.role!=='admin' && (await subscriptionState(userId)).expired)reject(403,'Настройка недоступна.');
+    return {...await assistant.prepareRule(userId,rule,screen),left:Math.max(0,st.left),modelUsed:false};
+  }
+  if(screen && channel==='app') {
+    const reply=(image||images?.length||audio||auditReportId)
+      ? 'Для отправки вложений сбросьте выбранный экран.'
+      : await assistant.screenSummary(userId,screen,String(text).slice(0,4000),scope=>
+          require('./clientDialogue').handle({pool,assistant,userId,text,previous:previousTurn,disabled,scope}));
+    return offline(typeof reply==='string'?{reply,actions:[]}:reply);
+  }
+  if(plain&&/^(?:обновить |покажи )?итоги дня[.!?]*$/iu.test(text.trim())){
+    if(disabled.has('evening_digest'))return offline({reply:'Итоги дня временно отключены.',actions:[]});
+    const report=await require('./evening').build(pool,userId,undefined,assistant.listCommitments?{list:assistant.listCommitments}:undefined);
+    return {reply:report.text,actions:[],left:Math.max(0,st.left),modelUsed:false};
+  }
+  if(plain&&assistant.customerOverview){
+    const dialogue=await require('./clientDialogue').handle({pool,assistant,userId,text,previous:previousTurn,disabled});
+    if(dialogue)return offline(dialogue);
+  }
+  const breakdown=plain&&require('./breakdown').request(text,previousTurn,previousReview);
+  if(breakdown){
+    const result=await require('./breakdown').answer(pool,userId,breakdown,disabled);
+    return offline({...result,...(previousReview&&result.breakdownContext?{reviewContext:{...previousReview,at:Date.now()}}:{})});
+  }
+  const review=plain && businessReview.request(text,previousReview);
+  if(review){
+    if(String(process.env.AI_DISABLED_TOOLS||'').split(',').some(key=>key.trim()==='compare_periods'))
+      return {reply:'Сравнение периодов временно недоступно.',actions:[],left:Math.max(0,st.left),modelUsed:false};
+    return {...await businessReview.answer(pool,userId,review),left:Math.max(0,st.left),modelUsed:false};
+  }
+  if(plain && /^остаток по активным счетам[.!?]*$/iu.test(text.trim())){
+    const {loadBusiness}=require('./adviser'),{table,money}=require('./reportTables');
+    const data=await loadBusiness(pool,userId,['accounts','sales','expenses','retailSales']);
+    const accounts=data.accounts.filter(a=>!a.isArchived);
+    const balances=require('../api/domain').accountBalances(accounts,data.sales,data.expenses,data.retailSales);
+    return {reply:accounts.length?table(['Счёт','Остаток сейчас'],accounts.map(a=>[a.name,money(balances[a.id])])):'Нет активных счетов.',actions:[],left:Math.max(0,st.left),modelUsed:false};
+  }
   if (poolQuestion) {
     onStep?.('Сверяю расчёт общего пула…');
     const reply = await answerPoolQuestion(pool, userId, poolQuestion);
@@ -58,14 +117,20 @@ const execute = async ({
   }
   const alice = channel === 'alice';
   const out = await assistant.reply({
-    user: me, text: String(text).slice(0, 4000), history: !auditContext && Array.isArray(history) ? history : [],
+    previousTurn,screen,
+    rules:alice||auditContext?{}:st.settings.rules||{}, signingSettings:settings?.contractSigning, onlyFree, user: me, text: String(text).slice(0, 4000), history: !auditContext && Array.isArray(history) ? history : [],
     image: alice || auditContext ? null : image, images: alice || auditContext ? null : images, audio: alice || auditContext ? null : audio,
     mode: alice ? 'confirm' : mode === 'auto' ? 'auto' : 'confirm',
-    channel, preferences: st.settings.preferences || '', autoLimit: st.settings.autoLimit, companyName: settings?.companyName || '',
+    channel, preferences: [st.settings.preferences, !alice&&st.settings.rules?.short?'Отвечай кратко. Сохраняй суммы, даты, предупреждения и результаты действий.':''].filter(Boolean).join(' '), autoLimit: st.settings.autoLimit, companyName: settings?.companyName || '',
     analysisOnly: !!auditContext, auditContext,
     readOnly: !allowWrites || (me.role !== 'admin' && !!(await subscriptionState(userId)).expired),
     signal, onStep, onStream, silent,
   });
+  if(out.limitReached) reject(402, 'Лимит ИИ исчерпан. «Мой день» и быстрые отчёты остаются доступны.', 'AI_LIMIT');
+  if(out.modelUsed===false && !audio && !image && !images?.length) {
+    const {usage,...response}=out;
+    return {...response,left:Math.max(0,st.left),actions:(response.actions||[]).map(a=>alice?{...a,auto:false}:a)};
+  }
   const counted = !out.cancelled || (out.usage?.completion || 0) > 0;
   await pool.query(
     `INSERT INTO ai_assistant_usage (user_id, month, requests, prompt_tokens, completion_tokens, cost_usd, cached_tokens)
@@ -78,6 +143,11 @@ const execute = async ({
     [userId, month(), out.usage?.prompt || 0, out.usage?.completion || 0, out.usage?.cost || 0, counted ? 1 : 0, out.usage?.cached || 0]);
   if (st.trial && counted) await pool.query('UPDATE users SET ai_trial_used = ai_trial_used + 1 WHERE id = $1', [userId]);
   return {
+    ...(out.paymentSelection ? {paymentSelection:out.paymentSelection} : {}),
+    ...(out.paymentTask ? {paymentTask:out.paymentTask} : {}),
+    ...(out.documentContext ? {documentContext:out.documentContext} : {}),
+    ...(out.documentStatusContext ? {documentStatusContext:out.documentStatusContext} : {}),
+    ...(out.clientContext ? {clientContext:out.clientContext} : {}),
     ...(out.reportContext ? {reportContext:out.reportContext} : {}),
     ...(out.responseOutcome ? {responseOutcome:out.responseOutcome} : {}),
     ...(out.workContext ? {workContext:out.workContext} : {}),

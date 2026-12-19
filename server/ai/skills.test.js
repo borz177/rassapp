@@ -47,7 +47,7 @@ test('умения: реструктуризация, досрочное пог�
     await admin.query(`CREATE SCHEMA ${schema}`);
     pool = new Pool({ connectionString: url, options: `-c search_path=${schema}` });
     await pool.query('CREATE TABLE data_items(id text PRIMARY KEY,user_id text,type text,data jsonb,updated_at timestamptz DEFAULT NOW())');
-    await pool.query('CREATE TABLE users(id text PRIMARY KEY,role text,manager_id text,subscription jsonb,whatsapp_settings jsonb)');
+    await pool.query('CREATE TABLE users(id text PRIMARY KEY,role text,manager_id text,subscription jsonb,whatsapp_settings jsonb,ai_settings jsonb,ai_consent_at timestamptz DEFAULT NOW(),blocked boolean DEFAULT false)');
     await pool.query('CREATE TABLE api_idempotency(user_id text,key text,endpoint text,request_hash text,status int,response jsonb,PRIMARY KEY(user_id,key))');
     await pool.query(`INSERT INTO users(id,role,whatsapp_settings) VALUES('owner','manager','{"enabled":true}')`);
 
@@ -75,6 +75,12 @@ test('умения: реструктуризация, досрочное пог�
     const sent = [];
     const atomic = require('../api/atomicWrites').createAtomicWrites(pool);
     app = express(); app.use(express.json());
+    const previews=[];
+    app.post('/api/integrations/whatsapp/send-reminder-all',(req,res)=>{
+      previews.push(req.body.agentPreview);
+      if(previews.length===1)return res.status(409).json({code:'AUDIENCE_CHANGED'});
+      res.json({results:{queued:1,sent:0,failed:0,uncertain:0}});
+    });
     app.post('/api/integrations/whatsapp/send-reminder', (req, res) => { sent.push(req.body); res.json({ success: true }); });
     app.use('/api/v1', (req, res, next) => {
       const sub = jwt.verify(String(req.get('authorization') || '').replace(/^Bearer fu_agent_/, ''), secret).sub;
@@ -89,8 +95,89 @@ test('умения: реструктуризация, досрочное пог�
     const assistant = createAssistant({ pool, jwt, jwtSecret: secret, port: server.address().port,
       checkFeatureAccess: async (_, key) => ({ allowed: key !== 'shop' || shop }) });
     const user = { id: 'owner', name: 'Владелец' };
+    const scope={kind:'sales',id:'r',customerId:'cust'};
+    assert.match(await assistant.screenSummary('owner',scope,'Показать сводку'),/iPhone 16/);
+    assert.match(await assistant.screenSummary('owner',{kind:'customers',id:'cust'},'Долг'),/Иванов/);
+    assert.match(await assistant.screenSummary('owner',{...scope,customerId:'other'},'Долг'),/недоступна/);
+    assert.match(await assistant.screenSummary('other',scope,'Долг'),/недоступна/);
+    assert.match(await assistant.screenSummary('owner',scope,'Запиши 1000'),/не выполнено/);
+    assert.match(await assistant.screenSummary('owner',{kind:'products',id:'p1'},'Остаток'),/Чехол/);
+    const free=await assistant.reply({user,text:'Расчёт капитала',onlyFree:true,silent:true});
+    assert.equal(free.modelUsed,false);
+    assert.equal((await assistant.reply({user,text:'Сочини стих',onlyFree:true,silent:true})).limitReached,true);
+    await require('./conversations').createConversations(pool).ready();
+    await assistant.actionStore.ready();
+    await require('./clientActions').createClientActions(pool).ready();
+    assert.equal((await require('./activity').weeklyActivity(pool)).completed,0);
+    // Правила сохраняются только после подтверждения владельцем. Проверяем на той же БД, что и очередь.
+    {
+      const {intent,createRuleMonitor}=require('./rules');
+      const settings=async()=> (await pool.query("SELECT ai_settings FROM users WHERE id='owner'")).rows[0].ai_settings;
+      const proposal=await assistant.prepareRule('owner',intent('Запомни наценку 30%'));
+      const id=proposal.actions[0].id;
+      assert.equal(await settings(),null);
+      assert.equal((await assistant.confirmAction('other',id)).ok,false);
+      assert.equal((await assistant.confirmAction('owner',id)).ok,true);
+      assert.equal((await settings()).rules.markup,30);
+      assert.match((await assistant.prepareRule('owner',intent('Мои правила'))).reply,/30%/);
+      assert.equal((await assistant.prepareRule('owner',intent('Напомни проверить оплату Иванова завтра'))).actions.length,0);
+      const watch=await assistant.prepareRule('owner',intent('Следи за этим договором'),scope);
+      assert.equal((await assistant.confirmAction('owner',watch.actions[0].id)).ok,true);
+      assert.equal((await settings()).agentWatches[0].saleId,'r');
+      const events=[];
+      const monitor=createRuleMonitor({pool,allowed:()=>true,createNotification:async(...args)=>events.push(args)});
+      await monitor.tick(new Date(today+'T15:00Z'));
+      assert.equal(events.length,0);
+      assert.equal((await settings()).agentWatches[0].finished,undefined);
+      await pool.query("UPDATE users SET ai_settings=jsonb_set(ai_settings,'{rules,minCash}','1000000000'::jsonb) WHERE id='owner'");
+      await monitor.tick(new Date(today+'T15:00Z'));
+      await monitor.tick(new Date(today+'T16:00Z'));
+      assert.equal(events.length,1);
+      assert.deepEqual(events[0].slice(0,3),['owner','AI_DIGEST','Касса ниже минимума']);
+      await pool.query("UPDATE users SET ai_settings=NULL WHERE id='owner'");
+    }
+    const synthetic={userId:'owner',tool:'create_customer',args:{name:'Тест',passportNumber:'456789',passportSeries:'1234',address:'ADDRESS_SECRET'},summary:'Тест; паспорт 1234 456789; ADDRESS_SECRET'};
+    await assistant.actionStore.prepare('private_case',synthetic);
+    const persisted=(await pool.query("SELECT payload FROM ai_actions WHERE id='private_case'")).rows[0];
+    assert.doesNotMatch(JSON.stringify(persisted),/ADDRESS_SECRET|456789/);
+    assert.equal((await assistant.actionStore.get('owner','private_case')).payload.args.passportNumber,'456789');
+    assert.equal(await assistant.actionStore.get('other','private_case'),undefined);
+    require('./privateDraft').clear('owner');
+    assert.equal((await assistant.confirmAction('owner','private_case')).ok,false);
+    await assistant.cancelAction('owner','private_case');
     const ask = async (text, steps, mode = 'confirm') => { script.push(...steps); return assistant.reply({ user, text, mode, silent: true }); };
     const row = async (type, id) => (await pool.query('SELECT data FROM data_items WHERE type=$1 AND id=$2', [type, id])).rows[0]?.data;
+
+    {
+      script.push({tool:'prepare_contract',args:{customerId:'cust',productName:'iPhone 15',buyPrice:92300}},{content:'Черновик готов.'});
+      const draft=await assistant.reply({user,text:'Оформи Иванову айфон 15 закуп 92300',rules:{term:6,markup:30,accountId:'acc'},mode:'auto',silent:true});
+      const form=draft.actions.find(a=>a.kind==='contract_form');
+      assert.ok(form,draft.reply);
+      assert.equal(form.auto,false);
+      assert.equal(form.review,true);
+      assert.equal(form.draft.months,6);
+      assert.equal(form.draft.markupPercent,30);
+      assert.equal(form.facts.contracts,2);
+    }
+
+    {
+      const clients=require('./clientActions').createClientActions(pool);
+      const conversations=require('./conversations').createConversations(pool);
+      const payment={userId:'owner',tool:'create_payment',args:{contractId:'r',amount:300},summary:'Тест'};
+      await assistant.actionStore.prepare('test-pay',payment);
+      const receipt={id:'test-receipt',kind:'send_doc',doc:'receipt',saleId:'r',dependsOn:'test-pay'};
+      await conversations.run({userId:'owner',requestId:'test-steps',text:'Тест шагов'},async()=>({reply:'Проверка',actions:[receipt,{...receipt,id:'other-sale',saleId:'q'},{...receipt,id:'stale-receipt'}]}));
+      await assert.rejects(clients.claim('owner','test-receipt'),/подтверждённый/);
+      await assistant.actionStore.run('owner','test-pay',async()=>({ok:true,text:'Тест'}));
+      await assert.rejects(clients.claim('owner','other-sale'),/подтверждённый/);
+      assert.equal((await clients.claim('owner','test-receipt')).claimed,true);
+      assert.equal((await clients.claim('owner','test-receipt')).claimed,false);
+      await clients.finish('owner','test-receipt',{ok:true});
+      await pool.query("UPDATE data_items SET data=data||'{\"testChange\":true}' WHERE user_id='owner' AND id='r'");
+      await assert.rejects(clients.claim('owner','stale-receipt'),/договор изменился/);
+      await pool.query("UPDATE data_items SET data=data-'testChange' WHERE user_id='owner' AND id='r'");
+      await conversations.clear('owner');
+    }
 
     // 1. Реструктуризация: карточка без пометки «отменить нельзя», по нажатию — новый график, отмена — прежний
     const start = c.addDays(today, 10);
@@ -230,15 +317,61 @@ test('умения: реструктуризация, досрочное пог�
     await pool.query('INSERT INTO data_items(id,user_id,type,data) VALUES($1,$2,$3,$4)', ['cust2', 'owner', 'customers', JSON.stringify({ id: 'cust2', name: 'Петров Пётр', phone: '79001112233' })]);
     await pool.query('INSERT INTO data_items(id,user_id,type,data) VALUES($1,$2,$3,$4)', ['p2', 'owner', 'sales', JSON.stringify({ ...sale('p2', { first: -10 }), customerId: 'cust2', productName: 'Холодильник' })]);
     const dump = async () => (await pool.query("SELECT id, data FROM data_items WHERE type='sales' ORDER BY id")).rows.map(x => JSON.stringify(x)).join('\n');
+    const bulk=await ask('Напомни всем с просрочкой',[{tool:'remind_all_overdue',args:{}},{content:'Подтвердите список.'}],'auto');
+    const preview=bulk.actions.find(a=>a.tool==='remind_all_overdue');
+    assert.ok(preview?.recipients?.length);
+    assert.equal(previews.length,0);
+    const changed=await assistant.confirmAction('owner',preview.id);
+    assert.equal(changed.ok,false);
+    assert.equal(changed.replacement.kind,'confirm');
+    assert.notEqual(changed.replacement.id,preview.id);
+    assert.equal((await assistant.confirmAction('owner',preview.id)).ok,false);
+    assert.equal(previews.length,1);
+    const queued=await assistant.confirmAction('owner',changed.replacement.id);
+    assert.ok(queued.ok&&queued.queued);
+    assert.equal(previews.length,2);
+    assert.ok(previews.every(Boolean));
     const beforeBatch = await dump();
     script.push({ tool: 'record_payments', args: { payments: [{ customer: 'Петров', amount: 4000 }, { customer: 'Иванов', product: 'айфон', amount: 3000 }] } }, { content: 'Проверьте и нажмите «Подтвердить».' });
     r = await assistant.reply({ user, text: 'Петров 4000, Иванов за айфон 3000', mode: 'auto', silent: true });
     card = r.actions.find(a => a.tool === 'record_payments');
     assert.equal(card?.kind, 'confirm', `пачка всегда ждёт «Подтвердить»: ${lastToolResult().replace(/\n/g, " ").slice(0, 500)}`);
+    // Отказ базы на второй записи не должен оставить первую.
+    await pool.query(`CREATE FUNCTION reject_second_payment() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.id='r' THEN RAISE EXCEPTION 'synthetic batch failure'; END IF; RETURN NEW; END $$;
+      CREATE TRIGGER reject_second_payment BEFORE UPDATE ON data_items FOR EACH ROW EXECUTE FUNCTION reject_second_payment()`);
+    try {
+      assert.equal((await assistant.confirmAction('owner',card.id)).ok,false);
+      assert.equal(await dump(),beforeBatch);
+    } finally { await pool.query('DROP TRIGGER reject_second_payment ON data_items; DROP FUNCTION reject_second_payment()'); }
+    script.push({ tool: 'record_payments', args: { payments: [{ customer: 'Петров', amount: 4000 }, { customer: 'Иванов', product: 'айфон', amount: 3000 }] } }, { content: 'Проверьте и нажмите «Подтвердить».' });
+    r = await assistant.reply({ user, text: 'Петров 4000, Иванов за айфон 3000', mode: 'auto', silent: true });
+    card = r.actions.find(a => a.tool === 'record_payments');
+    assert.equal(card?.kind, 'confirm', `пачка всегда ждёт «Подтвердить»: ${lastToolResult().replace(/\n/g, " ").slice(0, 500)}`);
     assert.match(card.summary, /2 платежа на 7\s000\s₽: Петров Пётр — Холодильник — 4\s000\s₽; Иванов Иван — iPhone 16 — 3\s000\s₽/);
+    const normalFetch=global.fetch;
+    let lost=false;
+    global.fetch=async(url,options)=>{
+      const res=await normalFetch(url,options);
+      if(String(url).endsWith('/payments/agent-batch') && res.ok) {
+        lost=true; await res.text(); throw new Error('synthetic response loss');
+      }
+      return res;
+    };
+    try { assert.equal((await assistant.confirmAction('owner',card.id)).ok,true); }
+    finally {global.fetch=normalFetch;}
+    assert.equal(lost,true);
     assert.equal((await assistant.confirmAction('owner', card.id)).ok, true);
     assert.equal((await row('sales', 'p2')).remainingAmount, 116000);
     assert.equal((await row('sales', 'r')).remainingAmount, 102000);
+    const completedBatch=await dump();
+    await pool.query(`CREATE FUNCTION reject_batch_undo() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.id='r' THEN RAISE EXCEPTION 'synthetic undo failure'; END IF; RETURN NEW; END $$;
+      CREATE TRIGGER reject_batch_undo BEFORE UPDATE ON data_items FOR EACH ROW EXECUTE FUNCTION reject_batch_undo()`);
+    try {
+      assert.equal((await assistant.undoAction('owner',card.id)).ok,false);
+      assert.equal(await dump(),completedBatch);
+    } finally {await pool.query('DROP TRIGGER reject_batch_undo ON data_items; DROP FUNCTION reject_batch_undo()');}
     const undoBatch = await assistant.undoAction('owner', card.id);
     assert.equal(undoBatch.ok, true, undoBatch.text);
     assert.equal(await dump(), beforeBatch.replace(/"updated_at"[^,]*,?/g, ''));
@@ -308,7 +441,39 @@ test('умения: реструктуризация, досрочное пог�
     assert.ok(r.actions.some(a => a.kind === 'confirm' && a.tool === 'create_payment'));
     assert.doesNotMatch(r.reply, /сразу отправлю/);
     assert.match(r.reply, /кнопка «Отправить чек»/);
+    const linkedReceipt=r.actions.find(a=>a.kind==='send_doc');
+    assert.equal(linkedReceipt.dependsOn,r.actions.find(a=>a.tool==='create_payment').id);
+    assert.equal(linkedReceipt.auto,false);
     await assistant.cancelAction('owner', r.actions.find(a => a.tool === 'create_payment').id);
+
+    // Модель ошибается в тысячах, имени или номере договора для чека.
+    for(const [name,amount] of [['Иванов',10],['Петров',10000]]){
+      script.push({tool:'create_payment',args:{contractId:'q',amount}},
+        {tool:'send_document',args:{contractId:'q',kind:'receipt'}},{content:'Уточните данные платежа.'});
+      const blocked=await assistant.reply({user,text:name+' оплатил 10 тысяч по самсунгу и отправь чек',mode:'auto',silent:true});
+      assert.deepEqual(blocked.actions,[],blocked.reply);
+    }
+    script.push({tool:'create_payment',args:{contractId:'q',amount:1000}},
+      {tool:'send_document',args:{contractId:'r',kind:'receipt'}},{content:'Проверьте платёж.'});
+    const guarded=await assistant.reply({user,text:'Иванов оплатил 1000 по самсунгу и отправь чек',mode:'auto',silent:true});
+    assert.equal(guarded.actions[0].kind,'confirm');
+    assert.equal(guarded.actions.length,2);
+    assert.equal(guarded.actions[1].saleId,'q');
+    assert.equal(guarded.actions[1].dependsOn,guarded.actions[0].id);
+    await assistant.cancelAction('owner',guarded.actions[0].id);
+
+    // Даже готовый вызов записи от модели не должен изменять учёт до подтверждения.
+    for (const voice of [true,false]) {
+      const text='Иванов тахана оплатил 1000 по самсунгу';
+      if(voice)script.push({content:text});
+      script.push({ tool:'create_payment',args:{contractId:'q',amount:1000} },{content:'Нажмите «Подтвердить».'});
+      const input=voice?{audio:{data:'AA==',format:'wav'}}:{text};
+      const answer=await assistant.reply({user,...input,mode:'auto',silent:true});
+      const card=answer.actions.find(a=>a.tool==='create_payment');
+      assert.equal(card?.kind,'confirm');
+      assert.ok(!answer.actions.some(a=>a.kind==='done'));
+      await assistant.cancelAction('owner',card.id);
+    }
 
     // Прод 25.10: «закуп 92300, на год по 12300 в месяц, оплата 12 числа» — товар-заглушка не проходит,
     // цена — из ежемесячного платежа, первый платёж — 12-го следующего месяца
@@ -324,6 +489,19 @@ test('умения: реструктуризация, досрочное пог�
     assert.equal(dr?.totalPrice, 147600, JSON.stringify(dr));
     assert.equal(dr.firstPaymentDate, c.addMonthsDay(`${today.slice(0, 8)}01`, 1, 12));
     assert.equal(dr.monthlyPayment, undefined);
+    for (const [fields,signingSettings] of [
+      [{},{autoSendWhatsApp:true}], [{},{manualShareWhatsApp:true}],
+      [{accountId:'missing'}], [{secondGuarantorName:'Петров Пётр'}],
+      [{funding:[{accountId:'acc',amount:90000},{accountId:'another',amount:2300}]}], [{productId:'p1'}],
+    ]){
+      script.push({tool:'prepare_contract',args:{customerId:'cust',productName:'iPhone 15',buyPrice:92300,months:12,monthlyPayment:12300,paymentDay:12,...fields}},{content:'Черновик готов.'});
+      const answer=await assistant.reply({user,text:said+', айфон 15',mode:'auto',signingSettings,silent:true});
+      const a=answer.actions.find(a=>a.kind==='contract_form');
+      assert.equal(a?.auto,false,JSON.stringify(fields));
+      assert.equal(a.review,true);
+      if(fields.funding)assert.deepEqual(a.draft.funding,fields.funding);
+      assert.equal(a.draft.totalPrice,147600);
+    }
     // Наценку не называли, а модель поставила 0 — цена всё равно из платежа × срок
     script.push({ tool: 'prepare_contract', args: { customerId: 'cust', productName: 'iPhone 15', months: 12, monthlyPayment: 12300, paymentDay: 12, markupPercent: 0 } }, { content: 'Черновик готов.' });
     r = await assistant.reply({ user, text: `${said}, айфон 15`, mode: 'confirm', silent: true });

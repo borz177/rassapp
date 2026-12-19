@@ -107,7 +107,7 @@ const onTimeRate = (d) => (d.paymentsDue >= 3 ? 1 - d.paidLate / d.paymentsDue :
  * untilEnd — до последнего платежа по всем договорам («распиши до конца»).
  */
 const MAX_DAYS = 1100;
-const forecast = ({ sales, customers = [], investors = [], today = mskDay(), days = 30, untilEnd = false, month = null, profitFromPaymentsOnly = false }) => {
+const forecast = ({ sales, onScheduled, customers = [], investors = [], today = mskDay(), days = 30, untilEnd = false, month = null, profitFromPaymentsOnly = false }) => {
   const investorIds = new Set(investors.map(i => i.id));
   const contracts = sales.filter(s => isContract(s, investorIds));
   let n = Math.min(Math.max(Math.round(Number(days) || 30), 1), MAX_DAYS);
@@ -159,6 +159,7 @@ const forecast = ({ sales, customers = [], investors = [], today = mskDay(), day
     const margin = domain.profitMargin(s, profitFromPaymentsOnly);
     for (const row of openRows(s)) {
       if (row.day < today || row.day > end) continue;
+      onScheduled?.(s,row);
       count++; total += row.open; realistic += row.open * p; profit += row.open * margin; payers.add(s.customerId);
       const w = weeks.find(x => row.day >= x.from && row.day <= x.to);
       if (w) { w.count++; w.total += row.open; }
@@ -200,7 +201,9 @@ const paidSince = (sale, day) => (sale?.paymentPlan || [])
 
 /** Обещание клиента: kept — внёс, broken — срок прошёл, pending — ждём */
 const promiseStatus = (promise, sale, today = mskDay()) => {
-  const paid = round(paidSince(sale, mskDay(promise.created_at || promise.createdAt)));
+  const prior=new Set(Array.isArray(promise.priorPaymentIds)?promise.priorPaymentIds:[]);
+  const plan=prior.size?{...sale,paymentPlan:(sale.paymentPlan||[]).filter(p=>!prior.has(p.id))}:sale;
+  const paid = round(paidSince(plan, mskDay(promise.created_at || promise.createdAt)));
   const amount = Number(promise.amount) || 0;
   const status = paid + 0.5 >= amount || (sale && !(Number(sale.remainingAmount) > 0)) ? 'kept'
     : promise.due_date < today || promise.dueDate < today ? 'broken' : 'pending';
@@ -228,7 +231,7 @@ const collectionQueue = ({ sales, customers = [], investors = [], promises = [],
     const days = late.length ? daysBetween(late[0].day, today) : 0;
     const c = byId.get(s.customerId) || {};
     const d = customerDiscipline(contracts.filter(x => x.customerId === s.customerId));
-    const last = promises.filter(p => p.sale_id === s.id && p.status !== 'cancelled')
+    const last = promises.filter(p => p.sale_id === s.id && (!p.customer_id||p.customer_id===s.customerId) && p.status !== 'cancelled')
       .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
     const ps = last ? promiseStatus(last, s, today) : null;
     const promise = last && ps.status !== 'kept'
@@ -263,7 +266,7 @@ const promiseDigest = ({ promises, sales, customers = [], today = mskDay() }) =>
   for (const p of promises) {
     if (p.status === 'cancelled') continue;
     const sale = byId.get(p.sale_id);
-    if (!sale) continue;
+    if (!sale || p.customer_id && p.customer_id!==sale.customerId) continue;
     const st = promiseStatus(p, sale, today);
     if (st.status === 'kept') continue;
     if (p.due_date === today) dueToday.push({ name: names.get(sale.customerId), amount: Number(p.amount) - st.paid });

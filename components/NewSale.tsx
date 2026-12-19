@@ -184,6 +184,8 @@ const NewSale: React.FC<NewSaleProps> = ({
     };
 
     const merged = { ...defaultData, ...initialData };
+    delete merged.agentReview;
+    delete merged.agentDraft;
 
     return {
       ...merged,
@@ -193,7 +195,7 @@ const NewSale: React.FC<NewSaleProps> = ({
       buyPrice: initialData.buyPrice || 0,
       downPayment: initialData.downPayment || 0,
       installments: initialData.installments || 3,
-      interestRate: initialData.interestRate || 30,
+      interestRate: initialData.agentDraft ? (initialData.interestRate ?? 30) : (initialData.interestRate || 30),
       stockItems: initialData.stockItems || [],
       startDate: initialData.startDate
         ? inputDateOf(initialData.startDate)
@@ -626,6 +628,12 @@ const impliedOriginalPaymentDate = useMemo(() => {
     // нередактируемым навсегда.
     // Доли проверяем и при заблокированных суммах: сменили основной счёт на один из
     // вторых — без этой проверки доли молча пропали бы
+    if (initialData.agentDraft && (!accounts.some(a=>a.id===formData.accountId&&!a.isArchived)
+      || fundingExtra.some(row=>!accounts.some(a=>a.id===row.accountId&&!a.isArchived))
+      || (fundingExtra.length>0 && !coFundPossible))) {
+      onShowNotification?.('Финансирование','Проверьте доступность счетов и совместного финансирования.','warning');
+      return;
+    }
     if (fundingError) {
       onShowNotification?.('Финансирование', fundingError, 'warning');
       return;
@@ -1081,6 +1089,7 @@ if (mode === 'CASH') {
       )}
 
       <form onSubmit={handleFormSubmit} className="space-y-4">
+        {initialData.agentReview && <p role="status" className="rounded-xl bg-amber-50 dark:bg-amber-950 p-3 text-sm text-amber-800 dark:text-amber-200">{initialData.agentReview}</p>}
         <div className="bg-white dark:bg-slate-800 p-4 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm">
           <div className="flex flex-wrap gap-6">
             <div className="w-40">

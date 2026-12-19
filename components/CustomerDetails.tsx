@@ -1,3 +1,4 @@
+import {useAgentScreen} from '../src/agentScreen';
 import {customerPaymentSchedule} from '../shared/customerPortal.js';
 import {canManageCustomerPortal,customerPortalPlanAllowed} from '../shared/customerPortalAccess.js';
 import {isIOSApp} from '../src/platform';
@@ -93,6 +94,7 @@ const CustomerDetails: React.FC<CustomerDetailsProps> = ({
     useEffect(() => { if (!canWatchlist) setWatchlistOpen(false); }, [canWatchlist]);
     const [activeTab, setActiveTab] = useState<'INFO' | 'INSTALLMENTS' | 'HISTORY'>('INFO');
     const [selectedSaleId, setSelectedSaleId] = useState<string | null>(null);
+  useAgentScreen('CUSTOMER_DETAILS',selectedSaleId ? {kind:'sales',id:selectedSaleId,customerId:customer.id,label:sales.find(s=>s.id===selectedSaleId)?.productName||'Договор'} : {kind:'customers',id:customer.id,label:customer.name});
     const [printError, setPrintError] = useState('');
     const [showEditModal, setShowEditModal] = useState(false);
     const [showDocumentsModal, setShowDocumentsModal] = useState(false);

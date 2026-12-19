@@ -93,6 +93,7 @@ const promiseText = ({ dueToday, broken }) => [
 const buildDigest = (sales, today) => digestText(digestStats(sales, [], today));
 
 module.exports = ({ pool, createNotification, aiTrialRequests, aiPlans }) => {
+  const commitments=require('./promises').createPromises(pool);
   // force — без проверки часа (проверка вручную)
   const tick = async (force = false) => {
     const today = mskDay();
@@ -113,8 +114,7 @@ module.exports = ({ pool, createNotification, aiTrialRequests, aiPlans }) => {
         const stats = digestStats(sales, customers, today, !!settings[0]?.collectedWithoutDownPayment, investors);
         let promised = '';
         try {
-          const { rows: list } = await pool.query(`SELECT sale_id, amount::float AS amount, due_date, status, created_at FROM ai_payment_promises
-            WHERE user_id = $1 AND due_date >= $2 AND due_date <= $3`, [u.id, addDays(today, -1), today]);
+          const list=await commitments.list(u.id);
           promised = promiseText(promiseDigest({ promises: list, sales, customers, today }));
         } catch { /* обещаний ещё не записывали — таблицы нет */ }
         const text = [digestText(stats), promised].filter(Boolean).join(' ') || null;

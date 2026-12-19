@@ -1,3 +1,4 @@
+import {useAgentScreen} from '../src/agentScreen';
 import { isContractSigningEnabled } from '../shared/contractSigning.js';
 import React, { useMemo, useRef, useState, useEffect, lazy, Suspense } from 'react';
 import { useProgressiveList } from '../src/hooks/useProgressiveList';
@@ -538,6 +539,8 @@ const Contracts: React.FC<ContractsProps> = ({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [selectedSaleForInfo, setSelectedSaleForInfo] = useState<Sale | null>(null);
   const [currentMenuSale, setCurrentMenuSale] = useState<Sale | null>(null);
+  const screenSale=selectedSaleForInfo || currentMenuSale;
+  useAgentScreen('CONTRACTS',screenSale ? {kind:'sales',id:screenSale.id,customerId:screenSale.customerId,label:screenSale.productName} : null);
   const [showConfirmRemindAll, setShowConfirmRemindAll] = useState(false);
 const [isSendingAll, setIsSendingAll] = useState(false);
 const [sentStats, setSentStats] = useState<{ sent: number; total: number } | null>(null);

@@ -1261,6 +1261,8 @@ await pool.query(`
   );
 `);
 
+await require('./support/attachments').ensureSupportAttachments(pool);
+
 // Массовые уведомления (broadcast)
 await pool.query(`
   CREATE TABLE IF NOT EXISTS broadcast_messages (
@@ -1915,7 +1917,12 @@ const waTransport = createWaTransport(pool, {
   prepareSigning: (ownerId, requestId) => contractSigningService
     ? contractSigningService.prepareDelivery(ownerId, requestId)
     : Promise.resolve({ retry: 'Сервис подписания ещё не готов' }),
-  onQueueResult: async job => {
+  allowAgentContract: ownerId=>canSendAgentContract(ownerId),
+  onQueueResult: async (job,contractActionId,isReceipt) => {
+    if(contractActionId && job.kind==='document'){
+      const outbox=require('./ai/contractOutbox');
+      await outbox.record(pool,job.user_id,contractActionId,outbox.outcome(job),isReceipt);
+    }
     const connectionProblem = job.state === 'skipped' && job.reason?.startsWith('Green API:');
     if (job.state !== 'unknown' && job.state !== 'failed' && !connectionProblem) return;
     if (connectionProblem) {
@@ -2523,6 +2530,15 @@ app.post('/api/integrations/whatsapp/send-reminder-all', auth, massReminderLimit
           });
         }
       }
+    }
+
+    if(req.body.agentPreview!==undefined){
+      const commitments=await require('./ai/promises').createPromises(pool).list(userId);
+      const selected=require('./ai/reminderAudience').audience(sales,customers,commitments);
+      if(selected.fingerprint!==req.body.agentPreview || !selected.rows.length)
+        return res.status(409).json({code:'AUDIENCE_CHANGED',msg:'Получатели или задолженность изменились. Подготовьте рассылку заново.'});
+      overdueSales.length=0;
+      for(const row of selected.rows)overdueSales.push(row);
     }
 
     // 🔹 5. Отправляем сообщения
@@ -4582,6 +4598,7 @@ const aiMonth = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe
 //  proactiveTips — подсказки агента раз в день в то же время (server/ai/proactive.js).
 const AI_SETTINGS_DEFAULTS = { preferences: '', anomalyAlerts: false, autoLimit: null, morningDigest: false, digestHour: 9, digestWeekdays: false, proactiveTips: false };
 const DIGEST_STAT_KEYS = ['dueCount', 'overdueCount', 'remindable', 'muted'];
+const agentRules=require('./ai/rules');
 const normalizeAiSettings = (raw) => {
   const s = { ...AI_SETTINGS_DEFAULTS, ...(raw && typeof raw === 'object' ? raw : {}) };
   const limit = s.autoLimit === null || s.autoLimit === '' ? null : Math.round(Number(s.autoLimit));
@@ -4589,6 +4606,10 @@ const normalizeAiSettings = (raw) => {
     autoLimit: limit === null || !Number.isFinite(limit) || limit < 0 ? null : Math.min(limit, 100_000_000),
     preferences: String(s.preferences || '').slice(0, 500),
     anomalyAlerts: s.anomalyAlerts === true,
+    rules:agentRules.clean(s.rules),
+    agentWatches:agentRules.watches(s).map(({id,label,finished,result})=>({id,label,finished,result})),
+    eveningDigest: s.eveningDigest === true,
+    eveningHour: require('./ai/evening').hourOf(s.eveningHour),
     morningDigest: s.morningDigest === true,
     digestHour: Number.isInteger(Number(s.digestHour)) && Number(s.digestHour) >= 6 && Number(s.digestHour) <= 22 ? Number(s.digestHour) : 9,
     digestWeekdays: s.digestWeekdays === true,
@@ -4641,6 +4662,9 @@ const aiAssistantState = async (userId) => {
       const p = normalizeAiSettings(u.ai_settings).proactive;
       return p && p.date === new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Moscow' }) ? p : null;
     })(),
+    evening: u.ai_consent_at && aiAgentAllowed(u.role) && u.ai_settings?.eveningDigest===true &&
+      u.ai_settings.eveningReport?.date===new Date().toLocaleDateString('sv-SE',{timeZone:'Europe/Moscow'})
+      ? u.ai_settings.eveningReport : null,
     // Сегодняшняя утренняя сводка — чат покажет её первым сообщением
     digest: (() => {
       const d = normalizeAiSettings(u.ai_settings).digest;
@@ -4657,20 +4681,37 @@ app.use('/api/ai/assistant', auth, (req, res, next) => {
 
 app.put('/api/ai/assistant/settings', auth, async (req, res) => {
   try {
-    const cur = (await pool.query('SELECT ai_settings FROM users WHERE id = $1', [req.user.id])).rows[0]?.ai_settings;
+    const owner=(await pool.query('SELECT ai_settings,ai_consent_at FROM users WHERE id = $1 AND NOT COALESCE(blocked,false)',[req.user.id])).rows[0];
+    if(!owner)return res.status(403).json({msg:'Аккаунт недоступен.'});
+    const cur=owner.ai_settings;
     const body = req.body || {};
     // Неверная сумма не должна молча выключить порог: отказ, прежний остаётся
     if ('autoLimit' in body && body.autoLimit !== null && !(Number.isFinite(Number(body.autoLimit)) && Number(body.autoLimit) >= 0)) {
       return res.status(400).json({ msg: 'Порог — сумма в рублях, не меньше нуля.' });
     }
+    if('eveningHour' in body && body.eveningHour!==require('./ai/evening').hourOf(body.eveningHour))
+      return res.status(400).json({msg:'Выберите час с 17 до 23 по Москве.'});
     if ('digestHour' in body && !(Number.isInteger(Number(body.digestHour)) && Number(body.digestHour) >= 6 && Number(body.digestHour) <= 22)) {
       return res.status(400).json({ msg: 'Время сводки — час с 6 до 22.' });
     }
+    const rules=agentRules.clean(body.rules);
+    if(body.rules!==undefined){
+      if(!owner.ai_consent_at)return res.status(403).json({msg:'Подтвердите согласие в чате.'});
+      if(!body.rules||typeof body.rules!=='object'||Array.isArray(body.rules)||
+        Object.entries(body.rules).some(([k,v])=>v!==false && rules[k]!==v))
+        return res.status(400).json({msg:'Проверьте значения правил.'});
+      if(rules.accountId && !(await pool.query("SELECT 1 FROM data_items WHERE user_id=$1 AND id=$2 AND type='accounts' AND data->>'isArchived' IS DISTINCT FROM 'true'",[req.user.id,rules.accountId])).rowCount)
+        return res.status(409).json({msg:'Выберите доступный счёт.'});
+    }
+    const remove=new Set(Array.isArray(body.removeWatches)?body.removeWatches:[]);
+    const agentWatches=agentRules.watches(cur).filter(w=>!remove.has(w.id));
     const next = normalizeAiSettings({
-      ...normalizeAiSettings(cur),
+      ...normalizeAiSettings(cur),agentWatches,...(body.rules!==undefined?{rules}:{}),
       ...('preferences' in body ? { preferences: String(body.preferences || '').slice(0,500) } : {}),
       ...('anomalyAlerts' in body ? { anomalyAlerts: body.anomalyAlerts === true } : {}),
       ...('autoLimit' in body ? { autoLimit: body.autoLimit } : {}),
+      ...('eveningDigest' in body ? { eveningDigest:body.eveningDigest===true } : {}),
+      ...('eveningHour' in body ? { eveningHour:body.eveningHour } : {}),
       ...('morningDigest' in body ? { morningDigest: body.morningDigest === true } : {}),
       ...('digestHour' in body ? { digestHour: body.digestHour } : {}),
       ...('digestWeekdays' in body ? { digestWeekdays: body.digestWeekdays === true } : {}),
@@ -4678,7 +4719,9 @@ app.put('/api/ai/assistant/settings', auth, async (req, res) => {
     });
     // Время сводки поменяли — сегодняшняя (если ещё не ушла) придёт в новый час;
     // уже ушедшую повторно не шлём (digestSentOn остаётся)
-    await pool.query('UPDATE users SET ai_settings = $1 WHERE id = $2', [JSON.stringify(next), req.user.id]);
+    const saved=await pool.query('UPDATE users SET ai_settings = $1 WHERE id = $2 AND ai_settings IS NOT DISTINCT FROM $3::jsonb',
+      [JSON.stringify({...cur,...next,agentWatches}), req.user.id,cur&&JSON.stringify(cur)]);
+    if(!saved.rowCount)return res.status(409).json({msg:'Настройки изменились. Откройте их заново.'});
     const { digestSentOn, digest, proactiveSentOn, proactive, ...pub } = next;
     res.json({ settings: pub });
   } catch (e) { console.error('AI settings error:', e.message); res.status(500).json({ msg: 'Не удалось сохранить' }); }
@@ -4698,6 +4741,19 @@ app.post('/api/ai/assistant/consent', auth, async (req, res) => {
 });
 
 const aiConversations = require('./ai/conversations').createConversations(pool);
+const answerFeedback=require('./ai/answerFeedback').createFeedback(pool,aiConversations);
+app.put('/api/ai/assistant/feedback',auth,async(req,res)=>{
+  try {
+    if(!await answerFeedback.rate(req.user.id,req.body?.turnId,req.body?.rating))return res.status(400).json({msg:'Этот ответ уже нельзя оценить.'});
+    res.json({ok:true});
+  }catch{res.status(500).json({msg:'Не удалось сохранить оценку.'});}
+});
+app.post('/api/admin/ai/quality/checks/:key',adminAuth,async(req,res)=>{
+  try{
+    if(!await answerFeedback.approve(req.params.key))return res.status(400).json({msg:'Проверка недоступна.'});
+    res.json({ok:true});
+  }catch{res.status(500).json({msg:'Не удалось выполнить проверку.'});}
+});
 const aiClientActions = require('./ai/clientActions').createClientActions(pool);
 const accountingAudits=require('./ai/accountingAuditRoutes').registerAccountingAuditRoutes(app, { pool, auth, allowed: aiAgentAllowed, conversations: aiConversations });
 const { localAuditIntent } = require('./ai/auditQuestions');
@@ -4709,17 +4765,43 @@ const runAssistantTurn = require('./ai/runAssistant').createAssistantRunner({
   subscriptionState: getSubscriptionState, month: aiMonth,
 });
 
+async function canSendAgentContract(userId) {
+  const disabled=String(process.env.AI_DISABLED_TOOLS||'').split(',').map(s=>s.trim());
+  if(disabled.includes('send_document') || disabled.includes('customer_overview'))return false;
+  const row=(await pool.query('SELECT role,blocked,ai_consent_at FROM users WHERE id=$1',[userId])).rows[0];
+  return !!row && !row.blocked && !!row.ai_consent_at && aiAgentAllowed(row.role)
+    && (row.role==='admin' || !(await getSubscriptionState(userId)).expired)
+    && (await checkFeatureAccess(userId,'whatsapp')).allowed;
+}
+
+app.post('/api/ai/assistant/client-actions/:id/contract',auth,waDocumentLimiter,async(req,res)=>{
+  res.set('Cache-Control','private, no-store');
+  try{
+    if(!await canSendAgentContract(req.user.id))return res.status(403).json({msg:'Отправка договора недоступна. Проверьте доступ к WhatsApp.'});
+    const result=await require('./ai/contractOutbox').send({pool,wa:waTransport,userId:req.user.id,
+      id:req.params.id,base64:req.body?.base64,fileName:req.body?.fileName});
+    res.json({result});
+  }catch{
+    res.status(503).json({msg:'Не удалось подтвердить отправку. Проверьте чат клиента перед повтором.'});
+  }
+});
+
 app.post('/api/ai/assistant/client-actions/:id/claim', auth, async (req,res) => {
   try {
     if (req.user.role !== 'admin' && (await getSubscriptionState(req.user.id)).expired) return res.status(403).json({msg:'Изменения недоступны.'});
-    res.json(await aiClientActions.claim(req.user.id,req.params.id));
+    const access=await aiAssistantState(req.user.id);
+    if(!access?.allowedRole || !access.consent)return res.status(403).json({msg:'Доступ к агенту закрыт.'});
+    res.set('Cache-Control','private, no-store');
+    res.json(await aiClientActions.claim(req.user.id,req.params.id,{
+      contractDelivery:req.body?.contractDelivery===1,receiptDelivery:req.body?.receiptDelivery===1,cancelDocument:req.body?.cancelDocument===true,
+    }));
   } catch (e) { res.status(409).json({msg:e.message}); }
 });
 app.post('/api/ai/assistant/client-actions/:id/finish', auth, async (req,res) => {
   try { res.json({ result:await aiClientActions.finish(req.user.id,req.params.id,req.body) }); }
   catch { res.status(503).json({msg:'Не удалось подтвердить результат. Проверьте запись в приложении.'}); }
 });
-const loadMyDay = require('./ai/myDay').createMyDay(pool);
+const loadMyDay = require('./ai/myDay').createMyDay(pool,checkFeatureAccess);
 app.get('/api/ai/assistant/my-day', auth, async (req,res) => {
   res.set('Cache-Control','private, no-store');
   try {
@@ -4742,9 +4824,18 @@ app.get('/api/ai/assistant/history', auth, async (req, res) => {
       const client = clientLedger.get(action.id);
       if (client) {
         if (client.kind === 'contract_form') Object.assign(action,{state:client.status==='done'?'saved':'failed',result:client.result?.text || 'Операция уже начата. Проверьте результат.',saved:client.status==='done'?client.result:undefined});
+        else if(client.status==='cancelled' && client.kind==='send_doc')Object.assign(action,{state:'cancelled'});
+        else if(client.status==='running' && client.kind==='send_doc' && Date.now()-new Date(client.updated_at).getTime()<120000)
+          Object.assign(action,{state:'busy'});
         else Object.assign(action,{state:client.status==='done'?'done':'error',...(client.kind==='send_doc'?{needsReview:client.status!=='done',queued:!!client.result?.queued}:{}),result:client.result?.text || 'Операция уже начата. Проверьте результат.'});
       }
-      const entry = ledger.get(action.id);
+      let entry = ledger.get(action.id);
+      const seen=new Set();
+      while(entry?.result?.replacement && !seen.has(action.id)){
+        seen.add(action.id);
+        Object.assign(action,entry.result.replacement);
+        entry=ledger.get(action.id);
+      }
       if (!entry) continue;
       if (entry.status === 'done') Object.assign(action, { state: 'done', result: entry.result?.text, queued:!!entry.result?.queued, undoable: entry.result?.undoable });
       else if (entry.status === 'undone') Object.assign(action, { state: 'undone', undoResult: entry.undo_result?.text, undoable: false });
@@ -4782,7 +4873,11 @@ app.get('/api/ai/assistant/journal', auth, async (req, res) => {
   catch { res.status(503).json({ msg: 'Не удалось загрузить журнал.' }); }
 });
 
-app.post('/api/ai/assistant/message', auth, async (req, res) => {
+const assistantMessageLimiter = rateLimit({
+  windowMs:60000, max:40, keyGenerator:req=>String(req.user.id),
+  message:{msg:'Слишком много запросов. Повторите через минуту.'}
+});
+app.post('/api/ai/assistant/message', auth, assistantMessageLimiter, async (req, res) => {
   const { text, history, image, audio, mode, requestId, stream, auditReportId } = req.body || {};
   if (auditReportId != null && (typeof auditReportId !== 'string' || auditReportId.length > 120)) return res.status(400).json({ msg: 'Некорректный отчёт.' });
   if (image && !/^data:image\/(jpeg|png|webp);base64,/.test(String(image))) return res.status(400).json({ msg: 'Фото не распознано' });
@@ -4800,14 +4895,14 @@ app.post('/api/ai/assistant/message', auth, async (req, res) => {
     if (!st?.allowedRole) return res.status(403).json({ msg: 'Агент доступен владельцу аккаунта.' });
     if (!st.consent) return res.status(403).json({ code: 'AI_CONSENT_REQUIRED', msg: 'Нужно согласие на обработку данных агентом.' });
     const intentInput = { text, image, images, audio, auditReportId };
-    if (st.left <= 0 && !localAuditIntent(intentInput) && !watchlistIntent(intentInput) && !poolQuestionIntent(intentInput)) return res.status(402).json({ code: 'AI_LIMIT', msg: 'Запросы к агенту закончились.' });
+    if (st.left <= 0 && (!String(text || '').trim() || image || images?.length || audio || auditReportId) && !localAuditIntent(intentInput) && !watchlistIntent(intentInput) && !poolQuestionIntent(intentInput)) return res.status(402).json({ code: 'AI_LIMIT', msg: 'Запросы к агенту закончились.' });
     if (reqKey) aiRunning.set(reqKey, stop);
     if (stream === true) {
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' });
       streaming = true;
     }
     const result = await runAssistantTurn({
-      userId: req.user.id, requestId, auditReportId, sharedHistory: req.body?.sharedHistory === true, text, history, image: images?.[0] || image, images, audio, mode, verifiedState: st, signal: stop.signal,
+      userId: req.user.id, requestId, auditReportId, screen:req.body?.screen, sharedHistory: req.body?.sharedHistory === true, text, history, image: images?.[0] || image, images, audio, mode, verifiedState: st, signal: stop.signal,
       onStep: streaming ? label => send({ step: label }) : null,
       onStream: streaming ? ev => send(ev) : null,
       silent: req.get('x-ai-eval') === '1',
@@ -4897,9 +4992,11 @@ const applyAiPayment = async (paymentId, payment) => {
 
 app.post('/api/ai/assistant/actions/:id/confirm', auth, async (req, res) => {
   try {
+    const access=await aiAssistantState(req.user.id);
+    if(!access?.allowedRole || !access.consent)return res.status(403).json({ok:false,text:'Доступ к агенту закрыт.'});
     const r = await aiAssistant.confirmAction(req.user.id, req.params.id);
-    res.status(r.ok ? 200 : 400).json({ ok: r.ok, text: r.text, undoable: !!r.undoable });
-  } catch (e) { console.error('AI confirm error:', e.message); res.status(500).json({ ok: false, text: 'Не удалось выполнить — попробуйте ещё раз.' }); }
+    res.status(r.ok ? 200 : 400).json({ ok: r.ok, text: r.text, replacement:r.replacement, queued:!!r.queued, undoable: !!r.undoable });
+  } catch (e) { console.error('AI confirm error:', e.message); res.status(500).json({ ok: false, text: 'Результат не подтверждён. Сверьте журнал перед повтором.' }); }
 });
 
 // Админ: расход и доход FinUchetGPT — запросы, токены и стоимость модели по
@@ -4925,9 +5022,12 @@ app.get('/api/admin/ai', adminAuth, async (req, res) => {
       `SELECT to_char(paid_at AT TIME ZONE 'Europe/Moscow', 'YYYY-MM') AS month,
               sum(CASE WHEN plan = ANY($1) THEN amount ELSE ai_addon_amount END)::float AS rub, count(*)::int AS payments
          FROM subscription_payments WHERE (plan = ANY($1) OR ai_addon IS NOT NULL) AND refunded_at IS NULL GROUP BY 1 ORDER BY 1 DESC LIMIT 6`, [Object.keys(AI_PLANS)])).rows;
+    const activity=await Promise.all([aiConversations.ready(),aiAssistant.actionStore.ready(),aiClientActions.ready()])
+      .then(()=>require('./ai/activity').weeklyActivity(pool))
+      .catch(()=>null);
     const now = new Date();
     res.json({
-      month,
+      month, activity,
       users: rows.map(r => {
         const sub = r.ai_subscription && new Date(r.ai_subscription.expiresAt) > now ? r.ai_subscription : null;
         return {
@@ -4945,7 +5045,7 @@ app.get('/api/admin/ai', adminAuth, async (req, res) => {
 
 // Админ: самоулучшение агента — сигналы об ошибках, выводы, ночной разбор (server/ai/quality.js)
 app.get('/api/admin/ai/quality', adminAuth, async (req, res) => {
-  try { res.json(await aiAssistant.quality.report()); }
+  try { res.json({...await aiAssistant.quality.report(),feedback:await answerFeedback.report()}); }
   catch (e) { console.error('admin ai quality:', e.message); res.status(500).json({ msg: 'Не удалось загрузить' }); }
 });
 app.post('/api/admin/ai/quality/review', adminAuth, async (req, res) => {
@@ -7368,146 +7468,7 @@ app.get('/api/support/tickets', auth, async (req, res) => {
   }
 });
 
-// Создать новый тикет
-app.post('/api/support/tickets', auth, async (req, res) => {
-  try {
-    const { subject, message, priority = 'NORMAL' } = req.body;
-    if (!subject?.trim() || !message?.trim()) {
-      return res.status(400).json({ msg: 'Заполните тему и сообщение' });
-    }
-
-    const userId = req.user.id;
-    const ticketId = `ticket_${Date.now()}_${userId}`;
-    const messageId = `msg_${Date.now()}`;
-
-    await pool.query(`
-      INSERT INTO support_tickets (id, user_id, subject, priority)
-      VALUES ($1, $2, $3, $4)
-    `, [ticketId, userId, subject.trim(), priority]);
-
-    await pool.query(`
-      INSERT INTO support_messages (id, ticket_id, user_id, message, is_from_user)
-      VALUES ($1, $2, $3, $4, TRUE)
-    `, [messageId, ticketId, userId, message.trim()]);
-
-    const senderResult = await pool.query(`SELECT name FROM users WHERE id = $1`, [userId]);
-    const senderName = senderResult.rows[0]?.name || 'Пользователь';
-    await notifyAdminsOfSupportMessage(
-      userId,
-      'Новое обращение в поддержку',
-      `${senderName}: ${subject.trim()}`,
-      { ticketId }
-    );
-
-    res.json({ success: true, ticketId });
-  } catch (err) {
-    console.error('Create ticket error:', err);
-    res.status(500).json({ msg: 'Server error' });
-  }
-});
-
-// 🔥 ОТПРАВИТЬ СООБЩЕНИЕ В ТИКЕТ (ИСПРАВЛЕНО!)
-app.post('/api/support/tickets/:ticketId/messages', auth, async (req, res) => {
-  try {
-    const { ticketId } = req.params;
-    const { message } = req.body;
-    const userId = req.user.id;
-    const userRole = req.user.role;
-
-    if (!message?.trim()) {
-      return res.status(400).json({ msg: 'Сообщение не может быть пустым' });
-    }
-
-    // 🔹 Проверка доступа: админ — ко всем, пользователь — только к своим
-    let ticketResult;
-    if (userRole === 'admin') {
-      ticketResult = await pool.query(`SELECT * FROM support_tickets WHERE id = $1`, [ticketId]);
-    } else {
-      ticketResult = await pool.query(`SELECT * FROM support_tickets WHERE id = $1 AND user_id = $2`, [ticketId, userId]);
-    }
-
-    if (ticketResult.rows.length === 0) {
-      return res.status(403).json({ msg: 'Доступ запрещён' });
-    }
-
-    const ticket = ticketResult.rows[0];
-    if (ticket.status === 'CLOSED' && userRole !== 'admin') {
-      return res.status(400).json({ msg: 'Тикет закрыт' });
-    }
-
-    const messageId = `msg_${Date.now()}`;
-    const isFromUser = userRole !== 'admin';
-
-    await pool.query(`
-      INSERT INTO support_messages (id, ticket_id, user_id, message, is_from_user)
-      VALUES ($1, $2, $3, $4, $5)
-    `, [messageId, ticketId, userId, message.trim(), isFromUser]);
-
-    await pool.query(`UPDATE support_tickets SET updated_at = NOW() WHERE id = $1`, [ticketId]);
-
-    if (isFromUser) {
-      const senderResult = await pool.query(`SELECT name FROM users WHERE id = $1`, [userId]);
-      const senderName = senderResult.rows[0]?.name || 'Пользователь';
-      const preview = message.trim().length > 120 ? `${message.trim().slice(0, 120)}…` : message.trim();
-      await notifyAdminsOfSupportMessage(
-        userId,
-        'Новое сообщение в поддержке',
-        `${senderName} (${ticket.subject}): ${preview}`,
-        { ticketId }
-      );
-    }
-
-    res.json({ success: true, messageId });
-  } catch (err) {
-    console.error('Send message error:', err);
-    res.status(500).json({ msg: 'Server error' });
-  }
-});
-
-// Получить сообщения тикета
-app.get('/api/support/tickets/:ticketId/messages', auth, async (req, res) => {
-  try {
-    const { ticketId } = req.params;
-    const userId = req.user.id;
-    const userRole = req.user.role;
-
-    // Проверка доступа
-    let ticketResult;
-    if (userRole === 'admin') {
-      ticketResult = await pool.query(`SELECT * FROM support_tickets WHERE id = $1`, [ticketId]);
-    } else {
-      ticketResult = await pool.query(`SELECT * FROM support_tickets WHERE id = $1 AND user_id = $2`, [ticketId, userId]);
-    }
-
-    if (ticketResult.rows.length === 0) {
-      return res.status(403).json({ msg: 'Доступ запрещён' });
-    }
-
-    const messagesResult = await pool.query(`
-      SELECT * FROM support_messages WHERE ticket_id = $1 ORDER BY created_at ASC
-    `, [ticketId]);
-
-    // 🔹 Помечаем прочитанными сообщения, адресованные ИМЕННО ТОМУ, кто открыл тикет.
-    //    Раньше ветки для админа не было вообще — из-за этого сообщения клиента навсегда
-    //    оставались непрочитанными и счётчик в админ-панели не сбрасывался при открытии.
-    if (userRole === 'admin') {
-      await pool.query(`
-        UPDATE support_messages SET is_read = TRUE
-        WHERE ticket_id = $1 AND is_from_user = TRUE AND is_read = FALSE
-      `, [ticketId]);
-    } else {
-      await pool.query(`
-        UPDATE support_messages SET is_read = TRUE
-        WHERE ticket_id = $1 AND is_from_user = FALSE AND is_read = FALSE
-      `, [ticketId]);
-    }
-
-    res.json(messagesResult.rows);
-  } catch (err) {
-    console.error('Get messages error:', err);
-    res.status(500).json({ msg: 'Server error' });
-  }
-});
+require('./support/attachments').registerSupportAttachments(app, {pool,auth,adminAuth,notifyAdmins:notifyAdminsOfSupportMessage});
 
 // Закрыть тикет (пользователь или админ)
 app.patch('/api/support/tickets/:ticketId/close', auth, async (req, res) => {
@@ -7959,7 +7920,7 @@ app.get('/api/admin/support/tickets', adminAuth, async (req, res) => {
         (SELECT COUNT(*) FROM support_messages
          WHERE ticket_id = st.id AND is_from_user = TRUE AND is_read = FALSE) as unread_count,
         (SELECT COUNT(*) FROM support_messages WHERE ticket_id = st.id) as messages_count,
-        (SELECT message FROM support_messages WHERE ticket_id = st.id
+        (SELECT COALESCE(NULLIF(message,''),'Вложение') FROM support_messages WHERE ticket_id = st.id
          ORDER BY created_at DESC LIMIT 1) as last_message,
         (SELECT is_from_user FROM support_messages WHERE ticket_id = st.id
          ORDER BY created_at DESC LIMIT 1) as last_message_from_user,
@@ -7985,38 +7946,6 @@ app.get('/api/admin/support/tickets', adminAuth, async (req, res) => {
     res.json(result.rows);
   } catch (err) {
     console.error('Admin tickets error:', err);
-    res.status(500).json({ msg: 'Server error' });
-  }
-});
-
-// Админ отвечает в тикет
-app.post('/api/admin/support/tickets/:ticketId/messages', adminAuth, async (req, res) => {
-  try {
-    const { ticketId } = req.params;
-    const { message } = req.body;
-    if (!message?.trim()) return res.status(400).json({ msg: 'Сообщение не может быть пустым' });
-
-    const ticketResult = await pool.query(`SELECT * FROM support_tickets WHERE id = $1`, [ticketId]);
-    if (ticketResult.rows.length === 0) return res.status(404).json({ msg: 'Тикет не найден' });
-
-    const messageId = `msg_${Date.now()}`;
-    await pool.query(`
-      INSERT INTO support_messages (id, ticket_id, user_id, message, is_from_user)
-      VALUES ($1, $2, $3, $4, FALSE)
-    `, [messageId, ticketId, req.user.id, message.trim()]);
-
-    // 🔹 Ответ админа = тикет в работе + закрепляется за ответившим (если ещё ничей).
-    //    Раньше приходилось отдельно жать «Назначить», иначе тикет навсегда висел в OPEN.
-    await pool.query(`
-      UPDATE support_tickets
-      SET updated_at = NOW(),
-          status = CASE WHEN status = 'OPEN' THEN 'IN_PROGRESS' ELSE status END,
-          assigned_admin_id = COALESCE(assigned_admin_id, $2)
-      WHERE id = $1
-    `, [ticketId, req.user.id]);
-    res.json({ success: true, messageId });
-  } catch (err) {
-    console.error('Admin message error:', err);
     res.status(500).json({ msg: 'Server error' });
   }
 });
@@ -8500,7 +8429,10 @@ backupModule.startScheduler();
 require('./subscription-reminders')({ pool, sendEmail }).start();
 require('./pools/scheduler').createPoolScheduler({pool,service:poolAccountingService,onError:(id,message)=>console.error('Pool accounting:',id,message)}).start();
 // Утренняя сводка FinUchetGPT (настройки агента → «Утренняя сводка»)
+answerFeedback.start();
+agentRules.createRuleMonitor({pool,createNotification,allowed:aiAgentAllowed}).start();
 require('./ai/monitor').createMonitor({ pool, createNotification, allowed: aiAgentAllowed }).start();
+require('./ai/evening').createEvening({pool,allowed:aiAgentAllowed,createNotification,aiPlans:AI_PLANS,aiTrialRequests:AI_TRIAL_REQUESTS}).start();
 require('./ai/digest')({ pool, createNotification, aiTrialRequests: AI_TRIAL_REQUESTS, aiPlans: AI_PLANS }).start();
 require('./ai/proactive')({ pool, createNotification, aiTrialRequests: AI_TRIAL_REQUESTS, aiPlans: AI_PLANS, checkFeatureAccess }).start();
 

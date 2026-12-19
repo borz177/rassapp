@@ -64,9 +64,13 @@ const overdueOn = (sale, day) => {
 
 const periodStats = ({ contracts, moneyContracts, expenses, period, withoutDownPayment }) => {
   let collected = 0, profit = 0;
-  const paidBy = new Map();
+  const paidBy = new Map(), profitBy=new Map();
   for (const s of moneyContracts) {
-    for (const m of domain.moneyIn(s)) if (inDays(m.date, period)) profit += domain.moneyInProfit(s, m, false);
+    for (const m of domain.moneyIn(s)) if (inDays(m.date, period)){
+      const part=domain.moneyInProfit(s,m,false);
+      profit+=part;
+      profitBy.set(s.customerId,(profitBy.get(s.customerId)||0)+part);
+    }
     for (const m of collectionPayments(s, withoutDownPayment)) {
       if (!inDays(m.actualDate || m.date, period)) continue;
       collected += m.amount;
@@ -89,7 +93,7 @@ const periodStats = ({ contracts, moneyContracts, expenses, period, withoutDownP
     newContracts: { count: fresh.length, total: Math.round(fresh.reduce((n, s) => n + (Number(s.totalAmount) || 0), 0)),
       markup: Math.round(fresh.reduce((n, s) => n + (Number(s.totalAmount) || 0) - (Number(s.buyPrice) || 0), 0)) },
     overdueAtEnd: Math.round(moneyContracts.reduce((n, s) => n + overdueOn(s, period.to), 0)),
-    _byCategory: byCategory, _paidBy: paidBy, _other: other,
+    _byCategory: byCategory, _paidBy: paidBy, _profitBy:profitBy, _other: other,
   };
 };
 
@@ -115,13 +119,17 @@ const comparePeriods = ({ sales, expenses, customers = [], investors = [], witho
   const shifts = [...new Set([...cur._paidBy.keys(), ...prev._paidBy.keys()])]
     .map(id => ({ customer: names.get(id) || 'Клиент', current: Math.round(cur._paidBy.get(id) || 0), previous: Math.round(prev._paidBy.get(id) || 0) }))
     .map(x => ({ ...x, delta: x.current - x.previous })).filter(x => x.delta);
-  const strip = ({ _byCategory, _paidBy, _other, ...x }) => x;
+  const profitChanges=[...new Set([...cur._profitBy.keys(),...prev._profitBy.keys()])].map(id=>{
+    const current=Math.round(cur._profitBy.get(id)||0),previous=Math.round(prev._profitBy.get(id)||0);
+    return {customer:names.get(id)||'Клиент',current,previous,delta:current-previous};
+  }).filter(row=>row.delta).sort((a,b)=>Math.abs(b.delta)-Math.abs(a.delta)).slice(0,5);
+  const strip = ({ _byCategory, _paidBy, _profitBy, _other, ...x }) => x;
   const keys = ['collected', 'profit', 'expenses', 'purchases', 'otherExpenses', 'overdueAtEnd'];
   return {
     current: strip(cur), previous: strip(prev),
     change: { ...Object.fromEntries(keys.map(k => [k, change(cur[k], prev[k])])), newContracts: change(cur.newContracts.count, prev.newContracts.count) },
     drivers: {
-      expenseCategories: categories,
+      profitChanges, expenseCategories: categories,
       biggestExpenses: cur._other.sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0)).slice(0, 3)
         .map(e => ({ title: e.title || e.category || 'Расход', category: e.category || 'Прочее', amount: Math.round(Number(e.amount) || 0), date: mskDay(e.date) })),
       stoppedPaying: { count: stopped.length, total: stopped.reduce((n, x) => n + x.previousPaid, 0), customers: stopped.slice(0, 5) },

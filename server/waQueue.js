@@ -101,7 +101,7 @@ function createWaQueue({ pool, resolveSettings, prepare, deliver, now = Date.now
       if (current.reserved_day) await db.query(`UPDATE wa_sender_state SET last_dispatch_at=NOW() WHERE user_id=$1`, [row.user_id]);
       return current;
     });
-    if (finished && onTerminal) try { await onTerminal(finished); }
+    if (finished && onTerminal) try { await onTerminal(finished, row.payload?.agentContract?.id, row.payload?.agentContract?.boundReceipt===true); }
     catch (e) { console.error('WA notification:', e.code || e.message); }
   }
 

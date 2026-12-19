@@ -1,3 +1,4 @@
+import {clearAgentCache} from '../src/agentPrivacy';
 import type { AuditReport, AuditSource, AccountingAuditRequest } from '../src/accountingAudit';
 import { CalculatorCategory, DownDiscount, User, Sale, Customer, Product, Expense, Account, Investor, Partnership, SubscriptionPlan, AppSettings, WhatsAppSettings, AppNotification, BackupSettings, BackupFrequency, PlanLimits, PartnerRow, PartnerSummary, AdminPayment, PLAN_CONTRACT_LIMITS, ApiKeyInfo, ApiKeyCreated, ApiKeyScope, OAuthConnection, OAuthClientInfo, OAuthClientCreated} from "../types";
 import { offlineStorage, sessionOwnerId } from "./offlineStorage";
@@ -264,6 +265,7 @@ export const SESSION_USER_KEY = 'finuchet_session_user';
 const AUTH_ENDPOINT_RE = /\/auth\/(login|register|verify|resend|reset-password|forgot|send-code)/;
 
 export const loseSession = (message?: string) => {
+  clearAgentCache();
   try {
     const u = JSON.parse(localStorage.getItem('user') || 'null');
     if (u?.id) localStorage.setItem(SESSION_USER_KEY, JSON.stringify({ id: u.id, email: u.email, name: u.name }));
@@ -406,6 +408,7 @@ export interface AdminWhatsAppRow {
 
 /** Админ: самоулучшение агента (GET /api/admin/ai/quality) */
 export interface AdminAiQuality {
+    feedback?:{ratings:{key:string;label:string;count:number}[];checks:{key:string;label:string;count:number;active:boolean;passed?:boolean;at?:string}[]};
     regressionScenarios?: {id:string;title:string;kinds:string[];file:string}[];
     versions?: { id: number; lesson_id: number; action: string; actor: string | null; created_at: string }[];
     kinds: Record<string, string>;
@@ -429,6 +432,7 @@ export interface AdminAiUser {
     autoLimit: number | null; morningDigest: boolean;
 }
 export interface AdminAiReport {
+  activity?:{users:number;returning:number;completed:number;uncertain:number}|null;
     month: string;
     users: AdminAiUser[];
     months: { month: string; requests: number; cost_usd: number; users: number; revenueRub: number; payments: number; prompt_tokens: number; cached_tokens: number }[];
@@ -442,6 +446,28 @@ export interface AdminWhatsAppReport {
 const pendingPoolRequests = new Map<string,string>();
 const latestPoolRevisions = new Map<string,number>();
 export const api = {
+    support: {
+      send: async (input:{ticketId?:string;admin?:boolean;subject?:string;priority?:string;message:string;files:File[];requestId:string}) => {
+        const owner=sessionOwnerId();
+        const path=input.ticketId?`${input.admin?'/admin':''}/support/tickets/${encodeURIComponent(input.ticketId)}/messages`:'/support/tickets';
+        const fields={message:input.message,requestId:input.requestId,...(!input.ticketId?{subject:input.subject,priority:input.priority}:{})};
+        let body:FormData|string;
+        if(input.files.length){const form=new FormData();for(const [key,value] of Object.entries(fields))if(value!=null)form.append(key,value);
+          form.append('fileNames',JSON.stringify(input.files.map(file=>file.name)));input.files.forEach(file=>form.append('files',file));body=form;
+        }else body=JSON.stringify(fields);
+        const res=await fetchWithAuth(API_URL+path,{method:'POST',body,timeout:120000});
+        const data=await res.json().catch(()=>({}));
+        if(!res.ok||!data.success||!data.ticketId||!data.messageId)throw new Error(data.msg||(res.status===413?'Файлы слишком большие.':'Не удалось отправить. Повторите попытку.'));
+        if(sessionOwnerId()!==owner)throw new Error('Аккаунт изменился.');
+        return data as {success:true;ticketId:string;messageId:string};
+      },
+      attachment: async (id:string,signal?:AbortSignal):Promise<Blob> => {
+        const owner=sessionOwnerId();
+        const res=await fetchWithAuth(`${API_URL}/support/attachments/${encodeURIComponent(id)}`,{signal,timeout:45000});
+        if(!res.ok){const data=await res.json().catch(()=>({}));throw new Error(data.msg||'Не удалось загрузить файл.');}
+        const blob=await res.blob();if(sessionOwnerId()!==owner)throw new Error('Аккаунт изменился.');return blob;
+      },
+    },
     noteSellerSignature:async(result:{ownerId:string;signature:AppSettings['sellerSignature'];revision:number})=>{
       if(result.ownerId!==sessionOwnerId())return;
       if(deliveredSellerSignature?.ownerId===result.ownerId&&deliveredSellerSignature.revision>result.revision)return;
@@ -1698,6 +1724,10 @@ export const api = {
         return res.json();
     },
     /** Админ: самоулучшение агента — сигналы, выводы, разбор */
+    adminCheckAiFeedback:async(key:string)=>{
+        const r=await fetchWithAuth(API_URL+'/admin/ai/quality/checks/'+encodeURIComponent(key),{method:'POST'});
+        if(!r.ok)throw new Error('Проверка недоступна');
+    },
     adminGetAiQuality: async (): Promise<AdminAiQuality> => {
         const res = await fetchWithAuth(`${API_URL}/admin/ai/quality`, { timeout: 30000 });
         if (!res.ok) throw new Error('Не удалось загрузить');
@@ -2342,6 +2372,11 @@ export const api = {
 
     /** ИИ-агент (server/ai/assistant.js) */
     aiAssistant: {
+      rate:async(turnId:string,rating:string|null)=>{
+        const r=await fetchWithAuth(API_URL+'/ai/assistant/feedback',{method:'PUT',body:JSON.stringify({turnId,rating})});
+        if(!r.ok)throw new Error('Не удалось сохранить оценку.');
+      },
+      ensureSynced: requireSyncedAccountingAudit,
       myDay: async () => {
         await requireSyncedAccountingAudit();
         const res=await fetchWithAuth(`${API_URL}/ai/assistant/my-day`,{cache:'no-store'});
@@ -2382,15 +2417,31 @@ export const api = {
         },
       },
 
-      claimClientAction: async (id: string): Promise<{claimed:boolean;result?:any}> => {
-        const res = await fetchWithAuth(`${API_URL}/ai/assistant/client-actions/${encodeURIComponent(id)}/claim`,{method:'POST'});
+      claimClientAction: async (id: string, cancelDocument = false): Promise<{claimed:boolean;result?:any;document?:{sale:Sale;customer:Customer}}> => {
+        await requireSyncedAccountingAudit();
+        const res = await fetchWithAuth(`${API_URL}/ai/assistant/client-actions/${encodeURIComponent(id)}/claim`,{method:'POST',body:JSON.stringify({contractDelivery:1,receiptDelivery:1,cancelDocument})});
         const body=await res.json(); if (!res.ok) throw new Error(body.msg || 'Действие недоступно'); return body;
+      },
+      sendContractDocument: async (id: string, fileName: string, blob: Blob) => {
+        const base64 = await blobToBase64(blob);
+        try {
+          const res = await fetchWithAuth(`${API_URL}/ai/assistant/client-actions/${encodeURIComponent(id)}/contract`, {
+            method:'POST', body:JSON.stringify({base64,fileName}), timeout:90000,
+          });
+          const body = await res.json();
+          if(res.ok && typeof body.result?.ok==='boolean' && typeof body.result.text==='string')return {...body.result,recorded:true};
+          if(res.status===403 || res.status===429)return {ok:false,refused:res.status,text:res.status===429
+            ? 'Документ не отправлен. Достигнут лимит отправки. Повторите запрос позже.'
+            : 'Документ не отправлен. Проверьте доступ к WhatsApp.'};
+        } catch { /* запоздалый ответ не означает отказ WhatsApp */ }
+        return {ok:false,uncertain:true,recorded:true,text:'Не удалось подтвердить отправку. Проверьте чат клиента перед повтором.'};
       },
       finishClientAction: async (id: string, result: any): Promise<any> => {
         const res = await fetchWithAuth(`${API_URL}/ai/assistant/client-actions/${encodeURIComponent(id)}/finish`,{method:'POST',body:JSON.stringify(result)});
         const body=await res.json(); if (!res.ok) throw new Error(body.msg || 'Проверьте результат операции'); return body.result;
       },
       previewStatement: async (csv: string): Promise<{ rows: any[] }> => {
+        await requireSyncedAccountingAudit();
         const res = await fetchWithAuth(`${API_URL}/ai/assistant/statement/preview`, { method: 'POST', body: JSON.stringify({ csv }) });
         const result = await res.json();
         if (!res.ok) throw new Error(result.msg || 'Не удалось проверить выписку');
@@ -2434,12 +2485,13 @@ export const api = {
        * отвечает потоком строк JSON (NDJSON), итог — в последней строке.
        */
       message: async (
-        body: { text?: string; history?: { role: string; text: string; image?: string }[]; image?: string; images?: string[]; audio?: { data: string; format: string }; mode?: 'auto' | 'confirm'; requestId?: string; sharedHistory?: boolean; auditReportId?: string },
+        body: { screen?:Omit<import('../src/agentScreen').AgentScreen,'label'>; text?: string; history?: { role: string; text: string; image?: string }[]; image?: string; images?: string[]; audio?: { data: string; format: string }; mode?: 'auto' | 'confirm'; requestId?: string; sharedHistory?: boolean; auditReportId?: string },
         signal?: AbortSignal,
         onStep?: (label: string) => void,
         /** Текст ответа по мере появления: кусок; null — начать заново */
         onDelta?: (piece: string | null) => void,
       ): Promise<{ reply: string; actions: any[]; left: number; reportContext?: {account:string;period:string;metric:string;investor?:string}; cancelled?: boolean; heard?: string; focus?: AIConversationFocus | null }> => {
+        await requireSyncedAccountingAudit();
         const res = await fetchWithAuth(`${API_URL}/ai/assistant/message`, {
           method: 'POST', body: JSON.stringify(onStep ? { ...body, stream: true } : body), timeout: 200000, signal,
         });
@@ -2470,17 +2522,19 @@ export const api = {
         if (!res.ok) throw Object.assign(new Error(data.msg || 'Агент не ответил'), { code: data.code });
         return data;
       },
-      confirm: async (id: string): Promise<{ ok: boolean; text: string; queued?: boolean; undoable?: boolean }> => {
+      confirm: async (id: string): Promise<{ ok: boolean; text: string; replacement?: import('../components/AIActionCard').AIAction; queued?: boolean; undoable?: boolean }> => {
+        await requireSyncedAccountingAudit();
         const res = await fetchWithAuth(`${API_URL}/ai/assistant/actions/${encodeURIComponent(id)}/confirm`, { method: 'POST', timeout: 60000 });
         return res.json().catch(() => ({ ok: false, text: 'Не удалось выполнить' }));
       },
       /** «Отменить» выполненное действие (в течение 30 минут) */
       undo: async (id: string): Promise<{ ok: boolean; text: string }> => {
+        await requireSyncedAccountingAudit();
         const res = await fetchWithAuth(`${API_URL}/ai/assistant/actions/${encodeURIComponent(id)}/undo`, { method: 'POST', timeout: 60000 });
         return res.json().catch(() => ({ ok: false, text: 'Не удалось отменить' }));
       },
       /** Настройки агента (порог «Авто», утренняя сводка, подсказки) */
-      saveSettings: async (patch: { preferences?: string; anomalyAlerts?: boolean; autoLimit?: number | null; morningDigest?: boolean; digestHour?: number; digestWeekdays?: boolean; proactiveTips?: boolean }): Promise<{ settings: { preferences?: string; anomalyAlerts?: boolean; autoLimit: number | null; morningDigest: boolean; digestHour?: number; digestWeekdays?: boolean; proactiveTips?: boolean } }> => {
+      saveSettings: async (patch: { rules?:import('../components/AIAssistantSettings').AgentRules; removeWatches?:string[]; preferences?: string; anomalyAlerts?: boolean; autoLimit?: number | null; morningDigest?: boolean; eveningDigest?:boolean; eveningHour?:number; digestHour?: number; digestWeekdays?: boolean; proactiveTips?: boolean }): Promise<{ settings: { preferences?: string; anomalyAlerts?: boolean; autoLimit: number | null; morningDigest: boolean; digestHour?: number; digestWeekdays?: boolean; proactiveTips?: boolean } }> => {
         const res = await fetchWithAuth(`${API_URL}/ai/assistant/settings`, { method: 'PUT', body: JSON.stringify(patch) });
         if (!res.ok) throw new Error((await res.json().catch(() => null))?.msg || 'Не удалось сохранить');
         return res.json();

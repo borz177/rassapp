@@ -1,3 +1,4 @@
+import {useAgentScreen} from '../src/agentScreen';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { friendlyError } from '../src/friendlyError';
 import { haptics } from '../src/haptics';
@@ -161,6 +162,7 @@ const Warehouse: React.FC<WarehouseProps> = ({
   // Карточка товара и меню его действий — два разных состояния: меню
   // открывается по троеточию и не должно уводить с экрана.
   const [openProductId, setOpenProductId] = useState<string | null>(null);
+  useAgentScreen('WAREHOUSE',openProductId ? {kind:'products',id:openProductId,label:products.find(p=>p.id===openProductId)?.name || 'Товар'} : null);
   // Карточку товара из меню «История» открываем сразу на истории движений
   const [openProductTab, setOpenProductTab] = useState<'INFO' | 'HISTORY'>('INFO');
   const [menuProduct, setMenuProduct] = useState<Product | null>(null);

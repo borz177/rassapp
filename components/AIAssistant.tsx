@@ -1,6 +1,12 @@
+import type { Sale, Customer } from '../types';
+import {chatCopy} from '../src/agentPrivacy';
 import AIMyDay, {type DayActions, type DayItem} from './AIMyDay';
 import {myDayDetailsRequest} from '../src/myDayDetails';
+import AIAnswerRating from './AIAnswerRating';
+import AICashPlan from './AICashPlan';
+import {cashQuestion,purchaseQuestion,type CashSource} from '../src/agentCashPlan';
 import AIWorkflowStatus from './AIWorkflowStatus';
+import {waitingForPayment} from '../src/aiWorkflowStatus';
 import AIMessageContent from './AIMessageContent';
 import { hasReportTable } from '../src/aiMessageBlocks';
 import type { AccountingAuditRequest } from '../src/accountingAudit';
@@ -11,6 +17,8 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { createPortal } from 'react-dom';
 import AIOrb from './AIOrb';
 import Sheet from './Sheet';
+import GlassSheet from './GlassSheet';
+import Help, { isHelpTarget } from './Help';
 import { SquarePen, Trash2, RotateCcw, ShieldCheck, Zap, MoreHorizontal, Settings2, Plus, ChevronDown, Check, FileText, Sun } from 'lucide-react';
 import AIAssistantSettings, { type AISettings } from './AIAssistantSettings';
 import AIActionCard, { type AIAction } from './AIActionCard';
@@ -54,6 +62,7 @@ interface Msg {
   stopped?: boolean; // человек нажал «Стоп», ответа не было
   actions?: Action[];
   error?: boolean;
+  rating?:string|null;
   reportContext?: {account:string;period:string;metric:string;investor?:string};
   workflow?: { id: string; status: string; step?: string; plan?: { title: string; status: string }[] };
 }
@@ -68,9 +77,13 @@ interface Props {
   /** Черновик договора от агента → форма договора */
   onOpenContract: (draft: any) => void;
   /** «Авто»: оформить договор сразу, без формы */
+  cashSource?:CashSource;
+  screen?:import('../src/agentScreen').AgentScreen;
+  onClearScreen?:()=>void;
+  reviewContract?: (draft: any) => boolean;
   onCreateContract: (draft: any) => Promise<{ ok: boolean; text: string; saleId?: string; customerId?: string; number?: string; monthly?: number; total?: number; offline?: boolean }>;
   /** PDF договора или чека клиенту в WhatsApp; fresh — сначала подтянуть данные (документ сразу после платежа) */
-  onSendDocument: (saleId: string, kind: 'contract' | 'receipt', opts?: { fresh?: boolean }) => Promise<{ ok: boolean; text: string; queued?: boolean }>;
+  onSendDocument: (saleId: string, kind: 'contract' | 'receipt', opts?: { fresh?: boolean; actionId?:string; document?:{sale:Sale;customer:Customer} }) => Promise<{ ok: boolean; text: string; queued?: boolean; recorded?:boolean; uncertain?:boolean }>;
   /** «Отменить договор», оформленный в «Авто» */
   onDeleteContract: (saleId: string) => Promise<{ ok: boolean; text: string }>;
   /** Перенести дату первого платежа (карточка reschedule) — пересчёт графика как в форме договора */
@@ -85,6 +98,7 @@ interface Props {
   contractAccountName?: (draft: any) => string;
   /** После подтверждённого действия — подтянуть свежие данные */
   onDataChanged: () => void;
+  onHelpPage?:(page:string)=>void;
   onOpenTariffs: () => void;
   /** Подключить WhatsApp — карточка под ответом «WhatsApp не подключён» */
   onOpenWhatsApp?: () => void;
@@ -134,6 +148,8 @@ const actionNote = (a: Action): string => {
     return `[Ждёт подтверждения: удалить договор — ${a.summary}]`;
   }
   if (a.kind === 'send_doc') {
+    if (a.queued) return '[Документ в очереди. Отправка ещё не подтверждена.]';
+    if (a.needsReview) return '[Статус нужно проверить. Не повторять отправку.]';
     if (a.state === 'done') return `[Отправлено: ${a.title.toLowerCase()} — ${a.summary}]`;
     if (a.state === 'error') return `[Не отправлено: ${a.result}]`;
     return '';
@@ -214,6 +230,9 @@ const toHistory = (messages: Msg[]) => messages
 // (по нажатию он спросит клиента, товар, закуп, наценку и срок)
 const CONTRACT_SUGGESTION = { label: 'Оформить договор', text: 'Оформи договор' };
 const SUGGESTIONS = [
+  'Как идут дела?',
+  'Свободные деньги',
+  'Расчёт капитала',
   'Кто должен больше всех?',
   'Какие платежи сегодня и завтра?',
   'Сколько я получил в этом месяце?',
@@ -223,13 +242,13 @@ const SUGGESTIONS = [
 /** Текущий чат и прошлый — тот, что был до «Нового чата» (его можно вернуть) */
 const storeKey = (userId: string, prev = false) => `finuchet_ai_chat_${userId}${prev ? '_prev' : ''}`;
 const readStore = (userId: string, prev = false): Msg[] => {
-  try { return JSON.parse(localStorage.getItem(storeKey(userId, prev)) || '[]'); } catch { return []; }
+  try { return chatCopy(JSON.parse(localStorage.getItem(storeKey(userId, prev)) || '[]')); } catch { return []; }
 };
 const writeStore = (userId: string, msgs: Msg[], prev = false) => {
   try {
     if (prev && !msgs.length) { localStorage.removeItem(storeKey(userId, true)); return true; }
     // Без фото: они тяжёлые и это паспорта
-    localStorage.setItem(storeKey(userId, prev), JSON.stringify(msgs.slice(-40).map(m => ({ ...m, image: m.image ? 'stripped' : undefined, images: undefined }))));
+    localStorage.setItem(storeKey(userId, prev), JSON.stringify(chatCopy(msgs.slice(-40))));
     return true;
   } catch { return false; /* Не подтверждаем доставку Алисы, пока история не сохранена. */ }
 };
@@ -284,10 +303,11 @@ const ChatMenu: React.FC<{ hasChat: boolean; busy: boolean; onNew: () => void; o
   );
 };
 
-const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContract, onCreateContract, onSendDocument, onDeleteContract, onShowContract, onExportReport, onExportCustomers, whatsappEnabled, onDataChanged, onOpenTariffs, contractAccountName, onOpenWhatsApp, onOpenTemplate, onReschedule, auditRequest, onAuditConsumed, onShowAuditContract }) => {
+const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, onOpenContract, cashSource, screen, onClearScreen, reviewContract, onCreateContract, onSendDocument, onDeleteContract, onShowContract, onExportReport, onExportCustomers, whatsappEnabled, onDataChanged, onOpenTariffs, contractAccountName, onOpenWhatsApp, onOpenTemplate, onReschedule, auditRequest, onAuditConsumed, onShowAuditContract }) => {
   const [status, setStatus] = useState<any>(null);
   const [dayRequest,setDayRequest]=useState(0);
   const [dayDetailIds,setDayDetailIds]=useState<string[]|undefined>();
+  const [lateFilter,setLateFilter]=useState<{days?:number;promises?:boolean}>({});
   const dayPeople=useRef<DayItem[]>([]);
   const [messages, setMessages] = useState<Msg[]>(() => readStore(userId));
   const [currentSubject, setCurrentSubject] = useState<AIConversationFocus | null>(null);
@@ -295,9 +315,12 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
   // история разворачивалась заново и лента росла уже после прокрутки вниз
   const shownAtOpen = useRef<Set<string>>(new Set(messages.map(m => m.id)));
   const [prevChat, setPrevChat] = useState<Msg[]>(() => readStore(userId, true));
+  const [lesson, setLesson] = useState<string | null>(null);
   const [clearOpen, setClearOpen] = useState(false);
   const [statementRows, setStatementRows] = useState<any[] | null>(null);
   const [journalOpen, setJournalOpen] = useState(false);
+  const [purchase,setPurchase]=useState(0);
+  const [cashOpen,setCashOpen]=useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Слот кнопок в верхней панели (Layout.tsx) — есть только в телефонной раскладке
   const [topbarSlot, setTopbarSlot] = useState<HTMLElement | null>(null);
@@ -687,6 +710,12 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
     if (!s.consent && !auditRequest && !readStore(userId).some(m=>m.actions?.some(a=>a.kind==='accounting_audit'))) setConsentOpen(true);
     showDigest(s.digest);
     showTips(s.proactive);
+    if(s.consent&&s.evening?.text){
+      const id='digest_evening_'+s.evening.date;
+      const time=new Date(s.evening.at).toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'});
+      setMessages(ms=>ms.some(m=>m.id===id)?ms:[...ms,{id,role:'assistant',text:s.evening.text+'\n\nНа '+time+' МСК',
+        actions:[{id:newId(),kind:'choices',title:'Проверить',options:[{label:'Обновить итоги дня'},{label:'Мой день'}]}]}]);
+    }
   }).catch(() => {});
 
   // Кнопки под сводкой — по её цифрам: нет просрочки — нет «Кто просрочил?».
@@ -791,6 +820,7 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
             const local = changedThread ? undefined : byId.get(m.id);
             return { ...local, ...m, image: local?.image, images: local?.images,
               actions: m.actions?.map((a: Action) => {
+                if (a.kind==='contract_form' && !a.saved && reviewContract?.(a.draft)) return {...a,auto:false,review:true};
                 const old = local?.actions?.find(x => x.id === a.id);
                 return old && !['confirm','done','contract_form','send_doc','delete_contract','reschedule'].includes(a.kind) ? { ...a, ...old } : a;
               }) };
@@ -799,7 +829,15 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
           const localOnly = changedThread ? [] : current.filter(m => !ids.has(m.id) && !m.id.startsWith('reply_') && !m.id.startsWith('alice_'));
           // Сводка и подсказки дня есть только здесь, на сервере их нет — после истории, а не над ней
           const ofDay = (m: Msg) => m.id.startsWith('digest_') || m.id.startsWith('tips_');
-          return [...localOnly.filter(m => !ofDay(m)), ...synced, ...localOnly.filter(ofDay)];
+          // Сводка остаётся перед более поздними ответами. Иначе синхронизация
+          // каждые 8 секунд снова делает её последней и отключает новые кнопки.
+          const ordered=[...synced];
+          for(const m of localOnly.filter(ofDay)){
+            const anchor=current.slice(current.indexOf(m)+1).find(next=>ids.has(next.id));
+            const at=anchor?ordered.findIndex(row=>row.id===anchor.id):ordered.length;
+            ordered.splice(at,0,m);
+          }
+          return [...localOnly.filter(m=>!ofDay(m)),...ordered];
         });
       } catch { /* Локальная история остаётся доступной без сети. */ }
       finally { busy = false; }
@@ -919,17 +957,32 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
   const send = async (payload: { text?: string; image?: string | null; images?: string[]; audio?: { data: string; format: string }; voice?: number; note?: string; forceConfirm?: boolean; auditReportId?: string }) => {
     if (sending) return;
     if (status && !status.consent) { setConsentOpen(true); return; }
-    if(!payload.audio&&!payload.image&&!payload.images?.length&&!payload.auditReportId&&/^(мой день|уч[её]т за сегодня)[.!?]*$/iu.test(payload.text?.trim()||'')){
-      setText('');setDayDetailIds(undefined); setDayRequest(x=>x+1); return;
+    // «Закуп 30 тысяч» в незавершённой форме относится к цене товара.
+    const updatingDraft=/^закуп\s/iu.test(payload.text?.trim()||'')&&messages.at(-1)?.actions?.some(a=>a.kind==='contract_form'&&!a.saved);
+    const buy=updatingDraft?null:purchaseQuestion(payload.text||'');
+    if(cashSource && !payload.audio&&!payload.image&&!payload.images?.length&&!payload.auditReportId&&!payload.note&&(buy!==null||cashQuestion(payload.text||''))){
+      if(!status?.allowedRole||!status?.consent)return;
+      try{await api.aiAssistant.ensureSynced();setPurchase(buy??0);setText('');setCashOpen(true);}catch(error:any){toast.error(error.message);}
+      return;
     }
-    if(dayRequest&&!payload.audio&&!payload.image&&!payload.images?.length&&!payload.auditReportId&&!payload.note){
+    if(!screen&&!payload.audio&&!payload.image&&!payload.images?.length&&!payload.auditReportId&&/^(мой день|уч[её]т за сегодня)[.!?]*$/iu.test(payload.text?.trim()||'')){
+      setText('');setLateFilter({});setDayDetailIds(undefined); setDayRequest(x=>x+1); return;
+    }
+    if(!screen&&dayRequest&&!payload.audio&&!payload.image&&!payload.images?.length&&!payload.auditReportId&&!payload.note){
+      const query=payload.text?.toLowerCase().trim().replace(/[?!.]+$/,'')||'';
+      const days=query.match(/^(?:оставь |покажи )?(?:только )?(?:просрочк[аиу] )?(?:больше|более|свыше) (\d{1,4}) дней$/);
+      if(days || (dayDetailIds && /^(?:а )?кто из них обещал (?:оплатить|заплатить)$/.test(query))){
+        setText('');setDayDetailIds(dayDetailIds||[]);
+        setLateFilter(days?{days:Number(days[1])}:{...lateFilter,promises:true});
+        setDayRequest(x=>x+1);return;
+      }
       const ids=myDayDetailsRequest(payload.text||'',dayPeople.current);
-      if(ids!==null){setText('');setDayDetailIds(ids);setDayRequest(x=>x+1);return;}
+      if(ids!==null){setText('');setLateFilter({});setDayDetailIds(ids);setDayRequest(x=>x+1);return;}
     }
     setDayRequest(0);
     const sentImages = payload.images?.length ? payload.images : payload.image ? [payload.image] : [];
     const userMsg: Msg = { id: newId(), role: 'user', text: payload.text || '', image: sentImages[0], images: sentImages.length > 1 ? sentImages : undefined, voice: payload.voice, note: payload.note };
-    const history = toHistory(messages);
+    const history = screen ? [] : toHistory(messages);
     setMessages(ms => [...ms, userMsg]);
     setText(''); setImages([]);
     setSending(true);
@@ -939,12 +992,17 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
     try {
       const r = await api.aiAssistant.message({
         text: [payload.text, payload.note && `[${payload.note}]`].filter(Boolean).join(' '),
+        screen:screen && !payload.auditReportId ? {kind:screen.kind,id:screen.id,customerId:screen.customerId,from:screen.from,to:screen.to} : undefined,
         auditReportId: payload.auditReportId, history, sharedHistory: !!status?.sharedHistory, image: sentImages[0], images: sentImages.length > 1 ? sentImages : undefined, audio: payload.audio, mode: payload.forceConfirm ? 'confirm' : mode, requestId: req.id,
       }, req.ctrl.signal, label => { if (running.current === req) setStepLabel(label); });
       setStatus((s: any) => s ? { ...s, left: r.left } : s);
       if (running.current === req && r.focus !== undefined) setCurrentSubject(r.focus);
       if (typeof r.heard === 'string' && r.heard) setMessages(ms => ms.map(m => m.id === userMsg.id ? { ...m, heard: r.heard } : m));
-      let actions: Action[] = r.actions || [];
+      let actions: Action[] = (r.actions || []).map((a: Action) =>
+        a.kind === 'contract_form' && (a.privateExpired || reviewContract?.(a.draft))
+          ? {...a,auto:false,review:true} : a);
+      if (actions.some(a=>a.kind==='contract_form' && a.review))
+        r.reply = 'Подготовил черновик. Проверьте условия и сохраните договор в форме.';
       if (r.cancelled) {
         // Остановили: сделанное сервером показываем (с «Отменить»), а то, что
         // приложение сделало бы само (договор, отправка), — только кнопками
@@ -952,7 +1010,7 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
         if (!actions.length) { markStopped(userMsg.id); return; }
       }
       const msgId = `reply_${userMsg.id}`;
-      setMessages(ms => [...ms, { id: msgId, role: 'assistant', text: r.reply || (r.cancelled ? 'Остановлено.' : ''), reportContext:r.reportContext, actions }]);
+      setMessages(ms => [...ms, { id: msgId, role: 'assistant', text: r.reply || (r.cancelled ? 'Остановлено.' : ''), reportContext:r.reportContext, rating:r.cancelled?undefined:null, actions }]);
       if (actions.some(a => a.kind === 'done' && a.ok)) onDataChanged();
       if (!r.cancelled) runAuto(msgId, actions);
     } catch (e: any) {
@@ -1101,9 +1159,22 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
 
   const confirm = async (msgId: string, a: Action) => {
     patchAction(msgId, a.id, { state: 'busy' });
-    const r = await api.aiAssistant.confirm(a.id);
+    let r;
+    try { r = await api.aiAssistant.confirm(a.id); }
+    catch (error: any) { patchAction(msgId,a.id,{state:undefined,result:error.message}); setMicError(error.message); return; }
+    if (r.replacement?.kind==='confirm') {
+      patchAction(msgId,a.id,{...r.replacement,state:undefined});
+      return;
+    }
     patchAction(msgId, a.id, { state: r.ok ? 'done' : 'error', result: r.text, undoable: !!r.undoable, queued:!!r.queued });
-    if (r.ok) onDataChanged();
+    if (r.ok && a.kind==='confirm'&&a.tool==='save_rule')loadStatus();
+    else if (r.ok) {
+      onDataChanged();
+      if(a.kind==='confirm' && a.withReceipt){
+        const receipt=messages.find(m=>m.id===msgId)?.actions?.find(x=>x.kind==='send_doc' && x.boundReceipt && x.dependsOn===a.id);
+        if(receipt && receipt.kind==='send_doc' && !receipt.state)await sendDoc(msgId,receipt);
+      }
+    }
   };
 
   // «Отменить» выполненное: платёж, расход, приход, клиент (сервер, 30 минут)
@@ -1111,7 +1182,7 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
     if (a.kind !== 'confirm' && a.kind !== 'done') return;
     const before = a.state;
     patchAction(msgId, a.id, { state: 'undoing', undoResult: undefined });
-    const r = await api.aiAssistant.undo(a.id);
+    const r = await api.aiAssistant.undo(a.id).catch(error=>({ok:false,text:error.message}));
     if (r.ok) {
       patchAction(msgId, a.id, { state: 'undone', undoResult: r.text });
       onDataChanged();
@@ -1143,22 +1214,26 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
     }
     return draft;
   };
-  const clientAction = async (action: Action, perform: () => Promise<any>) => {
-    if (!status?.sharedHistory) return perform();
+  const clientAction = async (action: Action, perform: (document?:{sale:Sale;customer:Customer}) => Promise<any>) => {
+    const contract = action.kind==='send_doc' && (action.doc==='contract' || action.boundReceipt);
+    if (!status?.sharedHistory && !contract) return perform();
     try {
       const claim = await api.aiAssistant.claimClientAction(action.id);
       if (!claim.claimed) return claim.result || {ok:false,uncertain:true,text:'Действие уже начато.'};
-      const result = await perform();
+      if(contract && (!claim.document || claim.document.sale.id!==action.saleId))
+        return {ok:false,uncertain:true,text:'Не удалось проверить договор. Отправка остановлена.'};
+      const result = await perform(claim.document);
+      if(contract && result.recorded)return result;
       return await api.aiAssistant.finishClientAction(action.id,result) || result;
     } catch (e: any) { return {ok:false,uncertain:true,text:e.message || 'Проверьте результат операции перед повтором.'}; }
   };
   const saveContract = async (msgId: string, a: Action) => {
-    if (a.kind !== 'contract_form') return;
+    if (a.kind !== 'contract_form' || a.privateExpired || a.review || reviewContract?.(a.draft)) return;
     patchAction(msgId, a.id, { state: 'saving' });
     const r = await clientAction(a, () => onCreateContract(withGuarantorPhoto(msgId, a.draft)));
     if (!r.ok || !r.saleId) { patchAction(msgId, a.id, { state: 'failed', result: r.text }); return; }
     const saved = { saleId: r.saleId, customerId: r.customerId, number: r.number, total: r.total, monthly: r.monthly, offline: r.offline };
-    patchAction(msgId, a.id, { state: 'saved', saved, result: r.text });
+    patchAction(msgId, a.id, { state: 'saved', saved, draft:chatCopy(a.draft), result: r.text });
     onDataChanged();
     if (a.draft?.sendToWhatsApp && whatsappEnabled) await sendContract(msgId, { ...a, saved });
   };
@@ -1201,12 +1276,25 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
 
   // Документ клиенту (карточка send_doc)
   const sendDoc = async (msgId: string, a: Action) => {
-    if (a.kind !== 'send_doc') return;
+    if (a.kind !== 'send_doc' || a.state==='busy' || a.state==='done' || a.needsReview) return;
     patchAction(msgId, a.id, { state: 'busy' });
     // Договор и чек — один лист с внесёнными платежами: перед любым документом подтягиваем
     // свежие данные, иначе «отправь договор» сразу после платежа мог уйти без этого платежа
-    const r = await clientAction(a, () => onSendDocument(a.saleId, a.doc, { fresh: true }));
+    const r = await clientAction(a, document => onSendDocument(a.saleId, a.doc, {
+      fresh:true,...(a.doc==='contract'||a.boundReceipt?{actionId:a.id,document}:{}),
+    }));
     patchAction(msgId, a.id, { state: r.ok ? 'done' : 'error', needsReview:!!r.uncertain, queued:!!r.queued, result: r.text });
+  };
+
+  const cancelDocument = async (msgId:string, a:Action) => {
+    if(a.kind!=='send_doc')return;
+    if(a.doc!=='contract' && !a.boundReceipt){patchAction(msgId,a.id,{state:'cancelled'});return;}
+    try {
+      const {result}=await api.aiAssistant.claimClientAction(a.id,true);
+      if(result?.cancelled)patchAction(msgId,a.id,{state:'cancelled'});
+      else if(result?.ok)patchAction(msgId,a.id,{state:'done',queued:!!result.queued,result:result.text});
+      else toast.error(result?.text || 'Не удалось подтвердить отмену. Проверьте статус.');
+    }catch{toast.error('Не удалось подтвердить отмену. Проверьте статус.');}
   };
 
   // Что в «Авто» делает само приложение: договоры, затем документы (документ —
@@ -1228,6 +1316,7 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
 
   // Новый чат: текущий откладываем — его можно вернуть из пустого чата
   const newChat = async () => {
+    onClearScreen?.();
     if (sending) return;
     if (status?.sharedHistory) {
       try { await api.aiAssistant.clearHistory(true); sharedThread.current = null; }
@@ -1275,14 +1364,14 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
             {status ? (status.plan ? `${status.plan.name} · осталось ${status.left} из ${status.plan.monthly} в этом месяце` : `Пробный доступ · осталось ${status.left} запросов`) : 'Загружаем…'}
             {status && !iosApp && <span className="ml-1 font-semibold text-violet-600 dark:text-violet-300">· Тарифы ›</span>}
           </button>
-          {currentSubject && (currentSubject.contractId
+          {!screen && currentSubject && (currentSubject.contractId
             ? <button type="button" onClick={() => onShowContract(currentSubject.contractId!, currentSubject.customerId)} className="mt-1 block max-w-full truncate text-left text-xs text-violet-700 hover:underline dark:text-violet-300" title="Открыть договор">{currentSubject.name} · {currentSubject.product}</button>
             : <p className="mt-1 truncate text-xs text-slate-600 dark:text-slate-300">Клиент · {currentSubject.name}</p>)}
         </div>
         {status?.allowedRole&&<button type="button" aria-label="Мой день" title="Мой день" disabled={sending} onClick={()=>{
           if(!status.consent){setConsentOpen(true);return;}
           inputRef.current?.blur();
-          setDayDetailIds(undefined);setDayRequest(x=>x+1);
+          onClearScreen?.();setLateFilter({});setDayDetailIds(undefined);setDayRequest(x=>x+1);
         }} className="inline-flex h-10 min-w-10 shrink-0 items-center justify-center gap-2 rounded-full border border-slate-200 bg-white px-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500 disabled:cursor-default disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:px-3.5">
           <Sun size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0 text-amber-600 dark:text-amber-300"/>
           <span className="hidden whitespace-nowrap sm:inline">Мой день</span>
@@ -1293,17 +1382,24 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
           : <ChatMenu hasChat={!empty} busy={sending} onNew={newChat} onClear={() => setClearOpen(true)} onJournal={() => setJournalOpen(true)} onSettings={() => setSettingsOpen(true)} />}
       </div>
 
+      {screen && <div className="flex items-center gap-2 rounded-2xl bg-violet-50 px-3 py-2 text-sm text-violet-800 dark:bg-violet-950 dark:text-violet-200">
+        <button disabled={sending} className="min-w-0 flex-1 truncate text-left font-medium" onClick={()=>send({text:'Показать сводку'})}>
+          {screen.label} · Сводка
+        </button>
+        {screen.kind==='sales'?<button type="button" disabled={sending} className="text-xs font-semibold" onClick={()=>send({text:'Следи за этим договором'})}>Следить</button>:<span className="text-xs">Просмотр</span>}
+        <button disabled={sending} onClick={onClearScreen} className="px-2 py-1 font-semibold">Сбросить</button>
+      </div>}
       {/* Лента. Касание ленты на телефоне закрывает клавиатуру — как в мессенджерах */}
       <div ref={feedRef} className="flex-1 space-y-3 pb-4"
            onPointerDown={e => { if (phone && focused && e.pointerType !== 'mouse' && !(e.target as HTMLElement).closest('button, a, input, textarea')) inputRef.current?.blur(); }}>
-        {empty && (
+        {empty && !screen && (
           // Невысокий экран телефона (адресная строка, маленький iPhone) — приветствие
           // плотнее, чтобы подсказки не уходили под переключатель режима
           <div className={`ai-msg-in flex flex-col items-center text-center ${shortScreen ? 'pt-1' : 'pt-6'} pb-2`}>
             <AIOrb size={shortScreen ? 52 : 76} />
-            <p className={`${shortScreen ? 'mt-2' : 'mt-4'} text-lg font-bold text-slate-900 dark:text-white`}>Чем помочь?</p>
+            <p className={`${shortScreen ? 'mt-2' : 'mt-4'} text-lg font-bold text-slate-900 dark:text-white`}>{status?.consent ? "Ваш день" : "Чем помочь?"}</p>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400 max-w-sm">
-              Спросите про долги и платежи, попросите принять платёж или оформить договор. Можно голосом и с фото паспорта.
+              «Мой день» и быстрые отчёты не расходуют лимит. Голос, фото и ответы модели расходуют запросы.
             </p>
             <div className={`${shortScreen ? 'mt-3' : 'mt-5'} flex flex-wrap justify-center gap-2`}>
               <button onClick={() => send({ text: CONTRACT_SUGGESTION.text })} style={{ animationDelay: '40ms' }}
@@ -1348,7 +1444,7 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
                   {m.voice ? <p className="text-xs opacity-80 mb-0.5">🎙 Голосовое · {m.voice} с</p> : null}
                   {m.heard ? <p className="text-[13px] leading-snug opacity-90 italic mb-0.5">«{m.heard}»</p> : null}
                   {m.role==='assistant'&&m.reportContext&&<div aria-label="Условия отчёта" className="mb-2 flex flex-wrap gap-1.5 text-[11px] leading-normal text-slate-500 dark:text-slate-400">{[m.reportContext.account,m.reportContext.investor,m.reportContext.period].filter(Boolean).map((label,i)=><span key={i} className="rounded-lg bg-slate-100 px-2 py-1 dark:bg-slate-900/60">{label}</span>)}</div>}
-                  {m.role === 'assistant' && !m.error ? <AIMessageContent reveal={!shownAtOpen.current.has(m.id)} text={m.text} omitLines={m.reportContext?[m.reportContext.account,m.reportContext.period,m.reportContext.investor].filter((v):v is string=>!!v):[]}/> : m.text}
+                  {m.role === 'assistant' && !m.error ? <AIMessageContent text={m.text} omitLines={m.reportContext?[m.reportContext.account,m.reportContext.period,m.reportContext.investor].filter((v):v is string=>!!v):[]}/> : m.text}
                   {m.error && /тариф ИИ/.test(m.text) && !iosApp && (
                     <button onClick={onOpenTariffs} className="block mt-2 text-sm font-bold underline">Тарифы ИИ</button>
                   )}
@@ -1362,14 +1458,20 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
                   )}
                 </p>
               )}
-              {m.actions&&<AIWorkflowStatus actions={m.actions}/>}
+              {m.actions&&<AIWorkflowStatus actions={m.actions} onBalance={()=>send({text:'Остаток по активным счетам'})} onNext={id=>{
+                const node=document.getElementById('ai-step-'+m.id+'-'+id);
+                node?.scrollIntoView({block:'center',behavior:'smooth'});
+                node?.querySelector('button')?.focus({preventScroll:true});
+              }}/>}
               {!!m.workflow?.plan?.length && <details className="ai-response-card rounded-2xl border border-slate-200 dark:border-slate-700 px-4 py-3 text-sm">
                 <summary className="cursor-pointer font-semibold">План задачи · {m.workflow.plan.filter(s => s.status === 'done').length} из {m.workflow.plan.length}</summary>
                 <ol className="mt-2 space-y-1">{m.workflow.plan.map((s,i) => <li key={i}>{s.status === 'done' ? '✓' : s.status === 'blocked' ? '!' : '○'} {s.title}</li>)}</ol>
                 <p className="mt-2 text-xs text-slate-500">Результаты денежных операций — в журнале действий.</p>
               </details>}
               {m.actions?.map(a => (
-                <div key={a.id} className="ai-response-card"><AIActionCard action={a} sending={sending} whatsappEnabled={whatsappEnabled}
+                <div key={a.id} id={'ai-step-'+m.id+'-'+a.id} className="ai-response-card"><AIActionCard action={a}
+                  waitingPayment={waitingForPayment(a,m.actions||[])}
+                  separateReceipt={m.actions?.some(x=>x.kind==='send_doc'&&x.dependsOn===a.id)} sending={sending} whatsappEnabled={whatsappEnabled}
                               accountName={a.kind === 'contract_form' ? contractAccountName?.(a.draft) : undefined}
                   choicesActive={m.id === messages[messages.length - 1]?.id}
                   onAuditExplain={id => send({text:'Объясни эту проверку учёта: что нужно проверить первым и какие записи открыть?',auditReportId:id,forceConfirm:true})}
@@ -1381,6 +1483,20 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
                   onChoose={i => {
                     if (a.kind !== 'choices') return;
                     const { label, ref } = a.options[i];
+                    if(ref?.startsWith('report-sale:')){
+                      onShowContract(ref.slice('report-sale:'.length));
+                      return;
+                    }
+                    if (ref?.startsWith('help:guide:')) {
+                      const target = ref.slice('help:guide:'.length);
+                      if (isHelpTarget(target)) setLesson(target);
+                      else toast.error('Эта инструкция недоступна в текущей версии');
+                      return;
+                    }
+                    if(ref?.startsWith('help:') && onHelpPage){
+                      onHelpPage(ref.slice(5));
+                      return;
+                    }
                     if (a.watchlistReason && ref?.startsWith('watchlist:')) {
                       setWatchlistDraft({ customerId: ref.slice('watchlist:'.length), reason: a.watchlistReason });
                       return;
@@ -1393,13 +1509,25 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
                   onUndo={() => undo(m.id, a)}
                   onSendReceipt={() => sendReceipt(m.id, a)}
                   onSaveContract={() => saveContract(m.id, a)}
-                  onOpenForm={() => { if (a.kind !== 'contract_form') return; onOpenContract(withGuarantorPhoto(m.id, a.draft)); if (a.state !== 'failed') patchAction(m.id, a.id, { state: 'done' }); }}
+                  onOpenForm={async () => {
+                    if (a.kind !== 'contract_form' || a.privateExpired) return;
+                    try {
+                      await onOpenContract(withGuarantorPhoto(m.id, a.draft));
+                      if (a.state !== 'failed') patchAction(m.id, a.id, { state: 'done' });
+                    } catch(error:any) {patchAction(m.id,a.id,{state:'failed',result:error.message});}
+                  }}
                   onShowContract={() => { if(a.kind==='send_doc'){onShowContract(a.saleId);return;} if (a.kind === 'contract_form' && a.saved) onShowContract(a.saved.saleId, a.saved.customerId); }}
                   onSendContract={() => sendContract(m.id, a)}
                   onDeleteContract={() => deleteContract(m.id, a)}
-                  onSendDoc={() => sendDoc(m.id, a)}
+                  onSendDoc={() => {
+                    if(a.kind==='send_doc' && a.boundReceipt && a.state==='error'){
+                      if(m.id!==messages.at(-1)?.id)return onShowContract(a.saleId);
+                      return send({text:'Повтори отправку чека'});
+                    }
+                    return sendDoc(m.id, a);
+                  }}
                   onDownloadReport={() => downloadReport(m.id, a)}
-                  onCancelDoc={() => patchAction(m.id, a.id, { state: 'cancelled' })}
+                  onCancelDoc={() => cancelDocument(m.id, a)}
                   onConfirmDelete={() => deleteContractConfirmed(m.id, a)}
                   onConfirmReschedule={() => rescheduleConfirmed(m.id, a)}
                   onCancelReschedule={() => patchAction(m.id, a.id, { state: 'cancelled' })}
@@ -1408,11 +1536,17 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
                   onOpenTemplate={() => { if (a.kind !== 'template_draft') return; onOpenTemplate?.(a.template, a.warnings); patchAction(m.id, a.id, { state: 'done' }); }}
                 /></div>
               ))}
+              {m.role==='assistant'&&m.id.startsWith('reply_')&&m.rating!==undefined&&!m.error&&status?.sharedHistory&&
+                <AIAnswerRating turnId={m.id.slice(6)} value={m.rating} onChange={rating=>setMessages(ms=>ms.map(row=>row.id===m.id?{...row,rating}:row))}/>}
             </div>
           </div>
         ))}
 
-        {!!dayRequest&&<AIMyDay key={dayRequest} {...dayActions} detailIds={dayDetailIds} onLoaded={items=>{dayPeople.current=items;}} onShowContract={onShowContract}/>}
+        {empty && !screen && status?.allowedRole && status.consent && <>
+          <AIMyDay {...dayActions} onLoaded={items=>{dayPeople.current=items;}} onShowContract={onShowContract}/>
+          {!status.settings?.morningDigest && <button className="text-sm font-semibold text-violet-600 dark:text-violet-300" onClick={()=>setSettingsOpen(true)}>Настроить утреннюю сводку</button>}
+        </>}
+        {!!dayRequest&&<AIMyDay key={dayRequest} {...dayActions} detailIds={dayDetailIds} lateFilter={lateFilter} onResetFilter={()=>{setLateFilter({});setDayDetailIds(undefined);}} onLoaded={items=>{dayPeople.current=items;}} onShowContract={onShowContract}/>}
         {sending && (
           <div className="ai-msg-in flex gap-2">
             <AIOrb size={28} className="mt-1" />
@@ -1569,9 +1703,15 @@ const AIAssistant: React.FC<Props> = ({ dayActions, userId, onBack, onOpenContra
         )}
       </div>
 
-      {/* Согласие на передачу данных */}
+      {lesson && (
+        <GlassSheet title="Обучение" cancelLabel="К чату" onClose={() => setLesson(null)}>
+          <Help initialArticle={lesson} embedded />
+        </GlassSheet>
+      )}
+      {cashOpen&&cashSource&&<AICashPlan source={cashSource} purchase={purchase} reserve={status?.settings?.rules?.reserve}
+        initialId={screen?.kind==='accounts'||screen?.kind==='reports'?screen.id:undefined} onClose={()=>setCashOpen(false)}/>}
       {settingsOpen && (
-        <AIAssistantSettings
+        <AIAssistantSettings accounts={cashSource?.accounts}
           settings={status?.settings || { autoLimit: null, morningDigest: false, digestHour: 9, digestWeekdays: false }}
           onClose={() => setSettingsOpen(false)}
           onSaved={(st: AISettings) => setStatus((x: any) => x ? { ...x, settings: st } : x)}

@@ -8,44 +8,82 @@ const safePending=raw=>{
   for(const key of ['account','clarification'])if(typeof raw[key]==='string')base[key]=raw[key].slice(0,200);
   if(Number.isInteger(raw.needsYear)&&raw.needsYear>=1&&raw.needsYear<=12)base.needsYear=raw.needsYear;
   if(raw.semanticChoice)base.semanticChoice=true;
+  if(base.tool==='compare_periods' && base.needsYear && Number.isInteger(raw.compareMonth) &&
+      raw.compareMonth>0 && raw.compareMonth<base.needsYear)base.compareMonth=raw.compareMonth;
+  if(raw.offerCompare && (base.compareFrom || base.compareMonth))base.offerCompare=true;
   return base;
 };
 function createFinancialReplies({loadItems,callV1,investorProfit,tools,newActionId,disabledTools}){
  return async ({userId,text,work,channel='app',step=()=>{}})=>{
   if(work.state.task?.name==='balance_threshold_pending'&&require('./reportIntent').thresholdIntent(text,work.state.task))return null;
   const today=mskDay();let match=String(text).match(/\[(finance:[^\]\r\n]+)\]\s*$/u);
-  if(!match&&work.state.task?.name==='financial_pending'){
-    const pending=safePending(work.state.financialPending),value=norm(text);
-    if(pending?.needsYear&&/^20\d{2}$/.test(value))match=[null,'finance:year:'+value];
+  const pending=work.state.task?.name==='financial_pending' && safePending(work.state.financialPending);
+  if(!match && pending){
+    const value=norm(text).replace(/[.!?]+$/,'');
+    if(pending.offerCompare && /^(?:да|сравни|сравнить|сравнить периоды)$/.test(value))match=[null,'finance:compare'];
+    else if(pending?.needsYear&&/^20\d{2}$/.test(value))match=[null,'finance:year:'+value];
     else if(pending?.account){const found=(await loadItems(userId,'accounts')).filter(a=>norm(a.name)===value);if(found.length===1)match=[null,'finance:account:'+found[0].id];}
     else if(pending&&['accrued','paid','available'].includes(pending.metric)){const found=(await loadItems(userId,'investors')).filter(i=>norm(i.name)===value);if(found.length===1)match=[null,'finance:investor:'+found[0].id];}
   }
   const active=F.TOOLS.has(work.state.task?.name)?work.state.financial:undefined;
   let requested;
   if(match){
-    const pending=work.state.task?.name==='financial_pending'&&safePending(work.state.financialPending);
     if(!pending)return {reply:'Этот выбор устарел. Укажите счёт, показатель и период ещё раз.',actions:[]};
     requested={...pending};delete requested.clarification;
     const ref=match[1];
-    if(ref.startsWith('finance:account:')){requested.accountId=ref.slice('finance:account:'.length);delete requested.account;}
-    else if(ref.startsWith('finance:investor:'))requested.investor=ref.slice('finance:investor:'.length);
-    else if(/^finance:year:20\d{2}$/.test(ref)&&pending.needsYear){Object.assign(requested,F.monthRange(ref.slice(-4),pending.needsYear,today));delete requested.needsYear;}
+    if(pending.offerCompare && !pending.needsYear && ref==='finance:compare') delete requested.offerCompare;
+    else if(pending.clarification && !pending.semanticChoice && !pending.needsYear)
+      return {reply:pending.clarification,actions:[]};
+    else if(ref.startsWith('finance:account:') && !pending.needsYear && !pending.semanticChoice && (pending.account||pending.accountId)){requested.accountId=ref.slice('finance:account:'.length);delete requested.account;}
+    else if(ref.startsWith('finance:investor:') && !pending.needsYear && !pending.semanticChoice && ['accrued','paid','available'].includes(pending.metric))requested.investor=ref.slice('finance:investor:'.length);
+    else if(/^finance:year:20\d{2}$/.test(ref)&&pending.needsYear){
+      Object.assign(requested,F.monthRange(ref.slice(-4),pending.needsYear,today));
+      if (pending.compareMonth) {
+        const earlier=F.monthRange(ref.slice(-4),pending.compareMonth,today);
+        requested.compareFrom=earlier.from;
+        requested.compareTo=earlier.to;
+        if(pending.offerCompare)requested.clarification='Сравнить эти месяцы? Для общего итога укажите даты начала и конца.';
+        delete requested.compareMonth;
+      }
+      delete requested.needsYear;
+    }
     else if(ref==='finance:metric:current'&&pending.metric==='available'){delete requested.from;delete requested.to;}
     else if(ref==='finance:metric:paid'&&pending.metric==='available')requested.metric='paid';
     else if(ref==='finance:metric:expenses'&&pending.metric==='expenses'){delete requested.investor;requested.tool='get_summary';}
     else if(ref==='finance:metric:paid'&&pending.metric==='expenses')requested.metric='paid';
     else return {reply:'Выбор не относится к текущему вопросу. Уточните условия отчёта.',actions:[]};
     delete requested.semanticChoice;
-  }else requested=F.request(text,active,today);
+  }else {
+    requested=F.request(text,active,today,{clarifyDates:true});
+    // Когда уточняли только даты, ответ «за вчера» сохраняет исходный показатель и счёт.
+    if(!requested && pending?.clarification && !pending.semanticChoice){
+      const revised=F.request('А '+text,pending,today,{clarifyDates:true});
+      if(revised && (revised.from || revised.needsYear || Object.hasOwn(revised,'from'))){
+        requested=revised;
+        if(pending.account && !requested.account && !requested.allAccounts)requested.account=pending.account;
+      }
+    }
+  }
   if(!requested)return null;
+  if(requested.metric==='forecast' && requested.to && requested.to<today)
+    requested.clarification='Период прошёл. Уточните фактический показатель или будущий месяц.';
   if(disabledTools().has(requested.tool))return null;
   const clarify=(reply,options=[])=>{
     work.state.financialPending=safePending(requested);work.state.task={name:'financial_pending'};
     return {reply,actions:channel==='app'&&options.length?[{id:newActionId(),kind:'choices',title:reply,options}]:[]};
   };
-  if(requested.needsYear)return clarify(requested.clarification,[Number(today.slice(0,4)),Number(today.slice(0,4))-1].map(year=>({label:String(year),ref:`finance:year:${year}`})));
+  if(requested.needsYear){
+    const year=Number(today.slice(0,4)) - (requested.needsYear>Number(today.slice(5,7)) && requested.metric!=='forecast' ? 1 : 0);
+    return clarify(requested.clarification,[year,year-1].map(y=>({label:String(y),ref:'finance:year:'+y})));
+  }
+  if(requested.from>today && requested.metric!=='forecast' && !requested.semanticChoice){
+    requested.clarification='Период ещё не наступил. Нужен прогноз или фактический отчёт за другой период?';
+  }
   if(requested.semanticChoice)return clarify(requested.clarification,[{label:'Доступно сегодня',ref:'finance:metric:current'},{label:'Выплаты за период',ref:'finance:metric:paid'}]);
+  if(requested.offerCompare && requested.to<=today)return clarify(requested.clarification,[{label:'Сравнить периоды',ref:'finance:compare'}]);
   if(requested.clarification)return clarify(requested.clarification);
+  if(requested.tool==='compare_periods' && (!requested.compareFrom || !requested.compareTo || !requested.from || !requested.to))
+    return clarify('Укажите оба периода для сравнения.');
   if(requested.metric==='expenses'&&requested.investor)return clarify('Показать расходы счёта или выплаты прибыли инвестору?',[{label:'Расходы счёта',ref:'finance:metric:expenses'},{label:'Выплаты инвестору',ref:'finance:metric:paid'}]);
   const accounts=await loadItems(userId,'accounts');
   if(requested.account){
@@ -55,16 +93,26 @@ function createFinancialReplies({loadItems,callV1,investorProfit,tools,newAction
     requested.accountId=found[0].id;delete requested.account;
   }
   if(requested.accountId&&!accounts.some(a=>a.id===requested.accountId))return clarify('Счёт недоступен. Выберите нужный счёт',accounts.slice(0,6).map(a=>({label:a.name||'Счёт',ref:`finance:account:${a.id}`})));
+  let investorLabel;
   if(['accrued','paid'].includes(requested.metric)||requested.investor){
     const investors=await loadItems(userId,'investors'),q=norm(requested.investor);
-    const found=investors.filter(i=>i.id===requested.investor||q&&norm(i.name)===q);
+    // Сохранённый идентификатор должен по-прежнему принадлежать этому владельцу.
+    const byId=match?.[1]?.startsWith('finance:investor:') || (active?.investor && requested.investor===active.investor);
+    if(byId && !investors.some(i=>i.id===requested.investor))return {reply:'Инвестор недоступен. Выберите его заново.',actions:[]};
+    const found=investors.filter(i=>i.id===requested.investor||!byId&&q&&norm(i.name)===q);
     const candidates=found.length?found:investors.filter(i=>q&&norm(i.name).includes(q));
     if(candidates.length!==1)return clarify('Выберите инвестора',(candidates.length?candidates:investors).slice(0,6).map(i=>({label:i.name,ref:`finance:investor:${i.id}`})));
+    investorLabel=candidates[0].name;
     requested.investor=candidates[0].id;requested.tool='investor_profit';if(requested.metric==='profit')requested.metric='accrued';
   }
-  const args=Object.fromEntries(['accountId','investor','from','to'].filter(k=>requested[k]).map(k=>[k,requested[k]]));
+  if(['debt','cash'].includes(requested.metric) && requested.from===today && requested.to===today){
+    delete requested.from;delete requested.to;
+  }
+  const args=Object.fromEntries(['accountId','investor','from','to','compareFrom','compareTo'].filter(k=>requested[k]).map(k=>[k,requested[k]]));
   const scope=requested.accountId?accounts.find(a=>a.id===requested.accountId).name:'Все счета';
-  const period=requested.from||requested.to?`${requested.from?.split('-').reverse().join('.')||'Начало учёта'} — ${requested.to?.split('-').reverse().join('.')||'сегодня'}`:'За всё время';
+  // У сравнения обе пары дат подписаны перед таблицей.
+  const period=requested.compareFrom ? '' :
+    requested.from||requested.to?`${requested.from?.split('-').reverse().join('.')||'Начало учёта'} — ${requested.to?.split('-').reverse().join('.')||'сегодня'}`:'За всё время';
   let raw,reply;
   step('Сверяю условия отчёта…');
   if(['debt','cash'].includes(requested.metric)&&(requested.from||requested.to)){
@@ -99,9 +147,17 @@ function createFinancialReplies({loadItems,callV1,investorProfit,tools,newAction
   }
   if(!reply)return {reply:'Не удалось подтвердить показатель по выбранным условиям. Уточните запрос.',actions:[]};
   work.state.financial=F.clean({...requested,...args});delete work.state.financialPending;work.state.task={name:requested.tool};
-  const investorLabel=requested.investor?(await loadItems(userId,'investors')).find(i=>i.id===requested.investor)?.name:null;
+  // Старый ответ инструмента мог относиться к другому инвестору или к начислению вместо выплаты.
+  delete work.state.report;
   const reportContext={account:scope,period:['available','debt','cash'].includes(requested.metric)?'На сегодня':period,metric:labels[requested.metric],...(investorLabel?{investor:investorLabel}:{})};
-  return {reply,reportContext,actions:[],usage:{prompt:0,cached:0,completion:0,cost:0}};
+  const compare=channel==='app' && requested.tool==='compare_periods';
+  const details=channel==='app'&&requested.tool==='get_summary'&&['profit','collected','expenses','debt','cash'].includes(requested.metric);
+  const otherMetrics={profit:'А прибыль?',collected:'А поступления?',expenses:'А расходы?'};
+  const options=compare?[]:['Расшифруй сумму'];
+  if(compare || Object.hasOwn(otherMetrics,requested.metric)){
+    for(const [key,label] of Object.entries(otherMetrics))if(key!==requested.metric)options.push(label);
+  }
+  return {reply,reportContext,actions:(details||compare)?require('./breakdown').options(options):[],usage:{prompt:0,cached:0,completion:0,cost:0}};
  };
 }
 module.exports={createFinancialReplies,safePending};

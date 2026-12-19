@@ -3,6 +3,8 @@ import Sheet from './Sheet';
 import { api } from '../services/api';
 import { ICONS } from '../constants';
 import { appConfirm } from '../src/dialogs';
+import {useSupportDraft,SupportFilePicker,SupportFileDrafts,SupportMessageFiles} from './SupportAttachments';
+import type {SupportAttachment} from '../src/supportAttachments';
 
 interface SupportChatProps {
   user: any;
@@ -21,6 +23,7 @@ interface Ticket {
 }
 
 interface Message {
+  attachments?:SupportAttachment[];
   id: string;
   message: string;
   is_from_user: boolean;
@@ -45,13 +48,19 @@ const SupportChat: React.FC<SupportChatProps> = ({ user, onClose, onUnreadChange
   const [newTicketMessage, setNewTicketMessage] = useState('');
   const [newTicketPriority, setNewTicketPriority] = useState('NORMAL');
   const [isLoading, setIsLoading] = useState(false);
+  const draft=useSupportDraft(selectedTicket?.id||'none');
+  const ticketDraft=useSupportDraft('new-ticket');
+  const sending=useRef(false);
+  const selectedId=useRef<string|null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Загрузка данных
   const loadData = async () => {
     try {
-      const response = await api.get('/support/tickets');
+      const response = await api.get<{tickets:Ticket[];broadcasts:Broadcast[];totalUnread:number}>('/support/tickets');
       setTickets(response.tickets);
+      const fresh=response.tickets.find(ticket=>ticket.id===selectedId.current);
+      if(fresh)setSelectedTicket(previous=>previous?.id===fresh.id?fresh:previous);
       setBroadcasts(response.broadcasts);
       onUnreadChange(response.totalUnread);
     } catch (error) {
@@ -81,63 +90,50 @@ const SupportChat: React.FC<SupportChatProps> = ({ user, onClose, onUnreadChange
 
   // Открыть тикет
   const openTicket = async (ticket: Ticket) => {
-    setSelectedTicket(ticket);
+    const changed=selectedId.current!==ticket.id;
+    selectedId.current=ticket.id;setSelectedTicket(ticket);
+    if(changed){setMessages([]);setNewMessage('');}
     try {
-      const response = await api.get(`/support/tickets/${ticket.id}/messages`);
-      setMessages(response);
+      const response = await api.get<Message[]>(`/support/tickets/${ticket.id}/messages`);
+      if(selectedId.current===ticket.id)setMessages(response);
       loadData(); // Обновить счётчик непрочитанных
     } catch (error) {
       console.error('Failed to load messages:', error);
     }
   };
 
-  // Отправить сообщение
-  const sendMessage = async () => {
-    if (!newMessage.trim() || !selectedTicket) return;
+  useEffect(()=>{
+    const id=selectedTicket?.id;if(!id)return;
+    const timer=setInterval(()=>{if(document.visibilityState!=='visible')return;
+      api.get<Message[]>(`/support/tickets/${id}/messages`).then(rows=>{if(selectedId.current===id)setMessages(previous=>JSON.stringify(previous)===JSON.stringify(rows)?previous:rows);}).catch(()=>{});
+    },10000);
+    return()=>clearInterval(timer);
+  },[selectedTicket?.id]);
 
-    setIsLoading(true);
+  const sendMessage = async () => {
+    if ((!newMessage.trim()&&!draft.files.length)||!selectedTicket||sending.current) return;
+    sending.current=true;setIsLoading(true);draft.setError('');
+    const ticket=selectedTicket;
     try {
-      await api.post(`/support/tickets/${selectedTicket.id}/messages`, {
-        message: newMessage
-      });
-      setNewMessage('');
-      loadData();
-      openTicket(selectedTicket); // Обновить сообщения
-    } catch (error) {
-      console.error('Failed to send message:', error);
-      alert('Ошибка отправки сообщения');
-    } finally {
-      setIsLoading(false);
-    }
+      await api.support.send({ticketId:ticket.id,message:newMessage,files:draft.files,requestId:draft.requestId(newMessage)});
+      setNewMessage('');draft.clear();
+      await openTicket(ticket);void loadData();
+    } catch (error) {draft.setError(error instanceof Error?error.message:'Не удалось отправить сообщение.');}
+    finally {sending.current=false;setIsLoading(false);}
   };
 
   // Создать новый тикет
   const createTicket = async () => {
-    if (!newTicketSubject.trim() || !newTicketMessage.trim()) {
-      alert('Заполните все поля');
-      return;
-    }
-
-    setIsLoading(true);
-    try {
-      const response = await api.post('/support/tickets', {
-        subject: newTicketSubject,
-        message: newTicketMessage,
-        priority: newTicketPriority
-      });
-
-      setShowNewTicketForm(false);
-      setNewTicketSubject('');
-      setNewTicketMessage('');
-      setNewTicketPriority('NORMAL');
-      loadData();
-      alert('Тикет создан!');
-    } catch (error) {
-      console.error('Failed to create ticket:', error);
-      alert('Ошибка создания тикета');
-    } finally {
-      setIsLoading(false);
-    }
+    if(sending.current)return;
+    if(!newTicketSubject.trim()||(!newTicketMessage.trim()&&!ticketDraft.files.length)){ticketDraft.setError('Укажите тему и добавьте сообщение или файл.');return;}
+    sending.current=true;setIsLoading(true);ticketDraft.setError('');
+    try{
+      const response=await api.support.send({subject:newTicketSubject,priority:newTicketPriority,message:newTicketMessage,files:ticketDraft.files,
+        requestId:ticketDraft.requestId(JSON.stringify([newTicketSubject,newTicketPriority,newTicketMessage]))});
+      const ticket:Ticket={id:response.ticketId,subject:newTicketSubject.trim(),priority:newTicketPriority,status:'OPEN',unreadCount:0,created_at:new Date().toISOString(),updated_at:new Date().toISOString()};
+      setShowNewTicketForm(false);setNewTicketSubject('');setNewTicketMessage('');setNewTicketPriority('NORMAL');ticketDraft.clear();await openTicket(ticket);void loadData();
+    }catch(error){ticketDraft.setError(error instanceof Error?error.message:'Не удалось создать обращение.');}
+    finally{sending.current=false;setIsLoading(false);}
   };
 
   // Закрыть тикет
@@ -147,7 +143,7 @@ const SupportChat: React.FC<SupportChatProps> = ({ user, onClose, onUnreadChange
 
     try {
       await api.patch(`/support/tickets/${selectedTicket.id}/close`);
-      setSelectedTicket(null);
+      selectedId.current=null;setSelectedTicket(null);
       loadData();
     } catch (error) {
       console.error('Failed to close ticket:', error);
@@ -182,14 +178,14 @@ const SupportChat: React.FC<SupportChatProps> = ({ user, onClose, onUnreadChange
   };
 
   return (
-    <Sheet onClose={onClose} className="sm:w-[600px] md:w-[var(--container-lg)] sm:max-w-none h-[90vh] sm:h-[700px] flex flex-col overflow-hidden">
+    <Sheet onClose={onClose} dismissible={!isLoading} className="sm:w-[600px] md:w-[var(--container-lg)] sm:max-w-none h-[90vh] sm:h-[700px] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="p-4 border-b flex items-center justify-between bg-blue-500 text-white rounded-t-2xl">
           <div className="flex items-center gap-3">
             {ICONS.Chat}
             <h2 className="text-lg font-bold">Техподдержка</h2>
           </div>
-          <button onClick={onClose} className="p-2 hover:bg-white/20 rounded-full">
+          <button disabled={isLoading} onClick={onClose} className="p-2 hover:bg-white/20 rounded-full">
             {ICONS.Close}
           </button>
         </div>
@@ -277,18 +273,18 @@ const SupportChat: React.FC<SupportChatProps> = ({ user, onClose, onUnreadChange
 
           {/* Chat View */}
           {selectedTicket && (
-            <div className="flex-1 flex flex-col">
+            <div className="min-h-0 min-w-0 flex-1 flex flex-col">
               {/* Chat Header */}
               <div className="p-4 border-b dark:border-slate-700 flex items-center justify-between">
-                <button onClick={() => setSelectedTicket(null)} className="text-blue-500 flex items-center gap-2">
+                <button disabled={isLoading} onClick={() => {selectedId.current=null;setSelectedTicket(null);}} className="text-blue-500 flex items-center gap-2">
                   {ICONS.ArrowLeft}
                   Назад
                 </button>
                 <div className="flex items-center gap-2">
                   <span className={`px-2 py-1 rounded text-xs text-white ${getStatusColor(selectedTicket.status)}`}>
-                    {selectedTicket.status}
+                    {selectedTicket.status==='OPEN'?'Открыт':selectedTicket.status==='IN_PROGRESS'?'В работе':'Закрыт'}
                   </span>
-                  <button onClick={closeTicket} className="text-gray-500 dark:text-slate-400 hover:text-red-500 text-sm">
+                  <button disabled={isLoading} onClick={closeTicket} className="text-gray-500 dark:text-slate-400 hover:text-red-500 text-sm">
                     Закрыть
                   </button>
                 </div>
@@ -308,7 +304,8 @@ const SupportChat: React.FC<SupportChatProps> = ({ user, onClose, onUnreadChange
                           : 'bg-slate-100 dark:bg-slate-700 text-slate-900 dark:text-slate-100 rounded-bl-none shadow-sm ring-1 ring-slate-200 dark:ring-slate-600'
                       }`}
                     >
-                      <p className="text-sm break-words whitespace-pre-wrap leading-relaxed">{msg.message}</p>
+                      <SupportMessageFiles files={msg.attachments} own={msg.is_from_user}/>
+                      {!!msg.message&&<p className="text-sm break-words whitespace-pre-wrap leading-relaxed">{msg.message}</p>}
                       <p className={`text-xs mt-1 ${msg.is_from_user ? 'text-blue-100' : 'text-slate-500 dark:text-slate-300'}`}>
                         {new Date(msg.created_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
                       </p>
@@ -319,23 +316,28 @@ const SupportChat: React.FC<SupportChatProps> = ({ user, onClose, onUnreadChange
               </div>
 
               {/* Input */}
-              <div className="p-4 border-t dark:border-slate-700 bg-white dark:bg-slate-800 pb-24 md:pb-4">
-                <div className="flex gap-2">
+              <div className="p-4 border-t dark:border-slate-700 bg-white dark:bg-slate-800">
+                <SupportFileDrafts draft={draft} disabled={isLoading}/>
+                <div className="flex items-end gap-2">
+                  <SupportFilePicker draft={draft} disabled={isLoading||selectedTicket.status==='CLOSED'}/>
                   <input
                       type="text"
                       value={newMessage}
-                      onChange={(e) => setNewMessage(e.target.value)}
-                      onKeyPress={(e) => e.key === 'Enter' && sendMessage()}
+                      onChange={(e) => {setNewMessage(e.target.value);draft.setError('');}}
+                      onPaste={draft.onPaste}
+                      maxLength={10000}
+                      onKeyDown={(e) => {if(e.key==='Enter'&&!e.nativeEvent.isComposing){e.preventDefault();void sendMessage();}}}
                       placeholder="Введите сообщение..."
-                      className="flex-1 px-4 py-3 border dark:border-slate-600 dark:bg-slate-900 dark:text-white rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      className="min-w-0 flex-1 px-4 py-3 border dark:border-slate-600 dark:bg-slate-900 dark:text-white rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
                       disabled={isLoading || selectedTicket.status === 'CLOSED'}
                   />
                   <button
                       onClick={sendMessage}
-                      disabled={isLoading || !newMessage.trim() || selectedTicket.status === 'CLOSED'}
-                      className="bg-blue-500 text-white px-6 py-3 rounded-xl hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
+                      disabled={isLoading || (!newMessage.trim()&&!draft.files.length) || selectedTicket.status === 'CLOSED'}
+                      aria-label="Отправить сообщение"
+                      className="flex size-12 shrink-0 items-center justify-center bg-blue-500 text-white rounded-xl hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {ICONS.Send}
+                    {isLoading?<span className="text-xs">…</span>:ICONS.Send}
                   </button>
                 </div>
                 {selectedTicket.status === 'CLOSED' && (
@@ -351,12 +353,14 @@ const SupportChat: React.FC<SupportChatProps> = ({ user, onClose, onUnreadChange
         {/* New Ticket Form Modal */}
         {showNewTicketForm && (
           <div className="absolute inset-0 bg-black bg-opacity-50 flex items-center justify-center rounded-2xl">
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl w-[90%] max-w-md">
+            <div className="max-h-full overflow-y-auto bg-white dark:bg-slate-800 p-6 rounded-2xl w-[90%] max-w-md">
               <h3 className="text-lg font-bold mb-4 text-slate-800 dark:text-white">Новое обращение</h3>
 
               <input
                 type="text"
                 value={newTicketSubject}
+                maxLength={160}
+                disabled={isLoading}
                 onChange={(e) => setNewTicketSubject(e.target.value)}
                 placeholder="Тема"
                 className="w-full px-4 py-3 border dark:border-slate-600 dark:bg-slate-900 dark:text-white rounded-xl mb-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -364,6 +368,7 @@ const SupportChat: React.FC<SupportChatProps> = ({ user, onClose, onUnreadChange
 
               <select
                 value={newTicketPriority}
+                disabled={isLoading}
                 onChange={(e) => setNewTicketPriority(e.target.value)}
                 className="w-full px-4 py-3 border dark:border-slate-600 dark:bg-slate-900 dark:text-white rounded-xl mb-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
               >
@@ -374,14 +379,19 @@ const SupportChat: React.FC<SupportChatProps> = ({ user, onClose, onUnreadChange
 
               <textarea
                 value={newTicketMessage}
+                maxLength={10000}
+                disabled={isLoading}
+                onPaste={ticketDraft.onPaste}
                 onChange={(e) => setNewTicketMessage(e.target.value)}
                 placeholder="Опишите проблему..."
                 rows={4}
                 className="w-full px-4 py-3 border dark:border-slate-600 dark:bg-slate-900 dark:text-white rounded-xl mb-4 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
 
+              <SupportFileDrafts draft={ticketDraft} disabled={isLoading}/>
+              <div className="mb-4"><SupportFilePicker draft={ticketDraft} disabled={isLoading} label="Фото или файл"/></div>
               <div className="flex gap-2">
-                <button
+                <button disabled={isLoading}
                   onClick={() => setShowNewTicketForm(false)}
                   className="flex-1 px-4 py-3 border dark:border-slate-600 dark:text-slate-300 rounded-xl hover:bg-gray-50 dark:hover:bg-slate-700"
                 >

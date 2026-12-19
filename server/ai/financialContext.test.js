@@ -77,3 +77,71 @@ test('regression: multi-metric — прибыль вместе с расхода
  const r=F.request('Покажи прибыль и расходы по счёту Али 2 за ноябрь 2026',null,today);assert.equal(r.metric,'summary');assert.equal(r.tool,'get_summary');
  assert.equal(finalMeaning({request:'Прими платёж и покажи сколько можно вывести',text:'Всё готово, доступно 1000 ₽'}).blocked,true);
 });
+
+test('уточнение даты сохраняет фильтры, различает календарную неделю и последние семь дней',()=>{
+ const clock='2026-12-18';
+ for(const [q,from,to] of [
+  ['А вчера?', '2026-12-17','2026-12-17'],['Позавчера', '2026-12-16','2026-12-16'],
+  ['В прошлом месяце?', '2026-11-01','2026-11-30'],['С начала недели','2026-12-14',clock],
+  ['А на прошлой неделе?', '2026-12-07','2026-12-13'],['За последние 7 дней','2026-12-12',clock],
+  ['А с 1.12.2026 по 14.12.2026?', '2026-12-01','2026-12-14'],
+  ['За 2025-12-31 — 2026-01-03', '2025-12-31','2026-01-03'],
+ ]){
+  const r=F.request(q,context,clock);
+  assert.deepEqual([r?.accountId,r?.metric,r?.from,r?.to],['a','profit',from,to],q);
+ }
+ assert.equal(F.request('Какая прибыль по счёту Али 2 вчера?',null,clock).account,'Али 2');
+ assert.equal(F.request('А по всем счетам вчера?',context,clock).accountId,undefined);
+ assert.equal(F.request('А вчера?',null,clock),null);
+ assert.equal(F.request('А вчера и сегодня?',context,clock).clarification.includes('периодов'),true);
+ assert.equal(F.request('А за вчера? Прими 10 рублей',context,clock),null);
+ assert.equal(F.request('А вчера?',context,'2024-03-01').from,'2024-02-29');
+ assert.equal(F.request('А за прошлый месяц?',context,'2026-01-05').from,'2025-12-01');
+});
+
+test('при неоднозначных датах агент ждёт уточнения и перечитывает данные по кнопке',async()=>{
+ const s=fixture(),w=work({}),ask=text=>s.run({userId:'owner',work:w,text});
+ const first=await ask('Покажи прибыль по счёту Али 2 за ноябрь и декабрь 2025');
+ assert.match(first.reply,/несколько периодов/);assert.equal(s.calls.length,0);
+ const answer=await ask('за ноябрь 2025');
+ assert.equal(answer.reportContext.account,'Али 2');
+ assert.deepEqual(s.calls[0].args,{from:'2025-11-01',to:'2025-11-30',accountId:'a'});
+ assert.deepEqual(answer.actions[0].options.map(o=>o.label),['Расшифруй сумму','А поступления?','А расходы?']);
+ s.setTotal(723);
+ const next=await ask(answer.actions[0].options[2].label);
+ assert.match(next.reply,/723 ₽/);assert.deepEqual(s.calls[1].args,s.calls[0].args);
+ assert.match((await ask('А с 17.12.2025 по 1.12.2025?')).reply,/позже/);assert.equal(s.calls.length,2);
+ await ask('с 1.12.2025 по 17.12.2025');
+ assert.deepEqual(s.calls[2].args,{from:'2025-12-01',to:'2025-12-17',accountId:'a'});
+});
+
+test('недоступный инвестор не заменяется похожим именем, старая кнопка выбора не меняет фильтр',async()=>{
+ const s=fixture(),w=work({task:{name:'investor_profit'},financial:{tool:'investor_profit',metric:'accrued',investor:'Инвестор Тест'}});
+ const ask=text=>s.run({userId:'owner',work:w,text});
+ assert.match((await ask('А вчера?')).reply,/недоступен/);
+ assert.match((await ask('Выбрать [finance:account:b]')).reply,/устарел/);
+ assert.equal(s.calls.length,0);
+});
+
+test('разговорные формулировки, неполный месяц и остаток на сегодня',()=>{
+ assert.equal(F.request('Сколько мы заработали вчера?',null,today).metric,'profit');
+ assert.equal(F.request('Сколько получили от клиентов вчера?',null,today).metric,'collected');
+ assert.equal(F.request('Сколько на счете сегодня?',null,today).account,undefined);
+ const pair=F.request('Сравни прошлый и этот месяц',null,today);
+ assert.deepEqual([pair.tool,pair.compareFrom,pair.compareTo,pair.from,pair.to],
+  ['compare_periods','2026-11-01','2026-11-30','2026-12-01',today]);
+ const days=F.request('Сравни прибыль за 02.11.2025 и 04.11.2025',null,today);
+ assert.deepEqual([days.compareFrom,days.compareTo,days.from,days.to],['2025-11-02','2025-11-02','2025-11-04','2025-11-04']);
+ const expenses=F.request('Расходы?',context,today);
+ assert.equal(expenses.accountId,'a');assert.equal(expenses.from,context.from);
+ assert.equal(F.request('А за -7 дней?',context,today),null);
+ assert.match(F.request('А вчера?',{...context,tool:'cash_forecast',metric:'forecast'},today).clarification,/прош/);
+});
+test('несуществующая дата уточняется до обращения к учёту, фильтр не сбрасывается',async()=>{
+ const s=fixture(),w=work({}),ask=text=>s.run({userId:'owner',work:w,text});
+ assert.match((await ask('Прибыль по счету Али 2 за 31.02.2025')).reply,/календаре/);
+ assert.equal(s.calls.length,0);
+ const result=await ask('28.02.2025');
+ assert.equal(result.reportContext.account,'Али 2');
+ assert.deepEqual(s.calls[0].args,{accountId:'a',from:'2025-02-28',to:'2025-02-28'});
+});

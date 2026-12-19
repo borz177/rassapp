@@ -1,3 +1,4 @@
+const privateDraft=require('./privateDraft');
 const { randomUUID } = require('node:crypto');
 const { hash } = require('./canonical');
 const { AsyncLocalStorage } = require('node:async_hooks');
@@ -16,6 +17,8 @@ const createConversations = pool => {
     );
     CREATE INDEX IF NOT EXISTS ai_turns_thread ON ai_turns(user_id,thread_id,created_at);
     CREATE UNIQUE INDEX IF NOT EXISTS ai_turns_running_owner ON ai_turns(user_id) WHERE status='running';
+    ALTER TABLE ai_turns ADD COLUMN IF NOT EXISTS feedback TEXT;
+    ALTER TABLE ai_turns ADD COLUMN IF NOT EXISTS feedback_at TIMESTAMPTZ;
     ALTER TABLE ai_turns ADD COLUMN IF NOT EXISTS plan JSONB NOT NULL DEFAULT '[]';
   `).catch(e => { initialized = null; throw e; });
   const thread = async userId => {
@@ -23,7 +26,7 @@ const createConversations = pool => {
     return (await pool.query(`INSERT INTO ai_threads(user_id,id) VALUES($1,$2)
       ON CONFLICT(user_id) DO UPDATE SET user_id=EXCLUDED.user_id RETURNING id`, [userId, randomUUID()])).rows[0].id;
   };
-  const rows = async (userId, threadId) => (await pool.query(`SELECT * FROM (SELECT * FROM ai_turns WHERE user_id=$1 AND thread_id=$2 ORDER BY created_at DESC LIMIT 40) t ORDER BY created_at`, [userId,threadId])).rows;
+  const rows = async (userId, threadId) => (await pool.query(`SELECT * FROM (SELECT * FROM ai_turns WHERE user_id=$1 AND thread_id=$2 ORDER BY created_at DESC LIMIT 40) t ORDER BY created_at`, [userId,threadId])).rows.map(row=>({...row,question:privateDraft.maskText(row.question),result:privateDraft.restore(userId,threadId,row.id,row.result)}));
   const history = async (userId, threadId) => {
     const finished = (await rows(userId,threadId)).filter(r => ['done','failed'].includes(r.status) && r.result?.watchlistRequest !== true);
     const past = finished.filter(r => r.status === 'done');
@@ -31,6 +34,7 @@ const createConversations = pool => {
       ...(r.result?.actions || []).map(a => a.id),
       ...(r.result?.workflowContext?.actionIds || []),
       r.result?.workContext?.draftActionId,
+      r.result?.documentStatusContext?.actionId,
     ]).filter(id=>typeof id==='string' && id.length<=120))];
     const turnIds = [...new Set(finished.flatMap(r=>[r.id,r.result?.workflowContext?.turnId]).filter(id=>typeof id==='string' && id.length<=120))];
     await actionStore.ready();
@@ -74,6 +78,42 @@ const createConversations = pool => {
     }
     const latest = finished.at(-1);
     if (latest && messages.length) {
+      // Только последний ответ этой ветки. Старый фильтр нельзя переносить
+      // на новую тему или принимать из присланной клиентом истории.
+      if (latest.status === 'done' && latest.result?.reviewContext) {
+        messages.at(-1).reviewContext = latest.result.reviewContext;
+      }
+      if(latest.status==='done'&&latest.channel==='app'){
+        const at=new Date(latest.created_at).getTime();
+        const cards=latest.result?.actions?.filter(a=>a.kind==='send_doc'&&a.doc==='contract')||[];
+        // Повторный вопрос о статусе читает журнал исходной отправки. Время выбора не продлеваем.
+        const documentStatus=cards.length===1
+          ? {actionId:cards[0].id,saleId:cards[0].saleId,at}
+          : latest.result?.documentStatusContext;
+        // Через короткое отступление к отчёту можно вернуться к клиенту.
+        // Не восстанавливаем разрешение на отправку, выбор платежа или данные черновика.
+        let earlierClient;
+        for(const turn of finished.slice(-6).reverse()){
+          if(turn.channel!=='app'||turn.status!=='done')break;
+          const ctx=turn.result?.clientContext;
+          if(ctx){
+            if(turn!==latest && ctx.customerId && !ctx.selectedPayment && !ctx.payments)
+              earlierClient={at:new Date(turn.created_at).getTime(),client:{customerId:ctx.customerId,
+                contractId:ctx.contractId,view:ctx.view,contracts:ctx.contracts}};
+            break;
+          }
+          if(turn.result?.documentContext || turn.result?.actions?.some(a=>a.kind!=='choices') ||
+            !(turn.result?.reviewContext || turn.result?.reportContext || turn.result?.breakdownContext))break;
+        }
+        messages.at(-1).previousTurn={id:latest.id,at,earlierClient,client:latest.result?.clientContext,
+          activeDraft:latest.result?.workContext?.task?.name==='prepare_contract' && !!latest.result?.workContext?.draft && !latest.result.privateExpired,
+          document:latest.result?.documentContext,documentStatus,
+          paymentSelection:latest.result?.paymentSelection,paymentTask:latest.result?.paymentTask,
+          previousDocument:documentStatus?.saleId,contractStatus:documentStatus?clients.get(documentStatus.actionId):undefined,
+          breakdown:latest.result?.breakdownContext,
+          summary:latest.result?.reportContext && latest.result?.workContext?.financial?.tool==='get_summary'
+            ? latest.result.workContext.financial : undefined};
+      }
       const sourceId = latest.result?.workflowContext?.turnId || latest.id;
       const source = finished.find(r=>r.id===sourceId)
         || (await pool.query('SELECT status,result,created_at FROM ai_turns WHERE user_id=$1 AND thread_id=$2 AND id=$3',[userId,threadId,sourceId])).rows[0]
@@ -85,7 +125,9 @@ const createConversations = pool => {
       const uncertain = records.some(r=>['executing','undoing','uncertain','running'].includes(r.status));
       const steps=require('./workflowResults').stepsFor(cards,records);
       const fresh=source.created_at&&Date.now()-new Date(source.created_at).getTime()<15*60*1000;
-      const resumable=fresh&&!uncertain?cards.filter(a=>a.kind==='send_doc'&&steps.some(s=>s.id===a.id&&s.status==='pending')).map(a=>({...a,auto:false,expiresAt:new Date(new Date(source.created_at).getTime()+15*60*1000).toISOString()})):[];
+      const resumable=fresh&&!uncertain?cards.filter(a=>a.kind==='send_doc'&&steps.some(s=>s.id===a.id&&s.status==='pending'))
+        .map(a=>({...a,auto:false,...(a.dependsOn?{paymentConfirmed:true}:{}),
+          expiresAt:new Date(new Date(source.created_at).getTime()+15*60*1000).toISOString()})):[];
       messages[messages.length-1].workflowContext = {
         turnId:sourceId,steps,resumable,expired:!fresh,queued:steps.some(s=>s.status==='queued'),
         actionIds:[...new Set([...cards.map(a=>a.id),...records.map(r=>r.id)])],
@@ -94,7 +136,7 @@ const createConversations = pool => {
         done:records.some(r=>r.status==='done'),
         failed:records.some(r=>r.status==='failed'),
         stale:records.some(r=>['stale','cancelled','undone'].includes(r.status)),
-        pending:records.some(r=>r.status==='pending') || cards.some(a=>['confirm','contract_form','send_doc','reschedule','delete_contract'].includes(a.kind) && !clients.has(a.id) && !ledger.has(a.id)),
+        pending:records.some(r=>r.status==='pending') || steps.some(s=>s.status==='pending'||s.status==='waiting_payment'),
       };
     }
     return messages;
@@ -104,14 +146,14 @@ const createConversations = pool => {
     const [list, focus] = await Promise.all([rows(userId, threadId), memory.visibleFocus(userId, threadId)]);
     return { threadId, focus, messages: list.flatMap(r => [
       { id: r.id, role: 'user', text: r.question, ...(r.result?.heard ? { heard: r.result.heard } : {}), note: r.channel === 'alice' ? 'Запрос с колонки Алиса' : undefined },
-      { id: `reply_${r.id}`, role: 'assistant', ...(r.result?.reportContext?{reportContext:r.result.reportContext}:{}), text: r.result?.reply || (r.status === 'running' ? `Задача выполняется: ${r.step || 'обработка запроса'}` : 'Запрос прервался. Проверьте журнал действий перед повтором.'),
+      { id: `reply_${r.id}`, role: 'assistant', ...(r.channel==='app'&&r.status==='done'&&Date.now()-new Date(r.created_at).getTime()<30*86400000?{rating:r.feedback||null}:{}), ...(r.result?.reportContext?{reportContext:r.result.reportContext}:{}), text: r.result?.reply || (r.status === 'running' ? `Задача выполняется: ${r.step || 'обработка запроса'}` : 'Запрос прервался. Проверьте журнал действий перед повтором.'),
         actions: (r.result?.actions || []).map(a => ({ ...a, auto: false })), workflow: { id: r.id, status: r.status, step: r.step, plan: r.plan }, error: r.status === 'failed' },
     ]) };
   };
   const run = async (args, execute) => {
     await ready();
     const id = String(args.requestId || randomUUID()).slice(0, 120);
-    const inputHash = hash({ text: args.text || '', image: args.image || null, images: args.images || null, audio: args.audio || null, mode: args.mode || 'confirm', channel: args.channel || 'app', ...(args.channel === 'accounting_audit' ? { auditScope: args.auditScope || null } : {}), ...(args.auditReportId ? { auditReportId: args.auditReportId } : {}) });
+    const inputHash = hash({ ...(args.screen?{screen:args.screen}:{}), text: args.text || '', image: args.image || null, images: args.images || null, audio: args.audio || null, mode: args.mode || 'confirm', channel: args.channel || 'app', ...(args.channel === 'accounting_audit' ? { auditScope: args.auditScope || null } : {}), ...(args.auditReportId ? { auditReportId: args.auditReportId } : {}) });
     {
       await pool.query("UPDATE ai_turns SET status='failed',step='Нужна проверка результата' WHERE user_id=$1 AND status='running' AND updated_at<NOW()-INTERVAL '10 minutes'",[args.userId]);
       const previous = (await pool.query('SELECT * FROM ai_turns WHERE user_id=$1 AND id=$2', [args.userId,id])).rows[0];
@@ -119,7 +161,7 @@ const createConversations = pool => {
         if (previous.input_hash !== inputHash) throw Object.assign(new Error('Этот запрос уже использован с другими данными.'), { status: 409, code: 'AI_REQUEST_CONFLICT' });
         if (previous.status === 'done') {
           const active = await thread(args.userId);
-          return { ...previous.result, replayed: true, ...(active === previous.thread_id ? { focus: await memory.visibleFocus(args.userId, active) } : {}) };
+          return { ...privateDraft.restore(args.userId,previous.thread_id,id,previous.result), replayed: true, ...(active === previous.thread_id ? { focus: await memory.visibleFocus(args.userId, active) } : {}) };
         }
         throw Object.assign(new Error('Предыдущий запуск прервался или ещё выполняется. Проверьте журнал действий перед повтором.'), { status: 409, code: 'AI_REQUEST_UNCERTAIN' });
       }
@@ -128,7 +170,7 @@ const createConversations = pool => {
       try {
         await claim.query('BEGIN');
         threadId = (await claim.query('SELECT id FROM ai_threads WHERE user_id=$1 FOR UPDATE',[args.userId])).rows[0].id;
-      await claim.query(`INSERT INTO ai_turns(user_id,id,thread_id,input_hash,question,channel,status) VALUES($1,$2,$3,$4,$5,$6,'running')`, [args.userId,id,threadId,inputHash,String(args.text || (args.audio ? '(Голосовое сообщение)' : args.image || args.images?.length ? '(Фотография)' : '')).slice(0,4000),args.channel || 'app']);
+        await claim.query(`INSERT INTO ai_turns(user_id,id,thread_id,input_hash,question,channel,status) VALUES($1,$2,$3,$4,$5,$6,'running')`, [args.userId,id,threadId,inputHash,privateDraft.maskText(String(args.text || (args.audio ? '(Голосовое сообщение)' : args.image || args.images?.length ? '(Фотография)' : '')).slice(0,4000)),args.channel || 'app']);
         await claim.query('COMMIT');
       } catch (e) { await claim.query('ROLLBACK'); if (e.code === '23505') throw Object.assign(new Error('Предыдущий запрос ещё выполняется. Дождитесь ответа.'), { status: 409, code: 'AI_BUSY' }); throw e; }
       finally { claim.release(); }
@@ -139,12 +181,18 @@ const createConversations = pool => {
         const result = await turnContext.run({ id, userId: args.userId, threadId, mediaHash: media.length ? hash(media) : null }, () => execute({ ...args, signal: args.signal ? AbortSignal.any([args.signal,deadline]) : deadline,
           // Старые клиенты передают локальную историю. Новые используют общую.
           history: args.sharedHistory ? past : (args.history || []),
+          previousTurn: args.sharedHistory ? past.at(-1)?.previousTurn : undefined,
+          previousReview: args.sharedHistory ? past.at(-1)?.reviewContext : undefined,
           onStep: step => { args.onStep?.(step); void pool.query("UPDATE ai_turns SET step=$3,updated_at=NOW() WHERE user_id=$1 AND id=$2", [args.userId,id,String(step).slice(0,200)]).catch(() => {}); },
         }));
         const out = { ...result, requestId: id, threadId };
-        await pool.query("UPDATE ai_turns SET status='done',result=$3,step=$4,updated_at=NOW() WHERE user_id=$1 AND id=$2", [args.userId,id,JSON.stringify(out),({verified_report:'Отчёт получен',partial:'Частичный результат',service_unavailable:'Сервис ответов недоступен'})[out.responseOutcome] || 'Завершено']);
+        await pool.query("UPDATE ai_turns SET status='done',result=$3,step=$4,updated_at=NOW() WHERE user_id=$1 AND id=$2", [args.userId,id,JSON.stringify(privateDraft.remember(args.userId,threadId,id,out)),({verified_report:'Отчёт получен',partial:'Частичный результат',service_unavailable:'Сервис ответов недоступен'})[out.responseOutcome] || 'Завершено']);
         return { ...out, focus: await memory.visibleFocus(args.userId, threadId) };
       } catch (e) {
+        if(e.code==='AI_LIMIT'){
+          await pool.query("DELETE FROM ai_turns WHERE user_id=$1 AND id=$2 AND status='running'",[args.userId,id]);
+          throw e;
+        }
         await pool.query("UPDATE ai_turns SET status='failed',step='Нужна проверка результата',updated_at=NOW() WHERE user_id=$1 AND id=$2", [args.userId,id]).catch(() => {});
         throw e;
       }
@@ -164,6 +212,7 @@ const createConversations = pool => {
     } catch (e) { await db.query('ROLLBACK'); throw e; }
     finally { db.release(); }
     // Память разговора привязана к ветке: новая ветка и так начинается с нуля, старую убираем
+    privateDraft.clear(userId);
     if (!previousThread) return;
     await memory.clear(userId, previousThread).catch(e => console.warn('AI: память разговора не очищена:', e.message));
   };

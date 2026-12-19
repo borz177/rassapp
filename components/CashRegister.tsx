@@ -1,3 +1,4 @@
+import {useAgentScreen} from '../src/agentScreen';
 import {poolInvestorRate,expectedManagerOriginShares} from '../shared/profit.js';
 import { investorPalette, POOL_PARTICIPANT_PALETTE, POOL_PANEL_CLASS, POOL_COUNT_CLASS } from '../src/investorPalette';
 import PoolAccountingSheet from './PoolAccountingSheet';
@@ -523,6 +524,8 @@ const CashRegister: React.FC<CashRegisterProps> = ({
   // остаётся списком счетов, а цифры показываются там, где к ним есть вопрос.
   const [detailsAccountId, setDetailsAccountId] = useState<string | null>(null);
   const detailsAccount = accounts.find(a => a.id === detailsAccountId) ?? null;
+  const screenAccount=poolAccount || selectedSharedAccount || detailsAccount;
+  useAgentScreen('CASH_REGISTER',screenAccount ? {kind:'accounts',id:screenAccount.id,label:screenAccount.name} : null);
   // Тот же ключ, что у баланса на Главной: «скрыть суммы» — одно намерение, и
   // прятать их по отдельности в двух местах пришлось бы дважды.
   const [hideTotal, setHideTotal] = useState(() => {

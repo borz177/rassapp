@@ -402,33 +402,7 @@ const createApiV1Router = ({ pool, checkContractLimit, planLimits, checkFeatureA
     return rows;
   };
 
-  // Пересчёт графика от фактических денег: какие плановые строки закрыты и
-  // сколько осталось долга. Повторяет хвост reconcileSalePaymentPlan из App.tsx —
-  // без него платёж, проведённый через API, виден в истории, но график
-  // продолжает показывать месяц неоплаченным.
-  const reconcile = sale => {
-    if (!Array.isArray(sale.paymentPlan)) return sale;
-    const realPaid = sale.paymentPlan.filter(p => p.isPaid && p.isRealPayment !== false);
-    const totalRealPaid = realPaid.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
-    const totalDiscounts = realPaid.reduce((sum, p) => sum + (Number(p.discountAmount) || 0), 0);
-    const scheduled = sale.paymentPlan.filter(p => p.isRealPayment !== true)
-      .sort((a, b) => new Date(a.date) - new Date(b.date));
-    const totalDue = Math.max(0, num(sale.totalAmount) - num(sale.downPayment));
-
-    let surplus = totalRealPaid + totalDiscounts;
-    const reconciled = scheduled.map(p => {
-      const covered = surplus >= p.amount - 0.01;
-      if (covered) surplus = Math.max(0, surplus - p.amount);
-      return { ...p, isPaid: covered };
-    });
-    const remaining = Math.max(0, Math.round((totalDue - totalRealPaid - totalDiscounts) * 100) / 100);
-    return {
-      ...sale,
-      paymentPlan: [...reconciled, ...sale.paymentPlan.filter(p => p.isRealPayment === true)],
-      remainingAmount: remaining,
-      status: remaining === 0 && sale.status === 'ACTIVE' ? 'COMPLETED' : sale.status,
-    };
-  };
+  const reconcile = require('./reconcilePayment');
 
   router.get('/contracts', requireScope('read'), route(async (req, res) => {
     const p = paging(req, res); if (!p) return;
@@ -591,74 +565,100 @@ const createApiV1Router = ({ pool, checkContractLimit, planLimits, checkFeatureA
     discountAmount: { type: 'money', min: 0 },
   };
 
-  router.post('/payments', requireScope('write'), route(async (req, res) => {
-    const value = body(req, res, paymentSchema); if (!value) return;
-    const userId = tenant(req);
-
-    // Транзакция с блокировкой строки: два одновременных платежа по одному
-    // договору иначе затирают друг друга — второй перезапишет остаток, будто
-    // первого не было.
-    const client = await pool.connect();
+  // Общий расчёт одиночного платежа и группы. Вся группа, включая отмену,
+  // записывается через одно соединение и одну квитанцию идемпотентности.
+  const writePayments = async (req,res,values,{batch=false,undo=false}={})=>{
+    const userId=tenant(req),receipts=[];
+    let contract;
+    const client=await pool.connect();
     try {
       await client.query('BEGIN');
-      const { rows } = await client.query(
-        `SELECT data FROM data_items WHERE id = $1 AND user_id = $2 AND type = 'sales' FOR UPDATE`,
-        [value.contractId, userId]
-      );
-      if (!rows[0]) {
-        await client.query('ROLLBACK');
-        return fail(res, 404, CODES.NOT_FOUND, 'Договор не найден.');
-      }
-      const sale = rows[0].data;
-      const poolOriginal = structuredClone(sale);
-      if (!Array.isArray(sale.paymentPlan)) sale.paymentPlan = [];
+      for(const value of values){
+        const { rows } = await client.query(
+          `SELECT data FROM data_items WHERE id = $1 AND user_id = $2 AND type = 'sales' FOR UPDATE`,
+          [value.contractId, userId]
+        );
+        if (!rows[0]) {
+          await client.query('ROLLBACK');
+          return fail(res, 404, CODES.NOT_FOUND, 'Договор не найден.');
+        }
+        const sale = rows[0].data;
+        const poolOriginal = structuredClone(sale);
+        if (!Array.isArray(sale.paymentPlan)) sale.paymentPlan = [];
 
-      const overpay = Math.round((value.amount - num(sale.remainingAmount)) * 100) / 100;
-      if (overpay > 0.01 && String(req.query.allowOverpay) !== 'true') {
-        await client.query('ROLLBACK');
-        return fail(res, 409, CODES.CONFLICT,
-          'Сумма больше остатка долга. Если переплата намеренная, повторите запрос с ?allowOverpay=true.',
-          { remainingAmount: num(sale.remainingAmount), overpayment: overpay });
-      }
+        if (undo) {
+          const index=sale.paymentPlan.findIndex(p=>p.id===value.paymentId && p.isRealPayment===true);
+          if(index<0){
+            await client.query('ROLLBACK');
+            return fail(res,409,CODES.CONFLICT,'Платёж изменился. Отмена группы не выполнена.');
+          }
+          sale.paymentPlan.splice(index,1);
+          if(sale.status==='COMPLETED')sale.status='ACTIVE';
+        } else {
+          const overpay = Math.round((value.amount - num(sale.remainingAmount)) * 100) / 100;
+          if (overpay > 0.01 && String(req.query.allowOverpay) !== 'true') {
+            await client.query('ROLLBACK');
+            return fail(res, 409, CODES.CONFLICT,
+              'Сумма больше остатка долга. Если переплата намеренная, повторите запрос с ?allowOverpay=true.',
+              { remainingAmount: num(sale.remainingAmount), overpayment: overpay });
+          }
 
-      const discount = num(value.discountAmount);
-      if (discount > 0 && Math.abs(value.amount + discount - num(sale.remainingAmount)) > 1) {
-        await client.query('ROLLBACK');
-        return fail(res, 422, CODES.VALIDATION,
-          'Скидка даётся только при полном погашении: сумма платежа и скидка вместе должны закрыть остаток долга.',
-          { remainingAmount: num(sale.remainingAmount) });
-      }
-      const discountPercent = discount > 0 ? Math.round(discount / num(sale.remainingAmount) * 1000) / 10 : 0;
-      const payment = {
-        id: newId('pay'), saleId: sale.id, amount: value.amount,
-        date: value.date || new Date().toISOString(),
-        actualDate: new Date().toISOString(),
-        isPaid: true, isRealPayment: true,
-        note: value.note || (discount > 0 ? `Полное погашение со скидкой ${discountPercent.toFixed(1)}% (−${discount} ₽)`
-          : req.apiAuth?.key?.isAgent ? 'FinUchetGPT' : 'Платёж через API'),
-        // Скидка — из прибыли, по процентам инвесторов и менеджера (shared/profit.js moneyInProfit)
-        ...(discount > 0 ? { discountAmount: discount, discountPercent, discountFromProfit: true } : {}),
-        ...viaAi(req),
-      };
-      sale.paymentPlan.push(payment);
-      const updated = reconcile(sale);
-      if(poolAccountingService)await poolAccountingService.guardWrite(userId,'sales',updated,poolOriginal);
+          const discount = num(value.discountAmount);
+          if (discount > 0 && Math.abs(value.amount + discount - num(sale.remainingAmount)) > 1) {
+            await client.query('ROLLBACK');
+            return fail(res, 422, CODES.VALIDATION,
+              'Скидка даётся только при полном погашении: сумма платежа и скидка вместе должны закрыть остаток долга.',
+              { remainingAmount: num(sale.remainingAmount) });
+          }
+          const discountPercent = discount > 0 ? Math.round(discount / num(sale.remainingAmount) * 1000) / 10 : 0;
+          const payment = {
+            id: newId('pay'), saleId: sale.id, amount: value.amount,
+            date: value.date || new Date().toISOString(),
+            actualDate: new Date().toISOString(),
+            isPaid: true, isRealPayment: true,
+            note: value.note || (discount > 0 ? `Полное погашение со скидкой ${discountPercent.toFixed(1)}% (−${discount} ₽)`
+              : req.apiAuth?.key?.isAgent ? 'FinUchetGPT' : 'Платёж через API'),
+            // Скидка — из прибыли, по процентам инвесторов и менеджера (shared/profit.js moneyInProfit)
+            ...(discount > 0 ? { discountAmount: discount, discountPercent, discountFromProfit: true } : {}),
+            ...viaAi(req),
+          };
+          sale.paymentPlan.push(payment);
+          receipts.push({id:payment.id,contractId:sale.id,amount:payment.amount,date:payment.date,kind:'payment',note:payment.note});
+        }
+        const updated = reconcile(sale);
+        if(poolAccountingService)await poolAccountingService.guardWrite(userId,'sales',updated,poolOriginal);
 
-      await client.query(
-        `UPDATE data_items SET data = $1, updated_at = NOW() WHERE id = $2 AND user_id = $3`,
-        [JSON.stringify(updated), sale.id, userId]
-      );
+        await client.query(
+          `UPDATE data_items SET data = $1, updated_at = NOW() WHERE id = $2 AND user_id = $3`,
+          [JSON.stringify(updated), sale.id, userId]
+        );
+        if(!batch)contract=mapContract(updated);
+      }
       await client.query('COMMIT');
-      created(res, {
-        payment: { id: payment.id, contractId: sale.id, amount: payment.amount, date: payment.date, kind: 'payment', note: payment.note },
-        contract: mapContract(updated),
-      }, `/api/v1/contracts/${sale.id}`);
-    } catch (e) {
-      await client.query('ROLLBACK').catch(() => {});
+      if(batch)return ok(res,{payments:receipts,count:values.length});
+      created(res,{payment:receipts[0],contract},'/api/v1/contracts/'+receipts[0].contractId);
+    } catch(e){
+      await client.query('ROLLBACK').catch(()=>{});
       throw e;
-    } finally {
-      client.release();
+    } finally {client.release();}
+  };
+  router.post('/payments',requireScope('write'),route(async(req,res)=>{
+    const value=body(req,res,paymentSchema);
+    if(value)return writePayments(req,res,[value]);
+  }));
+  router.post('/payments/agent-batch',requireScope('write'),route(async(req,res)=>{
+    if(!req.apiAuth.key?.isAgent || !req.get('idempotency-key') || !req.get('x-ai-expected-state'))
+      return fail(res,403,CODES.FORBIDDEN,'Требуется подтверждение агента.');
+    const {payments,undo=false}=req.body||{};
+    if(!Array.isArray(payments)||payments.length<2||payments.length>50||typeof undo!=='boolean'||req.query.allowOverpay)
+      return fail(res,422,CODES.VALIDATION,'Проверьте список платежей.');
+    const values=[];
+    for(const row of payments){
+      const v=validate(row,undo?{contractId:paymentSchema.contractId,paymentId:paymentSchema.contractId}:paymentSchema);
+      if(!v.ok||v.value.discountAmount)return fail(res,422,CODES.VALIDATION,'Проверьте строку '+(values.length+1));
+      values.push(v.value);
     }
+    return writePayments(req,res,values,{batch:true,undo});
   }));
 
   router.delete('/payments/:id', requireScope('write'), route(async (req, res) => {

@@ -2,14 +2,21 @@
 const finance=require('./financialContext');
 const VERSION = 1;
 const TTL = 12 * 60 * 60 * 1000;
-const draftKeys = ['customerId','newCustomer','productName','buyPrice','markupPercent','totalPrice','monthlyPayment','months','downPayment','accountId','paymentDay','firstPaymentDate','sendToWhatsApp','confirmedNewCustomer','noPhone','guarantorName','guarantorPhone','guarantorPhoto'];
+const draftKeys = ['customerId','newCustomer','productName','buyPrice','markupPercent','totalPrice','monthlyPayment','months','downPayment','accountId','paymentDay','firstPaymentDate','sendToWhatsApp','confirmedNewCustomer','noPhone','guarantorName','guarantorPhone','guarantorPhoto','guarantorPhone2','guarantorPassportSeries','guarantorPassportNumber','guarantorPassportIssuedBy','guarantorAddress','secondGuarantorName','secondGuarantorPhone','secondGuarantorPhone2','secondGuarantorPassportSeries','secondGuarantorPassportNumber','secondGuarantorPassportIssuedBy','secondGuarantorAddress','productId','funding','requiresForm'];
 const identityKeys = ['name','phone','birthDate','passportSeries','passportNumber','passportIssuedBy','passportIssueDate','passportDivisionCode','address'];
 const pick = (obj, keys) => Object.fromEntries(keys.filter(k => obj?.[k] !== undefined && obj[k] !== null).map(k => [k, obj[k]]));
 const key = v => String(v || '').normalize('NFKC').toLowerCase().replace(/ё/g,'е').replace(/\s+/g,' ').trim();
 const cleanDraft = value => {
   const out = pick(value, draftKeys);
   for (const [k,v] of Object.entries(out)) {
-    if (k === 'newCustomer') {
+    if (k === 'funding') {
+      out.requiresForm = true;
+      if (!Array.isArray(v) || v.length < 2 || v.length > 50) { delete out[k]; continue; }
+      out[k] = v.map(row=>({
+        accountId:typeof row?.accountId==='string'?row.accountId.slice(0,150):'',
+        amount:Number.isFinite(row?.amount)&&row.amount>0?row.amount:0
+      }));
+    } else if (k === 'newCustomer') {
       out[k] = Object.fromEntries(Object.entries(pick(v, identityKeys)).filter(([,x]) => typeof x === 'string').map(([f,x]) => [f,x.slice(0,500)]));
     } else if (typeof v === 'string') out[k] = v.slice(0,500);
     else if (!['number','boolean'].includes(typeof v) || (typeof v === 'number' && !Number.isFinite(v))) delete out[k];
@@ -40,7 +47,9 @@ const read = (history, now = Date.now()) => {
   if (state.draft && typeof state.draft === 'object') out.draft = cleanDraft(state.draft);
   if (typeof state.draftActionId === 'string') out.draftActionId = state.draftActionId.slice(0,120);
   if (Array.isArray(state.missing)) out.missing = state.missing.filter(v=>typeof v==='string').slice(0,12).map(v=>v.slice(0,500));
-  if (typeof state.task?.name === 'string') out.task = {name:state.task.name.slice(0,80),args:pick(state.task.args,['contractId','accountId','from','to','metric','threshold','account'])};
+  if (typeof state.task?.name === 'string') out.task = {name:state.task.name.slice(0,80),args:pick(state.task.args,['contractId','accountId','from','to','metric','threshold','account','offset'])};
+  if (out.task?.name === 'app_help' && typeof state.task.args?.guide === 'string' && /^[a-z]{1,24}$/.test(state.task.args.guide))
+    out.task.args.guide = state.task.args.guide;
   if (typeof state.report?.investor === 'string' && state.report.investor) {
     out.report = Object.fromEntries(Object.entries(pick(state.report,['investor','accountId','from','to'])).filter(([,v])=>typeof v==='string').map(([k,v])=>[k,v.slice(0,120)]));
   }
@@ -58,27 +67,16 @@ const create = (history, text, now = Date.now()) => {
     mergeDraft(args) {
       const previous = state.draft;
       if (!previous) return cleanDraft(args);
-      const editText = text.trim().replace(/^(\d+)\s*(месяц(?:а|ев)?|мес\.?)\s*[.!?]*$/iu,'срок $1 $2');
-      const edit = editText.match(/^(?:(?:а|теперь|поменяй|измени|сделай|поставь)\s+)*(срок|наценк[ау]|закуп|первый взнос|взнос)\s*(?:на\s+)?(\d+(?:[.,]\d+)?)\s*(месяц(?:а|ев)?|мес\.?|%|процент(?:а|ов)?|тыс\.?|тысяч(?:и)?|к|руб(?:лей|ля)?\.?|₽)?[\s.!?]*$/iu);
+      const patch=require('./draftChanges').edit(text);
+      if(patch?.values)return cleanDraft(require('./draftChanges').apply(previous,patch.values));
+      if(patch?.error)return cleanDraft(previous);
       const different = (args.customerId && previous.customerId && args.customerId !== previous.customerId)
         || (args.newCustomer?.name && previous.newCustomer?.name && key(args.newCustomer.name) !== key(previous.newCustomer.name))
         || (args.customerId && previous.newCustomer && !previous.customerId)
         || (args.newCustomer?.name && previous.customerId && !args.customerId);
-      if (different && !edit) return cleanDraft(args);
+      if (different) return cleanDraft(args);
       let next = { ...previous, ...cleanDraft(args) };
       if (args.newCustomer || previous.newCustomer) next.newCustomer = { ...previous.newCustomer, ...args.newCustomer };
-      // У однозначного короткого изменения остальные условия берём из черновика,
-      // даже если модель по ошибке прислала новые значения этих условий.
-      if (edit) {
-        const field = /^срок/iu.test(edit[1]) ? 'months' : /^нацен/iu.test(edit[1]) ? 'markupPercent' : /^закуп/iu.test(edit[1]) ? 'buyPrice' : 'downPayment';
-        let amount = Number(edit[2].replace(',','.')) * (/^(тыс|тысяч|к)/iu.test(edit[3] || '') ? 1000 : 1);
-        if (field === 'buyPrice' && !edit[3] && amount < 1000 && amount > 0) amount *= 1000;
-        next = cleanDraft(previous);
-        next[field] = amount;
-        if (field === 'markupPercent') { delete next.totalPrice; delete next.monthlyPayment; }
-        if (field === 'buyPrice' && previous.markupPercent != null) delete next.totalPrice;
-        if (field === 'months' && previous.monthlyPayment) delete next.totalPrice;
-      }
       return cleanDraft(next);
     },
     draft(args, missing, actionId) {
@@ -141,6 +139,8 @@ const retryReply = (text, workflow) => {
   if (!retryAsked(text) || !workflow) return null;
   if (workflow.uncertain || (workflow.status === 'failed' && !workflow.done)) return 'Предыдущий запрос прервался или результат операции не подтверждён. Сначала проверьте историю операций. Повторно ничего не выполнено.';
   if(workflow.expired&&workflow.pending)return 'Подготовленная отправка устарела. Попросите подготовить её заново. Выполненные операции повторно не проводились.';
+  if(workflow.resumable?.length&&workflow.done&&!workflow.failed&&workflow.steps?.every(s=>s.status==='done'||s.status==='pending'&&workflow.resumable.some(a=>a.id===s.id)))
+    return 'Осталось отправить документ. Проверьте получателя в карточке. Выполненные операции повторно не проводились.';
   if (workflow.done && (workflow.pending || workflow.failed)) return 'Часть предыдущих действий выполнена, остальные ждут подтверждения или завершились ошибкой. Проверьте карточки действий. Повторно ничего не выполнено.';
   if(workflow.queued)return 'Сообщение принято в очередь WhatsApp. Отправка клиенту пока не подтверждена. Повторно ничего не отправлялось.';
   if (workflow.done) return 'Предыдущее действие уже выполнено. Повторно ничего не выполнено. Для новой операции укажите её данные.';

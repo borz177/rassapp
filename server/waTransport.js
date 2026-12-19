@@ -87,7 +87,7 @@ const errText = (e) => {
   return `${e.message}${status ? ` | HTTP ${status}` : ''}${body ? ` | ${body}` : ''}`;
 };
 
-function createWaTransport(pool, { enqueueOnly = false, onQueueResult, prepareSigning } = {}) {
+function createWaTransport(pool, { enqueueOnly = false, onQueueResult, prepareSigning, allowAgentContract } = {}) {
   const ensureTable = async () => {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS wa_builtin (
@@ -298,6 +298,12 @@ function createWaTransport(pool, { enqueueOnly = false, onQueueResult, prepareSi
       if (state === 'expired') return { skip: 'Green API: закончился оплаченный период. Продлите подключение в Green API.' };
       if (state === 'invalidToken') return { skip: 'Green API: ключ не подходит. Проверьте подключение в настройках.' };
       if (state !== 'authorized') return { retry: 'Ожидаем восстановления связи с WhatsApp' };
+      if(job.payload?.agentContract){
+        const delivery=require('./ai/contractDelivery');
+        const current=await delivery.verify(pool,job.user_id,job.payload.agentContract);
+        if(!current || delivery.validPhone(current.customer.phone)!==job.phone)return {skip:'Данные договора или клиента изменились'};
+        if(!allowAgentContract || !await allowAgentContract(job.user_id))return {skip:'Нет доступа к отправке из агента'};
+      }
       if (!isBuiltin(settings)) return { reminder, signingMessage };
       const session = await getBuiltin(job.user_id);
       if (!session) return { retry: 'Ожидаем подключения WhatsApp' };
@@ -314,6 +320,15 @@ function createWaTransport(pool, { enqueueOnly = false, onQueueResult, prepareSi
         const r = await wuz('post', job.kind === 'document' ? '/chat/send/document' : '/chat/send/text',
           prepared.token, body, job.kind === 'document' ? 60000 : 20000);
         return field(r, 'Id') || null;
+      }
+      if(job.kind==='document'){
+        const form=new FormData();
+        form.append('chatId',job.phone+'@c.us');
+        form.append('fileName',job.payload.fileName);
+        form.append('file',new Blob([Buffer.from(job.payload.base64,'base64')],{type:'application/pdf'}),'document.pdf');
+        const sent=await axios.post(`${GREEN_API}/waInstance${settings.idInstance}/sendFileByUpload/${settings.apiTokenInstance}`,
+          form,{timeout:60000,maxRedirects:0});
+        return sent.data?.idMessage || null;
       }
       const r = await axios.post(`${GREEN_API}/waInstance${settings.idInstance}/sendMessage/${settings.apiTokenInstance}`,
         { chatId: `${job.phone}@c.us`, message: prepared.signingMessage || job.payload.message }, { timeout: 15000 });
@@ -338,7 +353,8 @@ function createWaTransport(pool, { enqueueOnly = false, onQueueResult, prepareSi
   const sendText = (userId, settings, phone, message, logTag = '', options = {}) =>
     sendQueued(userId, settings, phone, 'text', { message, ...(options.signingRequestId ? { signingRequestId: options.signingRequestId } : {}) }, options);
   const sendDocument = (userId, phone, base64, fileName, mime = 'application/pdf', options = {}) =>
-    sendQueued(userId, { provider: 'builtin' }, phone, 'document', { base64, fileName, mime }, options);
+    sendQueued(userId, options.settings || { provider: 'builtin' }, phone, 'document',
+      {base64,fileName,mime,...(options.agentContract?{agentContract:options.agentContract}:{})},options);
 
   return {
     ensureTable: async () => { await ensureTable(); await queue.ensure(); }, builtinAvailable, getBuiltin, ensureBuiltinSession, removeBuiltinSession,

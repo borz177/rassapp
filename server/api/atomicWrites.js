@@ -79,6 +79,7 @@ const createAtomicWrites = pool => {
           if (success) await client.query(`INSERT INTO api_idempotency(user_id,key,endpoint,request_hash,status,response)
             VALUES($1,$2,$3,$4,$5,$6)`, [userId, key, endpoint, requestHash, res.statusCode, JSON.stringify(body ?? null)]);
           await release(success);
+          if (!success) res.setHeader('X-Write-Rolled-Back','1');
           res.json = originalJson; res.end = originalEnd;
           if (empty) originalEnd(); else originalJson(body);
         } catch {

@@ -1,13 +1,14 @@
 /**
  * Что прокручивается у основных разделов (Главная, Клиенты…).
  *
- * Обычно — само окно. В приложении для Mac с парящими панелями (.shell-floating,
- * см. src/index.css) содержимое — отдельная карточка и листается внутри себя:
- * иначе её скруглённые края уезжали бы вместе со страницей. Тогда это <main>.
+ * В iOS PWA и на широком экране в приложении для Mac это <main>.
+ * В остальных случаях прокручивается само окно.
  */
 export const rootScroller = (): HTMLElement | null => {
   if (typeof document === 'undefined') return null;
-  if (!document.documentElement.classList.contains('shell-floating')) return null;
+  const classes = document.documentElement.classList;
+  if (classes.contains('ios-standalone')) return document.querySelector<HTMLElement>('main.shell-main');
+  if (!classes.contains('shell-floating')) return null;
   const main = document.querySelector<HTMLElement>('main.shell-main');
   // На узком окне (телефонная раскладка) карточки нет — листается окно
   return main && getComputedStyle(main).overflowY === 'auto' ? main : null;
