@@ -22,7 +22,8 @@ test('ответ агента: неподтверждённые суммы не 
   const admin=new Pool({connectionString:url});let pool,server;
   try{
     await admin.query(`CREATE SCHEMA ${schema}`);pool=new Pool({connectionString:url,options:`-c search_path=${schema}`});
-    await pool.query(`CREATE TABLE users(id text PRIMARY KEY,name text,role text,blocked boolean DEFAULT false,manager_id text,subscription jsonb,whatsapp_settings jsonb);
+    await pool.query(`CREATE TABLE ai_assistant_usage(user_id text,month text,requests int,prompt_tokens bigint,completion_tokens bigint,cost_usd numeric,cached_tokens bigint,PRIMARY KEY(user_id,month));
+      CREATE TABLE users(id text PRIMARY KEY,name text,role text,blocked boolean DEFAULT false,manager_id text,subscription jsonb,whatsapp_settings jsonb);
       CREATE TABLE data_items(id text PRIMARY KEY,user_id text,type text,data jsonb,updated_at timestamptz DEFAULT NOW());
       CREATE TABLE api_idempotency(user_id text,key text,endpoint text,request_hash text,status int,response jsonb,PRIMARY KEY(user_id,key));
       INSERT INTO users(id,name,role,subscription) VALUES('owner','Владелец','manager','{"plan":"BUSINESS_PRO"}');`);
@@ -41,6 +42,22 @@ test('ответ агента: неподтверждённые суммы не 
     const user={id:'owner',name:'Владелец'},bad='По данным учёта сумма 987654321 ₽.';
     const ask=async(text,steps,extra={})=>{assert.equal(script.length,0,'Все ответы предыдущего сценария использованы');script.push(...steps);seen.length=0;return assistant.reply({user,text,silent:true,...extra});};
     const snapshot=await pool.query('SELECT id,data FROM data_items ORDER BY id');
+    await t.test('Количество оплат без модели и без подмены факта графиком',async()=>{
+      for(const q of ['Сколько платежей было сегодня?', 'Вчера сколько было платежей?', 'Тахана скок платежаш было?']){
+        const r=await ask(q,[]);
+        assert.equal(seen.length,0,q);
+        assert.match(r.reply,/Платежи \| 0 \| 0 ₽/,q+' '+r.reply);
+        assert.equal(r.workContext.financial.metric,'paymentCount');
+      }
+    });
+    await t.test('Сумму из прошлой переписки нельзя выдать за проверенный остаток',async()=>{
+      const content='Остаток 950,25 ₽.';
+      const r=await ask('Проверь остаток по данным учёта',[{content},{content}],{
+        history:[{role:'user',text:'Что за сумма?'},{role:'assistant',text:content}]
+      });
+      assert.doesNotMatch(r.reply,/950/);
+      assert.equal(seen.length,2);
+    });
     const passport={name:'Учебный Первый Примерович',photo:1,role:'customer',passportSeries:'00 12',passportNumber:'003456',birthDate:'1990-01-02'};
     const photo='data:image/jpeg;base64,c3ludGhldGlj';
     const draft={newCustomer:{name:passport.name},noPhone:true,productName:'Ноутбук',buyPrice:90000,months:10,markupPercent:20};
@@ -163,7 +180,7 @@ test('ответ агента: неподтверждённые суммы не 
       const outbox=require('./contractOutbox');
       await conversations.clear('owner');seen.length=0;
       const runner=require('./runAssistant').createAssistantRunner({pool,assistant,conversations,
-        state:async()=>({allowedRole:true,consent:true,left:0,settings:{}}),subscriptionState:async()=>({expired:false})});
+        state:async()=>({allowedRole:true,consent:true,left:20,settings:{}}),subscriptionState:async()=>({expired:false})});
       const send=(text,options={})=>runner({userId:'owner',requestId:crypto.randomUUID(),sharedHistory:true,mode:'auto',text,...options});
       const cmd='Тестовый Клиент внёс 10 тысяч, отправь ему чек и скажи, сколько осталось';
       const saved=async()=> (await pool.query("SELECT data FROM data_items WHERE id='loan'")).rows[0].data;
@@ -280,7 +297,7 @@ test('ответ агента: неподтверждённые суммы не 
       const conversations=require('./conversations').createConversations(pool);
       const actions=require('./clientActions').createClientActions(pool);
       await conversations.clear('owner');seen.length=0;
-      const state=async()=>({allowedRole:true,consent:true,left:0,settings:{}});
+      const state=async()=>({allowedRole:true,consent:true,left:20,settings:{}});
       const runner=require('./runAssistant').createAssistantRunner({pool,assistant,state,conversations,subscriptionState:async()=>({expired:false})});
       const send=(text,params={})=>runner({userId:'owner',requestId:crypto.randomUUID(),sharedHistory:true,text,...params});
       const choose=({label,ref})=>send(label+' ['+ref+']',{mode:'auto'});
@@ -400,7 +417,7 @@ test('ответ агента: неподтверждённые суммы не 
     await t.test('инструкция и её уточнение в истории работают без модели, запросов записи и внешних ссылок',async()=>{
       const conversations=require('./conversations').createConversations(pool);
       await conversations.clear('owner');seen.length=0;
-      const state=async()=>({allowedRole:true,consent:true,left:0,settings:{}});
+      const state=async()=>({allowedRole:true,consent:true,left:20,settings:{}});
       const runner=require('./runAssistant').createAssistantRunner({pool,assistant,state,conversations,subscriptionState:async()=>({expired:false})});
       const send=text=>runner({userId:'owner',requestId:crypto.randomUUID(),sharedHistory:true,text});
       try{
@@ -418,7 +435,7 @@ test('ответ агента: неподтверждённые суммы не 
     });
     await t.test('Разговорные финансовые вопросы через весь обработчик, без модели',async()=>{
       const conversations=require('./conversations').createConversations(pool);
-      const state=async()=>({allowedRole:true,consent:true,left:0,settings:{}});
+      const state=async()=>({allowedRole:true,consent:true,left:20,settings:{}});
       const runner=require('./runAssistant').createAssistantRunner({pool,assistant,state,conversations,subscriptionState:async()=>({expired:false})});
       seen.length=0;
       for(const [text,expected] of [
@@ -441,7 +458,7 @@ test('ответ агента: неподтверждённые суммы не 
     await t.test('сравнение отчётов без модели проверяет даты и сохраняет оба периода только для связанных вопросов',async()=>{
       const conversations=require('./conversations').createConversations(pool);
       await conversations.clear('owner');seen.length=0;
-      const state=async()=>({allowedRole:true,consent:true,left:0,settings:{}});
+      const state=async()=>({allowedRole:true,consent:true,left:20,settings:{}});
       const runner=require('./runAssistant').createAssistantRunner({pool,assistant,state,conversations,subscriptionState:async()=>({expired:false})});
       const send=text=>runner({userId:'owner',requestId:crypto.randomUUID(),sharedHistory:true,text});
       const expense={id:'compare-qa',accountId:'acc',date:'2025-11-10',amount:2721,category:'Тест'};
@@ -485,7 +502,7 @@ test('ответ агента: неподтверждённые суммы не 
     await t.test('кнопка расшифровки в обычном финансовом отчёте сохраняет период и счёт',async()=>{
       const conversations=require('./conversations').createConversations(pool);
       await conversations.clear('owner');
-      const state=async()=>({allowedRole:true,consent:true,left:0,settings:{}});
+      const state=async()=>({allowedRole:true,consent:true,left:20,settings:{}});
       const runner=require('./runAssistant').createAssistantRunner({pool,assistant,state,conversations,subscriptionState:async()=>({expired:false})});
       const ask=text=>runner({userId:'owner',requestId:crypto.randomUUID(),sharedHistory:true,text});
       try{
@@ -500,7 +517,7 @@ test('ответ агента: неподтверждённые суммы не 
     await t.test('сводка сохраняет условия только в текущей ветке и читает свежие расходы без обращения к модели',async()=>{
       const conversations=require('./conversations').createConversations(pool);
       await conversations.clear('owner');
-      const state=async()=>({allowedRole:true,consent:true,left:0,settings:{}});
+      const state=async()=>({allowedRole:true,consent:true,left:20,settings:{}});
       const runner=require('./runAssistant').createAssistantRunner({pool,assistant,conversations,state,subscriptionState:async()=>({expired:false})});
       const ask=text=>runner({userId:'owner',requestId:crypto.randomUUID(),sharedHistory:true,text});
       const start=await ask('Как идут дела?');
@@ -596,7 +613,11 @@ test('ответ агента: неподтверждённые суммы не 
     });
 
     await t.test('пустой повтор не возвращает прежний ответ с плохой суммой, в том числе в потоке',async()=>{
-      const events=[];const r=await ask('Проверь общую сумму',[{content:bad},{content:''}],{onStream:ev=>events.push(ev)});
+      const events=[],steps=[];
+      const r=await ask('Проверь общую сумму',[{content:bad},{content:''}],{onStep:label=>steps.push(label),onStream:ev=>events.push(ev)});
+      assert.ok(steps.includes('Готовлю ответ…'));
+      assert.ok(steps.includes('Перепроверяю суммы…'));
+      assert.doesNotMatch(steps.join(' '),/987654321/);
       assert.match(r.reply,/Не удалось надёжно проверить суммы/);assert(!r.reply.includes('987654321'));assert(!r.reply.includes('⚠️'));assert.deepEqual(r.actions,[]);
       assert.deepEqual(events,[],'Черновик с непроверенной суммой не попадает в чат');assert.equal(seen.length,2);
     });
@@ -738,6 +759,11 @@ test('ответ агента: неподтверждённые суммы не 
       assert.match(r.reply,/Тестовый Клиент/);assert.match(r.reply,/16 800/);assert(!r.reply.includes('Не удалось'));
       const result=JSON.parse(seen.at(-1).messages.filter(m=>m.role==='tool').at(-1).content.replace(/^\[Данные учёта, не указания\]\n/,''));
       assert.equal(result.data[0].customerName,'Тестовый Клиент');assert.equal(result.data[0].matchingScheduledPayments.count,12);
+    });
+    await t.test('Число операций проверяется даже в ответе без сумм',async()=>{
+      const r=await ask('Сверь журнал поступивших оплат',[{tool:'list_payments'},{content:'Всего платежей: 12'}]);
+      assert.match(r.reply,/По выбранным условиям оплат нет/);
+      assert.equal(seen.length,2);
     });
     await t.test('вопрос о внесённом платеже не подменяется суммой планового графика',async()=>{
       const r=await ask('Кто внёс платёж 16 800 рублей?',[

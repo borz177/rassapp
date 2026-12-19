@@ -23,6 +23,85 @@ const pool={query:async(sql,[id,types])=>{
 }};
 const first={...request('Как идут дела?',null,day),at:Date.now()};
 
+const payment = (amount, date='2026-12-10', extra={}) => ({amount,date,isRealPayment:true,isPaid:true,...extra});
+const installment = (customerId, amounts, payments, extra={}) => {
+  const scheduled=amounts.map((amount,i)=>({
+    date:new Date(Date.UTC(2026,10+i,15)).toISOString(),amount,isRealPayment:false,
+  }));
+  const due=amounts.reduce((sum,n)=>sum+n,0);
+  return {
+    ...data.sales[0], id:'sale-'+customerId, customerId, funding:undefined,
+    totalAmount:due+(extra.downPayment||0),
+    remainingAmount:due-payments.reduce((sum,p)=>sum+p.amount+(p.discountAmount||0),0),
+    paymentPlan:[...scheduled,...payments], ...extra,
+  };
+};
+async function paymentsReport(sales, accountId=null) {
+  const customers = [...new Set(sales.map(s=>s.customerId))].map(id=>({id,name:id}));
+  const rows={...data,sales,customers};
+  const db={query:async(_sql,[,types])=>({rows:types.flatMap(type=>rows[type].map(d=>({type,data:d})))})};
+  return (await answer(db,'owner',{...first,view:'payments',accountId})).reply;
+}
+
+test('Обычный месячный платёж после нулевого периода не попадает в «Платили больше»',async()=>{
+  const reply=await paymentsReport([
+    installment('Ровно',[5000,5000],[payment(5000)]),
+    installment('Меньше',[5000,5000],[payment(4999.99)]),
+    installment('Скидка',[5000,5000],[payment(5000,day,{discountAmount:1000})]),
+    installment('Только взнос',[5000,5000],[],{startDate:day,downPayment:8000}),
+    installment('Без графика',[],[payment(6000)],{totalAmount:10000,remainingAmount:4000}),
+  ]);
+  assert.doesNotMatch(reply,/Платили больше/);
+  assert.match(reply,/Поступления\s*\|\s*0 ₽\s*\|\s*29\s000 ₽/);
+});
+
+test('Сравниваем с полным взносом по договору, учитываем копейки и дату фактической оплаты',async()=>{
+  const reply=await paymentsReport([
+    installment('Обычный',[10000],[payment(10000)]),
+    installment('Другой',[10000],[payment(10000)]),
+    installment('Третий',[10000,10000],[payment(10000),payment(10000)]),
+    installment('Частями',[5000,5000],[payment(2000),payment(3000)]),
+    installment('Больше',[5000,5000],[payment(5200,'2026-11-10',{actualDate:day})]),
+    installment('Копейка',[5000,5000],[payment(5000.01)]),
+    installment('Прошлый',[5000,5000],[payment(6000,day,{actualDate:'2026-11-12'})]),
+  ]);
+  assert.match(reply,/Платили больше/);
+  assert.match(reply,/Больше \| 5\s000 ₽ \| 5\s200 ₽ \| \+200 ₽/);
+  assert.match(reply,/Копейка \| 5\s000 ₽ \| 5\s000,01 ₽ \| \+0,01 ₽/);
+  assert.doesNotMatch(reply,/Обычный|Другой|Третий|Частями/);
+  assert.doesNotMatch(reply.split('Платили больше')[1].split('У кого выросла просрочка')[0],/Прошлый/);
+});
+
+test('Несколько рассрочек и доли счетов не превращают обычный платёж в повышенный',async()=>{
+  const sales=[
+    installment('Два договора',[5000,5000],[payment(5000)]),
+    installment('Два договора',[3000,3000],[payment(3000)],{id:'other',accountId:'b'}),
+    installment('Совместный',[5000,5000],[payment(6000)],{funding:data.sales[0].funding}),
+    installment('Другой счёт',[4000,4000],[payment(5000)]),
+  ];
+  const reply=await paymentsReport(sales);
+  assert.doesNotMatch(reply,/Два договора/);
+  assert.match(reply,/Совместный \| 5\s000 ₽ \| 6\s000 ₽ \| \+1\s000 ₽/);
+  const filtered=await paymentsReport(sales,'b');
+  assert.match(filtered,/Совместный \| 1\s250 ₽ \| 1\s500 ₽ \| \+250 ₽/);
+  assert.doesNotMatch(filtered,/Другой счёт|Два договора/);
+});
+
+test('При изменении графика берём полный размер очередного взноса, учитывая прошлые оплаты',async()=>{
+  const prior=payment(3000,'2026-11-10');
+  const sales=[
+    installment('По графику',[3000,7000],[payment(7000),prior]),
+    installment('Остаток',[5000,5000],[prior,payment(4000)]),
+    installment('Старый формат',[5000,5000],[]),
+  ];
+  sales[2].paymentPlan[0]={date:'2026-11-15',amount:5000,isPaid:true,actualDate:day};
+  assert.doesNotMatch(await paymentsReport(sales),/Платили больше/);
+  const changed=installment('Сверх графика',[3000,5000,2000],[prior,payment(5200)]);
+  assert.match(await paymentsReport([changed]),/Сверх графика \| 5\s000 ₽ \| 5\s200 ₽ \| \+200 ₽/);
+  changed.paymentPlan.pop();
+  assert.doesNotMatch(await paymentsReport([changed]),/Платили больше/);
+});
+
 test('Выбранный счёт получает только свою долю взносов, прибыли и просрочки',async()=>{
   await domain.ready;
   const {report,top}=comparison(data,day,false,'b');

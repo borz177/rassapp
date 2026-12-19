@@ -124,10 +124,11 @@ const createActionStore = pool => {
     await ready();
     await pool.query("UPDATE ai_actions SET status='cancelled',updated_at=NOW() WHERE id=$1 AND user_id=$2 AND status='pending'", [id, userId]);
   };
-  const list = async userId => {
+  const list = async (userId, ids) => {
     await ready();
     return (await pool.query(`SELECT id,status,payload->>'summary' AS summary,payload->>'tool' AS tool,
-      result,undo_result,created_at,updated_at,expires_at FROM ai_actions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100`, [userId])).rows;
+      result,undo_result,created_at,updated_at,expires_at FROM ai_actions WHERE user_id=$1
+      ${ids ? 'AND id=ANY($2::text[])' : 'ORDER BY created_at DESC LIMIT 100'}`, ids ? [userId,ids] : [userId])).rows;
   };
   return { ready, get, prepare, rememberUndo, run, cancel, list, snapshot, same };
 };

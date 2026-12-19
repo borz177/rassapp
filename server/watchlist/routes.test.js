@@ -187,8 +187,9 @@ test('общий список: реальная локальная PostgreSQL, �
       const assistant = require('../ai/assistant').createAssistant({
         pool, jwt, jwtSecret: 'synthetic-watchlist', port: server.address().port, checkWatchlistSubmission: service.checkSubmissionAccess,
       });
+      await pool.query('CREATE TABLE ai_assistant_usage(user_id text,month text,requests int,prompt_tokens bigint,completion_tokens bigint,cost_usd numeric,cached_tokens bigint,PRIMARY KEY(user_id,month));');
       const run = require('../ai/runAssistant').createAssistantRunner({
-        pool, assistant, state: async () => ({ allowedRole: true, consent: true, left: 0 }), month: () => '2026-11',
+        pool, assistant, state: async () => ({ allowedRole: true, consent: true, left: 20 }), month: () => '2026-11',
       });
       const ask = (text, userId = 'owner', options = {}) => run({ userId, text, mode: 'auto', ...options });
       const entriesBefore = (await pool.query('SELECT id FROM client_watchlist_entries ORDER BY id')).rows;
@@ -196,7 +197,7 @@ test('общий список: реальная локальная PostgreSQL, �
       assert.deepEqual(denied.actions, []);
       assert.match(denied.reply, /доступ администратора/);
       const ready = await ask('Занеси дополнительного тестового клиента в чёрный список: не вернул товар');
-      assert.equal(ready.left, 0);
+      assert.equal(ready.left, 19);
       assert.equal(ready.modelUsed, false);
       assert.deepEqual(ready.actions.map(({ kind, customerId }) => ({ kind, customerId })), [{ kind: 'watchlist_prepare', customerId: 'extra_client' }]);
       assert.deepEqual(ready.actions[0].watchlistReason, { reason: 'other', reasonDetails: 'не вернул товар' });

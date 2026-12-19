@@ -159,7 +159,8 @@ test('Расширения агента · изолированная база �
   try {
     await admin.query('CREATE SCHEMA ' + schema);
     pool = new Pool({ connectionString: url, options: '-c search_path=' + schema });
-    await pool.query(`CREATE TABLE users(id text PRIMARY KEY,name text,role text,blocked boolean DEFAULT false,
+    await pool.query(`CREATE TABLE ai_assistant_usage(user_id text,month text,requests int,prompt_tokens bigint,completion_tokens bigint,cost_usd numeric,cached_tokens bigint,PRIMARY KEY(user_id,month));
+      CREATE TABLE users(id text PRIMARY KEY,name text,role text,blocked boolean DEFAULT false,
       ai_settings jsonb,ai_consent_at timestamptz DEFAULT NOW(),ai_trial_used int,ai_subscription jsonb,subscription jsonb);
       CREATE TABLE data_items(id text PRIMARY KEY,user_id text,type text,data jsonb,updated_at timestamptz DEFAULT NOW());
       INSERT INTO users(id,name,role,ai_settings) VALUES('owner','Тест','manager','{"eveningDigest":true,"eveningHour":20}'),('other','Другой','manager','{}')`);
@@ -177,7 +178,7 @@ test('Расширения агента · изолированная база �
       jwtSecret: 'test',
       port: 0,
     });
-    const state = async () => ({ allowedRole: true, consent: true, left: 0 });
+    const state = async () => ({ allowedRole: true, consent: true, left: 20, settings:{} });
     const runner = require('./runAssistant').createAssistantRunner({
       pool,
       assistant,
@@ -335,6 +336,64 @@ test('Расширения агента · изолированная база �
       assert.match(details.reply, /Телефон|обновлено|Итого/);
       await conversations.clear('owner', true);
       assert.equal(await ratings.rate('owner', second.requestId, 'good'), false);
+    });
+    await t.test('Дневная сводка использует лимит, предыдущий счёт сохраняется между запросами',async()=>{
+      await conversations.clear('owner', true);
+      const first=await ask('Сколько было платежей сегодня по счёту Касса?');
+      assert.equal(first.modelUsed,false);
+      assert.equal(first.workContext.financial.accountId,'a');
+      const yesterday=await ask('А селхана?');
+      assert.equal(yesterday.modelUsed,false);
+      assert.equal(yesterday.workContext.financial.accountId,'a');
+      assert.equal(yesterday.workContext.financial.metric,'paymentCount');
+      const {mskDay,addDays}=require('./collections');
+      assert.equal(yesterday.workContext.financial.to,addDays(mskDay(),-1));
+      assert.equal(yesterday.left,19);
+    });
+    await t.test('Предпочтения требуют подтверждения даже в автоматическом режиме', async () => {
+      const current = async () => (await pool.query("SELECT ai_settings FROM users WHERE id='owner'")).rows[0].ai_settings;
+      const before = await current();
+      const request = await ask('Нет, отвечай короче');
+      assert.match(request.reply, /Запомнить/);
+      const card = request.actions[0];
+      assert.equal(card.tool, 'save_rule');
+      assert.equal(card.kind, 'confirm');
+      assert.equal((await assistant.confirmAction('other', card.id)).ok, false);
+      assert.deepEqual(await current(), before);
+      const stale = await ask('Запомни, показывай суммы в таблице');
+      assert.equal((await assistant.confirmAction('owner', card.id)).ok, true);
+      assert.equal((await assistant.confirmAction('owner', stale.actions[0].id)).ok, false);
+      assert.deepEqual((await current()).rules, {short:true});
+      const updated = await ask('Дальше показывай суммы в таблице');
+      assert.equal((await assistant.confirmAction('owner', updated.actions[0].id)).ok, true);
+      assert.deepEqual((await current()).rules, {short:true,tables:true});
+    });
+    await t.test('Сводка админки разделяет владельцев, беседы, таймауты и отмены', async () => {
+      const {dialogueReport} = require('./dialogueQuality');
+      await require('./clientActions').createClientActions(pool).ready();
+      const before = await dialogueReport(pool);
+      const counts = rows => ['total','repeated','corrected','unfinished'].map(k => rows.reduce((a,r)=>a+r[k],0));
+      const question = 'Сколько платежей у Магомеда?';
+      const insert = (id,minutes,q,actions=[],owner='one',thread='test') => pool.query(`
+        INSERT INTO ai_turns (user_id,id,thread_id,input_hash,question,channel,status,result,created_at)
+        VALUES ($1,$2,$3,'hash',$4,'app','done',$5,now()-$6*interval '1 minute')`,
+        [owner,id,thread,q,{actions},minutes]);
+      await pool.query(`INSERT INTO ai_actions(id,user_id,payload,status,expires_at) VALUES
+        ('lost','one','{}','pending',now()-interval '10 minutes'),
+        ('valid','one','{}','pending',now()+interval '10 minutes'),
+        ('done','one','{}','done',now()-interval '10 minutes');
+        INSERT INTO ai_client_actions(id,user_id,kind,payload,status) VALUES ('cancel','one','send_doc','{}','cancelled')`);
+      await insert('first',60,question,[{id:'lost',kind:'confirm'}]);
+      await insert('other',59,question,[],'two');
+      await insert('new',59,question,[],'one','different');
+      await insert('repeat',58,'СКОЛЬКО  платежей у Магомеда!',[{id:'done',kind:'confirm'}]);
+      await insert('correction',57,'Нет, я имел в виду вчера', [{id:'cancel',kind:'send_doc'}]);
+      await insert('late',40,question,[{id:'expired',kind:'send_doc'}]);
+      await insert('pending',3,'Покажи договоры',[{id:'new',kind:'send_doc'},{id:'valid',kind:'confirm'}]);
+      const rows = await dialogueReport(pool);
+      assert.deepEqual(counts(rows).map((n,i)=>n-counts(before)[i]),[7,1,1,2]);
+      assert.ok(rows.some(r=>r.label==='Платежи' && r.corrected>=1 && r.unfinished>=2));
+      assert.doesNotMatch(JSON.stringify(rows),/Магомед|owner|cancel|вчера|different/);
     });
   } finally {
     if (pool) await pool.end();

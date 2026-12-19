@@ -18,7 +18,7 @@ test('действия из сверки: реальные HTTP/PostgreSQL, пр
       INSERT INTO users(id) VALUES('owner'),('other');INSERT INTO users(id,role) VALUES('investor','investor');`);
     await require('../api/domain').ready;
     const app=express();app.use(express.json());
-    const audits=require('./accountingAuditRoutes').registerAccountingAuditRoutes(app,{pool,auth:(req,res,next)=>{req.user={id:req.get('x-owner')||'owner',role:'manager'};next();},allowed:r=>['manager','admin'].includes(r),conversations:{run:(_,fn)=>fn()}});
+    const audits=require('./accountingAuditRoutes').registerAccountingAuditRoutes(app,{pool,auth:(req,res,next)=>{req.user={id:req.get('x-owner')||'owner',role:'manager'};next();},allowed:r=>['manager','admin'].includes(r),runTurn:(_,fn)=>fn()});
     await audits.ready();await audits.repairs.ready();
     server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});const base='http://127.0.0.1:'+server.address().port+'/api/ai/assistant/accounting-audit';
     const call=async(path,body,status=200,user='owner')=>{const r=await fetch(base+path,{method:body===undefined?'GET':'POST',headers:{'content-type':'application/json','x-owner':user},...(body===undefined?{}:{body:JSON.stringify(body)})});const data=await r.json();assert.equal(r.status,status,JSON.stringify(data));return data;};

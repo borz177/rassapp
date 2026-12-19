@@ -54,12 +54,37 @@ const AdminAIQuality: React.FC = () => {
     finally { setBusy(null); }
   };
 
+  const dialogues = q?.dialogues;
+  const dialogueTotals = dialogues?.reduce((a,r) => ({
+    total:a.total+r.total, repeated:a.repeated+r.repeated, corrected:a.corrected+r.corrected, unfinished:a.unfinished+r.unfinished
+  }), {total:0, repeated:0, corrected:0, unfinished:0});
   const proposed = (q?.lessons || []).filter(l => l.status === 'proposed');
   const active = (q?.lessons || []).filter(l => l.status === 'active');
   const recent = groupQualityCases<AdminAiQuality['recent'][number]>(q?.recent || []).filter(c => c.signals.some(r => (group === 'all' || groupOf(r.kind,q) === group) && (outcome === 'all' || (r.outcome || 'unknown') === outcome)));
 
   return (
     <div className="space-y-4">
+      {dialogues && dialogueTotals && <section aria-label="Диалоги в приложении" className="rounded-2xl border border-slate-100 bg-white p-4 dark:border-slate-700 dark:bg-slate-800">
+        <h3 className="text-sm font-semibold">Диалоги в приложении · 30 дней</h3>
+        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Завершено запросов · {dialogueTotals.total}</p>
+        <div className="mt-3 grid grid-cols-2 gap-2 text-center sm:grid-cols-3">
+          {([['repeated','Повторы'],['corrected','Поправки'],['unfinished','Без подтверждения']] as const).map(([key,label]) =>
+            <div key={key} className="rounded-xl bg-slate-50 py-2 last:col-span-2 sm:last:col-span-1 dark:bg-slate-900/50">
+              <strong className="block text-lg tabular-nums">{dialogueTotals[key]}</strong>
+              <span className="block break-words px-1 text-xs text-slate-600 dark:text-slate-300">{label}</span>
+            </div>)}
+        </div>
+        <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">Учитываем повтор вопроса или поправку к ответу за 10 минут и запросы с истёкшим подтверждением. Это возможные признаки затруднений.</p>
+        {dialogues.length > 0 && <details className="mt-3 text-sm">
+          <summary className="cursor-pointer font-medium">По темам</summary>
+          {dialogues.map(r => <div key={r.label} className="mt-2 border-t border-slate-100 pt-2 dark:border-slate-700">
+            <span className="font-medium">{r.label} · {r.total}</span>
+            <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums text-slate-600 dark:text-slate-300">
+              <span>Повторы · {r.repeated}</span><span>Поправки · {r.corrected}</span><span>Без подтверждения · {r.unfinished}</span>
+            </div>
+          </div>)}
+        </details>}
+      </section>}
       {q?.feedback&&<section className="rounded-2xl border border-slate-100 bg-white p-4 dark:border-slate-700 dark:bg-slate-800">
         <h3 className="text-sm font-semibold">Оценки ответов · 30 дней</h3>
         <div className="mt-2 grid grid-cols-1 gap-x-6 sm:grid-cols-2">{q.feedback.ratings.map(r=><div key={r.key} className="flex justify-between py-1 text-sm"><span>{r.label}</span><strong className="tabular-nums">{r.count}</strong></div>)}</div>
@@ -194,7 +219,7 @@ const AdminAIQuality: React.FC = () => {
           <span className="text-[11px] text-slate-400">Итог проверки ответа, не аудит финансовых операций.</span>
         </div>
         <p className="px-4 pt-2 text-[11px] text-slate-400">Запросов: {recent.length} · сигналов: {recent.reduce((n,c)=>n+c.signals.length,0)}. Внутри запроса показана вся цепочка проверок.</p>
-        <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-700">
+        <div id="ai-quality-cases" className="mt-3 divide-y divide-slate-100 dark:divide-slate-700">
           {recent.map(c => {
             const first=c.signals[c.signals.length-1],question=c.signals.find(r=>r.question)?.question;
             return <details key={c.key} className="p-4">

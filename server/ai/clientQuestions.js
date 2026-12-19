@@ -61,6 +61,13 @@ function parse(body, index) {
 function readQuestion(q, prev) {
   if (!q || q.length > 200) return null;
   q = require('./language').clientRead(q);
+  // Расширять выбор с одного договора можно только по явной просьбе о том же клиенте.
+  const all=q.match(/^(?:(.+) )?по всем (?:его|ее|этого клиента) (?:договорам|рассрочкам)(?: (.+))?$/);
+  if(all && !(all[1] && all[2])){
+    const body=all[1]||all[2]||'';
+    const result=body?parse(body):isView(prev?.view)?{action:prev.view}:null;
+    return result&&!result.query?{...result,allContracts:true}:null;
+  }
   let body = q.replace(/^(?:покажи|найди|скажи|подскажи) /, '').replace(/^(?:он|она) сколько /, 'сколько ');
   let index;
   // Только словесное указание строки. «Договор №2» может быть настоящим номером.

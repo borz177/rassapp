@@ -315,7 +315,7 @@ test('область проверки проверяется сервером, �
 const url = process.env.DATABASE_URL,
   local = url && ['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname);
 test(
-  'HTTP, PostgreSQL и общая история: бесплатная сверка, кеш, устаревание, источники, права и отсутствие записи денег',
+  'HTTP, PostgreSQL и общая история: сверка в лимите, кеш, устаревание, источники, права и отсутствие записи денег',
   { skip: !local },
   async () => {
     const { Pool } = require('pg'),
@@ -327,7 +327,7 @@ test(
       await admin.query(`CREATE SCHEMA ${schema}`);
       pool = new Pool({ connectionString: url, options: `-c search_path=${schema}` });
       await pool.query(
-        "CREATE TABLE users(id text PRIMARY KEY); CREATE TABLE data_items(id text PRIMARY KEY,user_id text,type text,data jsonb,updated_at timestamptz DEFAULT NOW()); INSERT INTO users(id) VALUES('owner'),('other')"
+        "CREATE TABLE ai_assistant_usage(user_id text,month text,requests int,prompt_tokens bigint,completion_tokens bigint,cost_usd numeric,cached_tokens bigint,PRIMARY KEY(user_id,month)); CREATE TABLE users(id text PRIMARY KEY,name text,role text DEFAULT 'manager',blocked boolean DEFAULT false); CREATE TABLE data_items(id text PRIMARY KEY,user_id text,type text,data jsonb,updated_at timestamptz DEFAULT NOW()); INSERT INTO users(id) VALUES('owner'),('other')"
       );
       const d = base();
       d.expenses[0].accountId = 'b';
@@ -351,7 +351,9 @@ test(
         pool,
         auth,
         allowed: (r) => r === 'manager',
-        conversations: conv,
+        runTurn:require('./meteredTurns').createMeteredTurns({
+          pool,conversations:conv,state:async()=>({allowedRole:true,consent:true,left:5}),
+        }),
       });
       app.use(
         '/api/v1',
@@ -389,6 +391,8 @@ test(
       assert.notEqual(id,oldId,'Новая проверка пересчитывает старый результат при обновлении алгоритма');
       const again = await call(prefix, { accountIds: ['a'], requestId: 'free-audit-0001' });
       assert.equal(again.replayed, true);
+      assert.equal(result.left,4);
+      assert.equal((await pool.query('SELECT requests FROM ai_assistant_usage')).rows[0].requests,1);
       assert.equal((await conv.list('owner')).messages.length, 2);
       let runnerInput = null,
         usageWrites = 0;
@@ -432,7 +436,7 @@ test(
       assert.equal(runnerInput.image, null);
       assert.equal(runnerInput.images, null);
       assert.equal(runnerInput.audio, null);
-      assert.equal(usageWrites, 1, 'только явное объяснение использует квоту');
+      assert.equal(usageWrites, 1, 'объяснение использует один запрос');
       let report = await call(`${prefix}/${id}`);
       assert.equal(report.stale, false);
       assert(report.findings.some((f) => f.code === 'purchase_account'));

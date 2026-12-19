@@ -284,3 +284,22 @@ test('Кнопка выбора рассрочки сохраняет вопро
   assert.equal(result.actions[0].options[0].label, 'Все рассрочки');
   assert.match((await ask('Все рассрочки')).reply, /Телефон/);
 });
+
+test('После сводки возвращаемся к выбранному договору и только явно расширяем до всех', async () => {
+  const ask = conversation([sale,second]);
+  await ask('Какой остаток у Магомеда?');
+  const selected = await ask('А по второй?');
+  const earlierClient = {at:Date.now(),client:selected.clientContext};
+  const again = await ask('А по нему сколько осталось?',{previous:{earlierClient}});
+  assert.equal(again.clientContext.contractId, 'b');
+  assert.match(again.reply,/3\s100 ₽/);
+  assert.doesNotMatch(again.reply,/Телефон/);
+  assert.match((await ask('У него мел ахча осталось гойта')).reply,/3\s100 ₽/);
+  const all = await ask('А остаток по всем его договорам?');
+  assert.equal(all.clientContext.contractId,null);
+  assert.match(all.reply,/29\s100 ₽/);
+  const screen = await ask('Остаток по всем его договорам',{scope:{customerId:'c',contractId:'b'}});
+  assert.match(screen.reply,/Открыт один договор/);
+  const stale = await ask('А по нему сколько осталось?',{previous:{earlierClient:{...earlierClient,at:0}}});
+  assert.doesNotMatch(stale.reply,/₽|Магомед/);
+});

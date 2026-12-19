@@ -1,7 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {MessageCircle,Phone,Plus,RefreshCw,CalendarDays,Clock3,ChevronRight,ArrowLeft} from 'lucide-react';
 import {api} from '../services/api';
-import AIProgress, { useReplyIntro } from './AIProgress';
+import AIProgress from './AIProgress';
 import {normalizePhoneForWhatsApp} from '../src/utils';
 import {RECORD_OUTCOMES} from '../shared/customerRecords.js';
 
@@ -14,7 +14,7 @@ export type DayItem={
   last?:{day:string;outcome?:keyof typeof RECORD_OUTCOMES;text:string};
   contracts:{id:string;title:string;amount?:number;unsigned?:boolean;duplicate?:boolean}[];
 };
-type Report={lowStock?:string[];today:string;items:DayItem[];totals:Record<Key,{count:number;amount:number}>};
+export type DayReport={lowStock?:string[];today:string;items:DayItem[];totals:Record<Key,{count:number;amount:number}>};
 export type DayActions={
   onPayment?:(id:string,customerId:string)=>void;
   onAddRecord?:(customerId:string,saleId?:string)=>void;
@@ -25,14 +25,16 @@ const rub=(n:number)=>n.toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽'
 const date=(s:string)=>s.split('-').reverse().join('.');
 const action='inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-slate-100 px-3 text-xs font-semibold text-slate-700 dark:bg-slate-700 dark:text-slate-100';
 
-export default function AIMyDay({onPayment,onAddRecord,onShowContract,recordsVersion,detailIds,onLoaded,lateFilter,onResetFilter,requested}:DayActions & {
+export default function AIMyDay({onPayment,onAddRecord,onShowContract,recordsVersion,detailIds,onLoaded,lateFilter,onResetFilter,requested,initialReport,onRefresh}:DayActions & {
   requested?: boolean;
+  initialReport?:DayReport;
+  onRefresh:()=>void;
   detailIds?:string[];
   lateFilter?:{days?:number;promises?:boolean};
   onResetFilter?:()=>void;
   onLoaded?:(items:DayItem[])=>void;
 }){
-  const [data,setData]=useState<Report>();
+  const [data,setData]=useState<DayReport|undefined>(initialReport);
   const [error,setError]=useState('');
   const [reload,setReload]=useState(0);
   const [limit,setLimit]=useState(6);
@@ -40,23 +42,23 @@ export default function AIMyDay({onPayment,onAddRecord,onShowContract,recordsVer
   const [customerIds,setCustomerIds]=useState(detailIds);
   const loaded=useRef(onLoaded);loaded.current=onLoaded;
   const top=useRef<HTMLDivElement>(null);
-  const [introId, showStep] = useReplyIntro();
-  const firstLoad = useRef(true);
-  const loading = !data || !!introId;
+  const initialVersion=useRef(recordsVersion);
+  const loading = !data;
   useEffect(()=>{
     let active=true;
     setError('');
-    const startedAt = performance.now();
+    if(initialReport && !reload && initialVersion.current===recordsVersion){
+      loaded.current?.(initialReport.items);
+      return;
+    }
     api.aiAssistant.myDay().then(result=>{
       if (!active) return;
-      if (requested && firstLoad.current) showStep('day', startedAt);
-      firstLoad.current = false;
       setData(result);
       loaded.current?.(result.items);
     })
       .catch(e=>{if(active)setError(e.message||'Сводка недоступна.');});
     return ()=>{active=false;};
-  },[reload,recordsVersion,requested,showStep]);
+  },[reload,recordsVersion,initialReport]);
   useEffect(()=>{
     if(loading&&!error&&!requested)return;
     const id=requestAnimationFrame(()=>top.current?.scrollIntoView({block:'start'}));
@@ -74,7 +76,7 @@ export default function AIMyDay({onPayment,onAddRecord,onShowContract,recordsVer
       <section aria-label="Сводка на сегодня" className="ai-response-card overflow-hidden rounded-3xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-800">
         <div className="mb-4 flex items-center justify-between gap-2">
           <div><h3 className="text-base font-bold">Сегодня</h3><p className="text-xs text-slate-500 dark:text-slate-400">{date(data.today)}</p></div>
-          <button type="button" aria-label="Обновить сводку" className="flex size-10 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-700" onClick={()=>{setData(undefined);setReload(x=>x+1);}}><RefreshCw size={17}/></button>
+          <button type="button" aria-label="Обновить сводку" className="flex size-10 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-700" onClick={onRefresh}><RefreshCw size={17}/></button>
         </div>
         <div className="grid grid-cols-2 gap-3">
           {(['due','late'] as const).map(key=>{

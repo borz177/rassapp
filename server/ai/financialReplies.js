@@ -1,6 +1,40 @@
 const F=require('./financialContext');
 const {reportTable,table,money}=require('./reportTables');
 const {mskDay,isDay}=require('./collections');
+const {collectionPayments,isCustomerSale}=require('../../shared/collections.js');
+const domain=require('../api/domain');
+
+// Считаем по всем проводкам, а не по первой странице списка. «По графику»
+// и фактически полученные суммы не смешиваются. Первый взнос виден отдельно.
+async function paymentCountReport(loadItems,userId,args,scope,period,channel){
+  const [sales,investors]=await Promise.all(['sales','investors'].map(type=>loadItems(userId,type)));
+  const excluded=new Set(investors.map(i=>i.id));
+  await domain.ready;
+  const selected=args.accountId ? domain.expandFundedSales(sales).filter(s=>s.accountId===args.accountId) : sales;
+  const regular={count:0,cents:0},initial={count:0,cents:0};
+  const dayFormat=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'});
+  for(const s of selected){
+    if(s.type!=='INSTALLMENT'||!isCustomerSale(s,excluded))continue;
+    for(const p of collectionPayments(s)){
+      if(!Number.isFinite(p.amount)||p.amount<=0||!(p.actualDate||p.date))continue;
+      const time=new Date(p.actualDate||p.date).getTime();
+      if(!Number.isFinite(time))continue;
+      if(args.from||args.to){
+        const day=dayFormat.format(time);
+        if((args.from&&day<args.from)||(args.to&&day>args.to))continue;
+      }
+      const group=p.id===s.id+'_dp'?initial:regular;
+      group.count++;
+      group.cents+=Math.round(p.amount*100);
+    }
+  }
+  const row=(name,g)=>[name,g.count,money(g.cents/100)];
+  const rows=[row('Платежи',regular)];
+  if(initial.count)rows.push(row('Первые взносы',initial),row('Итого',{count:regular.count+initial.count,cents:regular.cents+initial.cents}));
+  const content=channel==='alice'?rows.map(([name,n,total])=>name+' — '+n+', '+total).join('. '):table(['Вид','Кол-во','Сумма'],rows);
+  const heading=args.from && args.from===args.to ? args.from.split('-').reverse().join('.') : period;
+  return ['### Получено по рассрочкам',scope+' · '+heading,content].join('\n\n');
+}
 const labels={summary:'Сводка',profit:'Полученная прибыль',expenses:'Расходы',collected:'Получено от клиентов',debt:'Долг клиентов',cash:'Деньги на счетах',accrued:'Начисленная прибыль',paid:'Выплаты прибыли',available:'Доступно к выводу',forecast:'Прогноз'};
 const norm=v=>String(v||'').trim().toLowerCase().replace(/ё/g,'е');
 const safePending=raw=>{
@@ -8,6 +42,7 @@ const safePending=raw=>{
   for(const key of ['account','clarification'])if(typeof raw[key]==='string')base[key]=raw[key].slice(0,200);
   if(Number.isInteger(raw.needsYear)&&raw.needsYear>=1&&raw.needsYear<=12)base.needsYear=raw.needsYear;
   if(raw.semanticChoice)base.semanticChoice=true;
+  if(raw.needsAccount)base.needsAccount=true;
   if(base.tool==='compare_periods' && base.needsYear && Number.isInteger(raw.compareMonth) &&
       raw.compareMonth>0 && raw.compareMonth<base.needsYear)base.compareMonth=raw.compareMonth;
   if(raw.offerCompare && (base.compareFrom || base.compareMonth))base.offerCompare=true;
@@ -22,10 +57,12 @@ function createFinancialReplies({loadItems,callV1,investorProfit,tools,newAction
     const value=norm(text).replace(/[.!?]+$/,'');
     if(pending.offerCompare && /^(?:да|сравни|сравнить|сравнить периоды)$/.test(value))match=[null,'finance:compare'];
     else if(pending?.needsYear&&/^20\d{2}$/.test(value))match=[null,'finance:year:'+value];
-    else if(pending?.account){const found=(await loadItems(userId,'accounts')).filter(a=>norm(a.name)===value);if(found.length===1)match=[null,'finance:account:'+found[0].id];}
+    else if(pending?.account || pending?.needsAccount){const found=(await loadItems(userId,'accounts')).filter(a=>norm(a.name)===value);if(found.length===1)match=[null,'finance:account:'+found[0].id];}
     else if(pending&&['accrued','paid','available'].includes(pending.metric)){const found=(await loadItems(userId,'investors')).filter(i=>norm(i.name)===value);if(found.length===1)match=[null,'finance:investor:'+found[0].id];}
   }
-  const active=F.TOOLS.has(work.state.task?.name)?work.state.financial:undefined;
+  const task=work.state.task?.name;
+  const counted=task==='list_payments' && work.state.financial?.metric==='paymentCount';
+  const active=(F.TOOLS.has(task)||counted) ? work.state.financial : undefined;
   let requested;
   if(match){
     if(!pending)return {reply:'Этот выбор устарел. Укажите счёт, показатель и период ещё раз.',actions:[]};
@@ -34,7 +71,13 @@ function createFinancialReplies({loadItems,callV1,investorProfit,tools,newAction
     if(pending.offerCompare && !pending.needsYear && ref==='finance:compare') delete requested.offerCompare;
     else if(pending.clarification && !pending.semanticChoice && !pending.needsYear)
       return {reply:pending.clarification,actions:[]};
-    else if(ref.startsWith('finance:account:') && !pending.needsYear && !pending.semanticChoice && (pending.account||pending.accountId)){requested.accountId=ref.slice('finance:account:'.length);delete requested.account;}
+    else if(ref.startsWith('finance:account:') && !pending.needsYear && !pending.semanticChoice && (pending.account||pending.accountId||pending.needsAccount)){
+      const accountId=ref.slice('finance:account:'.length).trim();
+      if(!accountId)return {reply:'Выберите счёт заново.',actions:[]};
+      requested.accountId=accountId;
+      delete requested.account;
+      delete requested.needsAccount;
+    }
     else if(ref.startsWith('finance:investor:') && !pending.needsYear && !pending.semanticChoice && ['accrued','paid','available'].includes(pending.metric))requested.investor=ref.slice('finance:investor:'.length);
     else if(/^finance:year:20\d{2}$/.test(ref)&&pending.needsYear){
       Object.assign(requested,F.monthRange(ref.slice(-4),pending.needsYear,today));
@@ -85,7 +128,10 @@ function createFinancialReplies({loadItems,callV1,investorProfit,tools,newAction
   if(requested.tool==='compare_periods' && (!requested.compareFrom || !requested.compareTo || !requested.from || !requested.to))
     return clarify('Укажите оба периода для сравнения.');
   if(requested.metric==='expenses'&&requested.investor)return clarify('Показать расходы счёта или выплаты прибыли инвестору?',[{label:'Расходы счёта',ref:'finance:metric:expenses'},{label:'Выплаты инвестору',ref:'finance:metric:paid'}]);
-  const accounts=await loadItems(userId,'accounts');
+  const accounts=(await loadItems(userId,'accounts')).filter(a=>!a.isArchived);
+  if(requested.needsAccount){
+    return clarify('Выберите счёт для отчёта',accounts.slice(0,6).map(a=>({label:a.name||'Счёт',ref:`finance:account:${a.id}`})));
+  }
   if(requested.account){
     const exact=accounts.filter(a=>norm(a.name)===norm(requested.account));
     const found=exact.length?exact:accounts.filter(a=>norm(a.name).includes(norm(requested.account)));
@@ -118,7 +164,9 @@ function createFinancialReplies({loadItems,callV1,investorProfit,tools,newAction
   if(['debt','cash'].includes(requested.metric)&&(requested.from||requested.to)){
     return clarify('Этот отчёт показывает остаток на сегодня. Уточните: нужен текущий остаток или история его изменений?');
   }
-  if(requested.metric==='available'){
+  if(requested.metric==='paymentCount'){
+    reply=await paymentCountReport(loadItems,userId,args,scope,period,channel);
+  }else if(requested.metric==='available'){
     // Не вычитаем выплаты из начислений сами: доступная выплата ещё ограничена
     // деньгами счёта, расходами, реинвестициями и расчётом месячного пула.
     reply='Доступная выплата проверяется в кассе: выберите счёт и получателя в разделе «Расход». Там учитываются деньги счёта, выплаты, расходы и реинвестиции. Начисленную прибыль нельзя выдавать за доступную к выводу сумму.';
@@ -149,7 +197,7 @@ function createFinancialReplies({loadItems,callV1,investorProfit,tools,newAction
   work.state.financial=F.clean({...requested,...args});delete work.state.financialPending;work.state.task={name:requested.tool};
   // Старый ответ инструмента мог относиться к другому инвестору или к начислению вместо выплаты.
   delete work.state.report;
-  const reportContext={account:scope,period:['available','debt','cash'].includes(requested.metric)?'На сегодня':period,metric:labels[requested.metric],...(investorLabel?{investor:investorLabel}:{})};
+  const reportContext={account:scope,period:['available','debt','cash'].includes(requested.metric)?'На сегодня':period,metric:requested.metric==='paymentCount'?'Получено по рассрочкам':labels[requested.metric],...(investorLabel?{investor:investorLabel}:{})};
   const compare=channel==='app' && requested.tool==='compare_periods';
   const details=channel==='app'&&requested.tool==='get_summary'&&['profit','collected','expenses','debt','cash'].includes(requested.metric);
   const otherMetrics={profit:'А прибыль?',collected:'А поступления?',expenses:'А расходы?'};

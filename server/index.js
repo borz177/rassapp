@@ -4755,13 +4755,14 @@ app.post('/api/admin/ai/quality/checks/:key',adminAuth,async(req,res)=>{
   }catch{res.status(500).json({msg:'Не удалось выполнить проверку.'});}
 });
 const aiClientActions = require('./ai/clientActions').createClientActions(pool);
-const accountingAudits=require('./ai/accountingAuditRoutes').registerAccountingAuditRoutes(app, { pool, auth, allowed: aiAgentAllowed, conversations: aiConversations });
-const { localAuditIntent } = require('./ai/auditQuestions');
-const { watchlistIntent } = require('./ai/watchlistIntent');
-const { poolQuestionIntent } = require('./ai/poolQuestions');
+const loadMyDay = require('./ai/myDay').createMyDay(pool,checkFeatureAccess);
+const accountingAudits=require('./ai/accountingAuditRoutes').registerAccountingAuditRoutes(app, {
+  pool, auth, allowed: aiAgentAllowed,
+  runTurn:require('./ai/meteredTurns').createMeteredTurns({pool,state:aiAssistantState,month:aiMonth,conversations:aiConversations})
+});
 const runAssistantTurn = require('./ai/runAssistant').createAssistantRunner({
   conversations: aiConversations,
-  pool, assistant: aiAssistant, state: aiAssistantState, audits: accountingAudits,
+  pool, assistant: aiAssistant, state: aiAssistantState, audits: accountingAudits, loadMyDay,
   subscriptionState: getSubscriptionState, month: aiMonth,
 });
 
@@ -4792,6 +4793,10 @@ app.post('/api/ai/assistant/client-actions/:id/claim', auth, async (req,res) => 
     const access=await aiAssistantState(req.user.id);
     if(!access?.allowedRole || !access.consent)return res.status(403).json({msg:'Доступ к агенту закрыт.'});
     res.set('Cache-Control','private, no-store');
+    if(req.body?.paymentReceipt===true){
+      if(!await canSendAgentContract(req.user.id))return res.status(403).json({msg:'Чек не отправлен. Проверьте доступ к WhatsApp.'});
+      return res.json(await aiClientActions.claimPaymentReceipt(req.user.id,req.params.id,req.body.retryAfter));
+    }
     res.json(await aiClientActions.claim(req.user.id,req.params.id,{
       contractDelivery:req.body?.contractDelivery===1,receiptDelivery:req.body?.receiptDelivery===1,cancelDocument:req.body?.cancelDocument===true,
     }));
@@ -4801,7 +4806,6 @@ app.post('/api/ai/assistant/client-actions/:id/finish', auth, async (req,res) =>
   try { res.json({ result:await aiClientActions.finish(req.user.id,req.params.id,req.body) }); }
   catch { res.status(503).json({msg:'Не удалось подтвердить результат. Проверьте запись в приложении.'}); }
 });
-const loadMyDay = require('./ai/myDay').createMyDay(pool,checkFeatureAccess);
 app.get('/api/ai/assistant/my-day', auth, async (req,res) => {
   res.set('Cache-Control','private, no-store');
   try {
@@ -4818,29 +4822,6 @@ app.get('/api/ai/assistant/my-day', auth, async (req,res) => {
 app.get('/api/ai/assistant/history', auth, async (req, res) => {
   try {
     const history = await aiConversations.list(req.user.id);
-    const ledger = new Map((await aiAssistant.actionStore.list(req.user.id)).map(a => [a.id, a]));
-    const clientLedger = new Map((await aiClientActions.list(req.user.id)).map(a => [a.id,a]));
-    for (const message of history.messages) for (const action of message.actions || []) {
-      const client = clientLedger.get(action.id);
-      if (client) {
-        if (client.kind === 'contract_form') Object.assign(action,{state:client.status==='done'?'saved':'failed',result:client.result?.text || 'Операция уже начата. Проверьте результат.',saved:client.status==='done'?client.result:undefined});
-        else if(client.status==='cancelled' && client.kind==='send_doc')Object.assign(action,{state:'cancelled'});
-        else if(client.status==='running' && client.kind==='send_doc' && Date.now()-new Date(client.updated_at).getTime()<120000)
-          Object.assign(action,{state:'busy'});
-        else Object.assign(action,{state:client.status==='done'?'done':'error',...(client.kind==='send_doc'?{needsReview:client.status!=='done',queued:!!client.result?.queued}:{}),result:client.result?.text || 'Операция уже начата. Проверьте результат.'});
-      }
-      let entry = ledger.get(action.id);
-      const seen=new Set();
-      while(entry?.result?.replacement && !seen.has(action.id)){
-        seen.add(action.id);
-        Object.assign(action,entry.result.replacement);
-        entry=ledger.get(action.id);
-      }
-      if (!entry) continue;
-      if (entry.status === 'done') Object.assign(action, { state: 'done', result: entry.result?.text, queued:!!entry.result?.queued, undoable: entry.result?.undoable });
-      else if (entry.status === 'undone') Object.assign(action, { state: 'undone', undoResult: entry.undo_result?.text, undoable: false });
-      else if (['failed','stale','uncertain','cancelled'].includes(entry.status)) Object.assign(action, { state: 'error', result: entry.result?.text || 'Действие недоступно. Проверьте журнал операций.', undoable: false });
-    }
     res.setHeader('Cache-Control', 'no-store'); res.json(history);
   } catch { res.status(503).json({ msg: 'Не удалось загрузить общую историю.' }); }
 });
@@ -4887,30 +4868,30 @@ app.post('/api/ai/assistant/message', auth, assistantMessageLimiter, async (req,
   if (audio && !(audio.data && /^(mp3|wav|ogg|webm|m4a|aac|flac)$/.test(audio.format))) return res.status(400).json({ msg: 'Голос не распознан' });
   const stop = new AbortController();
   const reqKey = requestId ? `${req.user.id}:${String(requestId).slice(0, 64)}` : null;
-  const send = obj => res.write(`${JSON.stringify(obj)}\n`);
+  if (!String(text || '').trim() && !image && !images?.length && !audio && !req.body?.screen)
+    return res.status(400).json({msg:'Напишите сообщение или добавьте вложение.'});
   let streaming = false;
-  try {
-    // Не начинаем поток до проверки доступа: старые клиенты ждут HTTP 402/403.
-    const st = await aiAssistantState(req.user.id);
-    if (!st?.allowedRole) return res.status(403).json({ msg: 'Агент доступен владельцу аккаунта.' });
-    if (!st.consent) return res.status(403).json({ code: 'AI_CONSENT_REQUIRED', msg: 'Нужно согласие на обработку данных агентом.' });
-    const intentInput = { text, image, images, audio, auditReportId };
-    if (st.left <= 0 && (!String(text || '').trim() || image || images?.length || audio || auditReportId) && !localAuditIntent(intentInput) && !watchlistIntent(intentInput) && !poolQuestionIntent(intentInput)) return res.status(402).json({ code: 'AI_LIMIT', msg: 'Запросы к агенту закончились.' });
-    if (reqKey) aiRunning.set(reqKey, stop);
-    if (stream === true) {
+  const send = obj => {
+    if (!streaming) {
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' });
       streaming = true;
     }
+    res.write(`${JSON.stringify(obj)}\n`);
+  };
+  try {
+    // Начинаем поток только после проверки доступа и лимита. Копия уже
+    // выполненного запроса доступна и при нуле оставшихся запросов.
+    if (reqKey) aiRunning.set(reqKey, stop);
     const result = await runAssistantTurn({
-      userId: req.user.id, requestId, auditReportId, screen:req.body?.screen, sharedHistory: req.body?.sharedHistory === true, text, history, image: images?.[0] || image, images, audio, mode, verifiedState: st, signal: stop.signal,
-      onStep: streaming ? label => send({ step: label }) : null,
-      onStream: streaming ? ev => send(ev) : null,
+      userId: req.user.id, requestId, auditReportId, screen:req.body?.screen, sharedHistory: req.body?.sharedHistory === true, text, history, image: images?.[0] || image, images, audio, mode, quickView:req.body?.quickView, dayFilter:req.body?.quickView==='day'?req.body.dayFilter:undefined, signal: stop.signal,
+      onStep: stream === true ? label => send({ step: label }) : null,
+      onStream: stream === true ? ev => send(ev) : null,
       silent: req.get('x-ai-eval') === '1',
     });
-    if (streaming) { send({ done: true, ...result }); res.end(); } else res.json(result);
+    if (stream === true) { send({ done: true, ...result }); res.end(); } else res.json(result);
   } catch (e) {
     console.error('AI assistant error:', e.message);
-    const msg = e.status === 503 ? 'Агент ещё не настроен.' : e.code ? e.message : 'Агент сейчас не ответил — попробуйте ещё раз.';
+    const msg = e.status === 503 ? 'Агент ещё не настроен.' : (e.status && e.status<500) ? e.message : 'Агент сейчас не ответил — попробуйте ещё раз.';
     if (streaming) { send({ error: true, status: e.status || 500, code: e.code, msg }); res.end(); }
     else res.status(e.status || 500).json({ code: e.code, msg });
   } finally {
@@ -5045,7 +5026,16 @@ app.get('/api/admin/ai', adminAuth, async (req, res) => {
 
 // Админ: самоулучшение агента — сигналы об ошибках, выводы, ночной разбор (server/ai/quality.js)
 app.get('/api/admin/ai/quality', adminAuth, async (req, res) => {
-  try { res.json({...await aiAssistant.quality.report(),feedback:await answerFeedback.report()}); }
+  try {
+    const [report,feedback,dialogues] = await Promise.all([
+      aiAssistant.quality.report(),
+      answerFeedback.report(),
+      Promise.all([aiConversations.ready(),aiAssistant.actionStore.ready(),aiClientActions.ready()])
+        .then(()=>require('./ai/dialogueQuality').dialogueReport(pool))
+        .catch(e=>{ console.error('admin ai dialogues:',e.message); return undefined; }),
+    ]);
+    res.json({...report,feedback,dialogues});
+  }
   catch (e) { console.error('admin ai quality:', e.message); res.status(500).json({ msg: 'Не удалось загрузить' }); }
 });
 app.post('/api/admin/ai/quality/review', adminAuth, async (req, res) => {

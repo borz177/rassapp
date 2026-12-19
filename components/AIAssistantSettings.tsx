@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { RotateCcw } from 'lucide-react';
 import GlassSheet, { SheetSection, SheetChoice, SheetField, SheetToggle, sheetInputClass } from './GlassSheet';
 import { api } from '../services/api';
 import { appConfirm } from '../src/dialogs';
@@ -12,7 +13,7 @@ import { toast } from '../src/toast';
  */
 
 export interface AgentRules {
-  accountId?:string; term?:number; markup?:number; short?:boolean; receipt?:boolean;
+  accountId?:string; term?:number; markup?:number; short?:boolean; tables?:boolean; receipt?:boolean;
   weekly?:boolean; promises?:boolean; minCash?:number; payoutDay?:number; reserve?:number;
 }
 export interface AISettings {
@@ -37,14 +38,14 @@ export interface AISettings {
 // Час сводки — с 6 до 22 по Москве; самые частые — кнопками, остальные в списке
 const QUICK_HOURS = [7, 8, 9, 10];
 const ALL_HOURS = Array.from({ length: 17 }, (_, i) => i + 6);
-
+const settingsInputClass = `${sheetInputClass} placeholder:text-slate-500! dark:placeholder:text-slate-400!`;
 
 const AIAssistantSettings: React.FC<{ accounts?:Array<{id:string;name:string;isArchived?:boolean}>; settings: AISettings; onClose: () => void; onSaved: (s: AISettings) => void }> = ({ accounts=[],settings, onClose, onSaved }) => {
   const [rules,setRules]=useState<AgentRules>(settings.rules||{});
   const [removeWatches,remove]=useState<string[]>([]);
-  const numberField=(key:'term'|'markup'|'payoutDay'|'minCash'|'reserve',label:string,min:number,max:number)=>
-    <SheetField label={label}>
-      <input className={sheetInputClass} inputMode="numeric" placeholder="Не задано" maxLength={13} value={rules[key]??''}
+  const numberField=(key:'term'|'markup'|'payoutDay'|'minCash'|'reserve',label:string,min:number,max:number,placeholder='Не задано')=>
+    <SheetField label={label} className="min-w-0">
+      <input className={settingsInputClass} inputMode="numeric" placeholder={placeholder} maxLength={13} value={rules[key]??''}
         aria-invalid={rules[key]!=null&&(rules[key]!<min||rules[key]!>max)}
         onChange={e=>{const v=e.target.value.replace(/\D/g,'');setRules({...rules,[key]:v?Number(v):undefined});}}/>
       {rules[key]!=null&&(rules[key]!<min||rules[key]!>max)&&<small className="text-rose-500">От {min} до {max}</small>}
@@ -92,20 +93,20 @@ const AIAssistantSettings: React.FC<{ accounts?:Array<{id:string;name:string;isA
     <GlassSheet
       title="Настройки агента"
       onClose={onClose}
-      cancelLabel="Закрыть"
+      cancelLabel="Отмена"
       action={{ label: saving ? 'Сохраняем…' : 'Готово', onClick: save, disabled: !valid || saving || !dirty }}
       confirmClose={() => !dirty || appConfirm({
         title: 'Закрыть без сохранения?', message: 'Изменения настроек пропадут.',
         confirmLabel: 'Закрыть', cancelLabel: 'Остаться', destructive: true,
       })}
     >
-      <div className="space-y-6">
-        <SheetSection title="Память предпочтений" hint="Хранится в вашем аккаунте и действует на всех устройствах. Можно изменить или очистить. Суммы и долги агент получает из учёта заново.">
-          <div className="grid grid-cols-2 gap-3">
+      <div className="space-y-5">
+        <SheetSection title="Предпочтения">
+          <div className="grid grid-cols-2 divide-x divide-slate-100 dark:divide-slate-700/70">
             {numberField('term','Срок, мес.',1,120)}
             {numberField('markup','Наценка, %',0,1000)}
           </div>
-          <SheetField label="Счёт для оформления" hint="Сохранённые условия агент предложит в форме для проверки.">
+          <SheetField label="Счёт для рассрочки">
             <select className={sheetInputClass} value={rules.accountId||''} onChange={e=>setRules({...rules,accountId:e.target.value||undefined})}>
               <option value="">Не задан</option>
               {rules.accountId&&!activeAccounts.some(a=>a.id===rules.accountId)&&<option value={rules.accountId}>Недоступен · выберите другой</option>}
@@ -113,71 +114,56 @@ const AIAssistantSettings: React.FC<{ accounts?:Array<{id:string;name:string;isA
             </select>
           </SheetField>
           <SheetToggle label="Короткие ответы" checked={!!rules.short} onChange={short=>setRules({...rules,short})}/>
-          <SheetToggle label="Предлагать чек после платежа" description="В WhatsApp только после нажатия" checked={!!rules.receipt} onChange={receipt=>setRules({...rules,receipt})}/>
-          <SheetField label="Как вам удобнее работать">
-            <textarea className={sheetInputClass} value={preferences} maxLength={500} rows={3} onChange={e => setPreferences(e.target.value)} placeholder="Например: отвечай коротко, всегда показывай общий остаток по всем кассам" />
+          <SheetToggle label="Суммы в таблице" checked={!!rules.tables} onChange={tables=>setRules({...rules,tables})}/>
+          <SheetToggle label="Предлагать чек" description="Отправка в WhatsApp вручную" checked={!!rules.receipt} onChange={receipt=>setRules({...rules,receipt})}/>
+          <SheetField label="Пожелания агенту">
+            <textarea className={`${settingsInputClass} block resize-y`} value={preferences} maxLength={500} rows={2} onChange={e => setPreferences(e.target.value)} placeholder="Например, показывай общий остаток" />
           </SheetField>
-          <button type="button" className="text-sm font-medium text-violet-600 dark:text-violet-300" onClick={()=>{
-            setPreferences('');setRules(({term,markup,accountId,short,receipt,...rest})=>rest);
-          }}>Очистить предпочтения</button>
+          <button
+            type="button"
+            className="flex min-h-11 w-full items-center justify-center gap-2 px-4 py-3 text-center text-sm font-medium text-violet-600 transition-colors hover:bg-violet-50 active:bg-violet-100 focus-visible:-outline-offset-4 dark:text-violet-300 dark:hover:bg-violet-400/10 dark:active:bg-violet-400/20"
+            onClick={() => {
+              setPreferences('');
+              setRules(({ term, markup, accountId, short, tables, receipt, ...rest }) => rest);
+            }}
+          >
+            <RotateCcw size={16} className="shrink-0" aria-hidden="true" />
+            <span className="min-w-0 whitespace-normal break-words">Очистить предпочтения</span>
+          </button>
         </SheetSection>
-        <SheetSection title="Мои правила" hint="Уведомления только вам. Для отключения числового правила очистите поле.">
-          <SheetToggle label="Контроль обещаний" description="Напомнить о нарушенных обещаниях" checked={!!rules.promises} onChange={promises=>setRules({...rules,promises})}/>
-          <SheetToggle label="Итоги недели" description="По понедельникам в час сводки" checked={!!rules.weekly} onChange={weekly=>setRules({...rules,weekly})}/>
-          {numberField('minCash','Предупредить, если в кассе меньше, ₽',1,1e12)}
-          {numberField('payoutDay','День напоминания о выплатах инвесторам',1,31)}
+        <SheetSection title="Мои правила" hint="Чтобы отключить правило, очистите поле.">
+          <SheetToggle label="Просроченные обещания" checked={!!rules.promises} onChange={promises=>setRules({...rules,promises})}/>
+          <SheetToggle label="Расхождения в учёте" description="Только уведомления, не чаще раза в день" checked={alerts} onChange={setAlerts} />
+          {numberField('minCash','Сообщать, если в кассе меньше, ₽',1,1e12)}
+          {numberField('payoutDay','Напоминание о выплатах инвесторам',1,31,'Число месяца, 1–31')}
           {numberField('reserve','Резерв для прогноза закупа, ₽',0,1e12)}
-          <p className="text-xs text-slate-500 dark:text-slate-400">В чате можно написать «Напомни проверить оплату Иванова завтра» или «Сообщи, когда на счёте Касса будет 500 тысяч».</p>
           {settings.agentWatches?.filter(w=>!removeWatches.includes(w.id)).map(w=>
-            <div key={w.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+            <div key={w.id} className="flex items-center justify-between gap-3 px-4 py-2 text-sm">
               <div className="min-w-0 break-words">{w.label}<p className="text-xs text-slate-500 dark:text-slate-400">{w.finished?w.result:'В работе'}</p></div>
-              <button type="button" className="text-rose-600 dark:text-rose-300" onClick={()=>remove(ids=>[...ids,w.id])}>Убрать</button>
+              <button type="button" className="min-h-11 shrink-0 text-rose-600 dark:text-rose-300" onClick={()=>remove(ids=>[...ids,w.id])}>Убрать</button>
             </div>)}
         </SheetSection>
-        <SheetSection title="Проверка учёта"  hint="Проверка каждые 30 минут. Не больше одного уведомления в день. Агент не исправляет записи автоматически.">
-          <SheetToggle label="Сообщать о расхождениях" description="Отрицательная касса, договоры без действующего счёта, несовпадения закупов и возможные повторы платежей" checked={alerts} onChange={setAlerts} />
-        </SheetSection>
-        <SheetSection
-          title="Порог для режима «Авто»"
-          hint="В «Авто» платёж, расход или приход от этой суммы ждёт «Подтвердить»; договор — по закупу."
-        >
+        <SheetSection title="Подтверждение в режиме «Авто»">
           <SheetChoice selected={limitChoice === 'none'} label="Без порога" onSelect={() => setLimitChoice('none')} />
-          <SheetChoice selected={limitChoice === 'custom'} label="Своя сумма" onSelect={() => setLimitChoice('custom')} />
+          <SheetChoice selected={limitChoice === 'custom'} label="От заданной суммы" onSelect={() => setLimitChoice('custom')} />
           {limitChoice === 'custom' && (
-            <SheetField label="Подтверждать от, ₽" hint={!custom || customValid ? undefined : 'Введите сумму больше нуля'}>
-              <input className={sheetInputClass} inputMode="numeric" autoFocus value={custom}
+            <SheetField label="Подтверждать от, ₽" hint={!custom || customValid ? 'Для платежей, приходов и расходов. Для договоров — по цене закупки.' : 'Введите сумму больше нуля'}>
+              <input className={settingsInputClass} inputMode="numeric" autoFocus value={custom}
                      onChange={e => setCustom(e.target.value.replace(/[^\d\s]/g, ''))} placeholder="Например, 30 000" />
             </SheetField>
           )}
         </SheetSection>
 
-        <SheetSection title="Уведомления"
-                      hint={digest || tips ? 'Время московское. Для утренней сводки и подсказок оно общее.' : undefined}>
-          <SheetToggle
-            label="Утренняя сводка"
-            description={`${weekdays ? 'По будням' : 'Каждый день'} в ${hour}:00 — сообщением в чате агента и уведомлением: сколько платежей ждём сегодня, кто просрочил, сколько получено вчера`}
-            checked={digest}
-            onChange={setDigest}
-          />
-          <SheetToggle label="Итоги дня" description="План и оплаты, прибыль и обещания на контроле" checked={evening} onChange={setEvening}/>
-          {evening&&<label className="flex items-center justify-between px-4 py-2 text-sm">Ежедневно, МСК
-            <select value={eveningHour} onChange={e=>setEveningHour(Number(e.target.value))} className="rounded-xl bg-slate-100 px-3 py-2 dark:bg-slate-800">
-              {[17,18,19,20,21,22,23].map(h=><option key={h} value={h}>{h}:00</option>)}
-            </select>
-          </label>}
-          <SheetToggle
-            label="Подсказки агента"
-            description={`${weekdays ? 'По будням' : 'Каждый день'} в ${hour}:00 агент сам предложит, что сделать: кто не сдержал обещание, кому пора официальное письмо, сколько придёт на неделе, что заканчивается на складе — с кнопками. Запрос тратится, только если нажать кнопку`}
-            checked={tips}
-            onChange={setTips}
-          />
+        <SheetSection title="Уведомления">
+          <SheetToggle label="Утренняя сводка" description="Платежи и просрочки" checked={digest} onChange={setDigest} />
+          <SheetToggle label="Подсказки агента" checked={tips} onChange={setTips} />
           {(digest || tips) && (
             <>
               <div className="px-4 py-3 space-y-2">
-                <div className="text-[13px] text-slate-500 dark:text-slate-400">Время утренней сводки и подсказок</div>
-                <div className="grid grid-cols-5 gap-1.5">
+                <div className="text-[13px] text-slate-500 dark:text-slate-400">Время сводки и подсказок, МСК</div>
+                <div className="grid grid-cols-[repeat(3,minmax(0,1fr))_1.25fr_1.5fr] gap-1.5">
                   {QUICK_HOURS.map(h => (
-                    <button key={h} type="button" onClick={() => setHour(h)}
+                    <button key={h} type="button" aria-pressed={hour === h} onClick={() => setHour(h)}
                             className={`py-2 rounded-xl text-sm font-semibold tabular-nums ${hour === h ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'}`}>
                       {h}:00
                     </button>
@@ -185,15 +171,22 @@ const AIAssistantSettings: React.FC<{ accounts?:Array<{id:string;name:string;isA
                   {/* Другое время — списком, чтобы не держать на экране 17 кнопок */}
                   <select value={QUICK_HOURS.includes(hour) ? '' : hour} onChange={e => e.target.value && setHour(Number(e.target.value))}
                           aria-label="Другое время"
-                          className={`py-2 rounded-xl text-sm font-semibold text-center appearance-none ${QUICK_HOURS.includes(hour) ? 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200' : 'bg-violet-600 text-white'}`}>
+                          className={`min-w-0 w-full py-2 rounded-xl text-sm font-semibold text-center appearance-none ${QUICK_HOURS.includes(hour) ? 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200' : 'bg-violet-600 text-white'}`}>
                     <option value="">Другое</option>
                     {ALL_HOURS.filter(h => !QUICK_HOURS.includes(h)).map(h => <option key={h} value={h}>{h}:00</option>)}
                   </select>
                 </div>
               </div>
-              <SheetToggle label="Только по будням" description="Утренняя сводка и подсказки с понедельника по пятницу" checked={weekdays} onChange={setWeekdays} />
+              <SheetToggle label="Только по будням" checked={weekdays} onChange={setWeekdays} />
             </>
           )}
+          <SheetToggle label="Итоги дня" description="Оплаты, прибыль и обещания" checked={evening} onChange={setEvening}/>
+          {evening&&<label className="flex items-center justify-between px-4 py-2 text-sm">Ежедневно, МСК
+            <select value={eveningHour} onChange={e=>setEveningHour(Number(e.target.value))} className="rounded-xl bg-slate-100 px-3 py-2 dark:bg-slate-800">
+              {[17,18,19,20,21,22,23].map(h=><option key={h} value={h}>{h}:00</option>)}
+            </select>
+          </label>}
+          <SheetToggle label="Итоги недели" description="По понедельникам в час сводки" checked={!!rules.weekly} onChange={weekly=>setRules({...rules,weekly})}/>
         </SheetSection>
       </div>
     </GlassSheet>

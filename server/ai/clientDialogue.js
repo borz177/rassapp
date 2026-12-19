@@ -37,7 +37,7 @@ const labels = {
   draft: 'Подготовь сообщение',
   payments: 'Выбрать платёж',
 };
-const help = () => ({ reply: 'Уточните клиента. Например, «Покажи рассрочки Магомеда».', actions: [] });
+const help = () => ({ reply: 'Уточните клиента по имени или откройте его карточку.', actions: [] });
 const stale = () => ({
   reply: 'Этой рассрочки уже нет в списке. Запросите рассрочки клиента заново.',
   actions: [],
@@ -50,11 +50,11 @@ async function handle({ pool, assistant, userId, text, previous, disabled, scope
     .trim()
     .replace(/[.!?]+$/, '')
     .replace(/^а[, ]+/, '');
-  const resume=q.match(/^(?:вернемся к клиенту|вернись к клиенту|по тому же клиенту|по этому же клиенту)(?:[, ]+(.+))?$/);
+  const resume=q.match(/^(?:вернемся к клиенту|вернись к клиенту|по тому же клиенту|по этому же клиенту|по этому клиенту|по той же клиентке)(?:[, ]+(.+))?$/);
   if (!scope && (!previous?.client || resume)) {
     const follow=resume?.[1] || (resume?'его рассрочки':q);
     const question=readQuestion(follow,previous?.earlierClient?.client);
-    if(resume || (previous?.earlierClient && /(?:^| )(?:он|она|него|нее|ему|ей|его|ее)(?: |$)/.test(follow))){
+    if(resume || (previous?.earlierClient && /(?:^| )(?:он|она|него|нее|ему|ей|его|ее|нему|ней|по этому договору|по этой рассрочке)(?: |$)/.test(follow))){
       if(!question || question.query)return resume?help():null;
       if(!previous?.client)previous=previous?.earlierClient;
       q=follow;
@@ -72,6 +72,8 @@ async function handle({ pool, assistant, userId, text, previous, disabled, scope
     (scope.contractId ? prior.contractId === scope.contractId : prior.screenCustomer === scope.customerId);
   const prev = scope ? (onScreen ? prior : scope) : prior;
   const read = readQuestion(q, prev);
+  if(scope?.contractId && read?.allContracts)
+    return {reply:'Открыт один договор. Сбросьте выбор, чтобы посмотреть все рассрочки клиента.',actions:[]};
   const pick = q.match(/^(клиент|рассрочка|платеж) №(\d{1,3})$/);
   const start = read?.query;
   let action = read?.action || commands.find(([, re]) => re.test(q))?.[0];
@@ -84,7 +86,7 @@ async function handle({ pool, assistant, userId, text, previous, disabled, scope
   )
     return null;
   if (!start && !pick && !(action && prev)) {
-    if (read && !previous && /(?:^| )(?:он|она|него|нее|ему|ей|его|ее)(?: |$)/.test(q)) return help();
+    if (read && !previous && /(?:^| )(?:он|она|него|нее|ему|ей|его|ее|нему|ней|по этому договору|по этой рассрочке)(?: |$)/.test(q)) return help();
     return null;
   }
   if (disabled.has('customer_overview'))
@@ -164,7 +166,7 @@ async function handle({ pool, assistant, userId, text, previous, disabled, scope
   // Порядковый номер относится только к показанному списку. После изменения
   // порядка в базе нельзя переключаться на новую строку с тем же номером.
   const index = read?.index ?? (pick?.[1] === 'рассрочка' ? idx : undefined);
-  let contract = start || action === 'list' ? null : prev.contractId;
+  let contract = start || action === 'list' || read?.allContracts ? null : prev.contractId;
   if (index !== undefined) {
     contract = prev.contracts?.[index];
     if (!contract || !action) return stale();

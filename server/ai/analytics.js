@@ -7,6 +7,7 @@
 
 const domain = require('../api/domain');
 const { collectionPayments, isCustomerSale } = require('../../shared/collections.js');
+const { fundingShares, splitByShares } = require('../../shared/funding.js');
 const { mskDay, addDays, daysBetween, isDay } = require('./collections');
 
 const round = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -138,6 +139,52 @@ const comparePeriods = ({ sales, expenses, customers = [], investors = [], witho
     },
     basis: 'Собрано, прибыль и расходы — как в сводке приложения. Закуп — расходы на товар по новым договорам. Просрочка на конец периода — по нынешнему графику платежей.',
   };
+};
+
+// В отличие от paidMore (рост поступлений к прошлому периоду), здесь сравниваем
+// один фактический платёж с полным взносом по графику именно этого договора.
+const paymentsAboveMonthly = ({ sales, customers = [], investors = [] }, period, accountId) => {
+  const excluded = new Set(investors.map(i => i.id));
+  const names = new Map(customers.map(c => [c.id, c.name]));
+  const largest = new Map();
+  const cents = n => Math.round((Number(n) || 0) * 100);
+  for (const sale of sales) {
+    if (sale.type !== 'INSTALLMENT' || !isCustomerSale(sale, excluded)) continue;
+    // Сначала определяем взнос по полному договору, затем берём долю выбранного счёта.
+    const shares = accountId && fundingShares(sale);
+    if (accountId && !shares && sale.accountId !== accountId) continue;
+    const index = shares && shares.findIndex(s => s.accountId === accountId);
+    if (index === -1) continue;
+    const scoped = amount => shares ? cents(splitByShares(amount, shares)[index]) : cents(amount);
+    const payments = collectionPayments(sale, true)
+      .filter(p => p.amount > 0 && (p.actualDate || p.date));
+    if (!payments.length) continue;
+    const plan = sale.paymentPlan.filter(p => p.isRealPayment !== true && p.date && cents(p.amount) > 0)
+      .sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+    payments.sort((a, b) => Date.parse(a.actualDate || a.date) - Date.parse(b.actualDate || b.date));
+    let slot = 0, covered = 0;
+    for (const p of payments) {
+      if (slot >= plan.length) break;
+      const monthly = plan[slot].amount;
+      if (cents(p.amount) > cents(monthly) && inDays(p.actualDate || p.date, period)) {
+        const scheduled = scoped(monthly), paid = scoped(p.amount);
+        const extra = paid - scheduled;
+        if (scheduled > 0 && extra > (largest.get(sale.customerId)?.extra || 0)) {
+          largest.set(sale.customerId, { customer: names.get(sale.customerId) || 'Клиент', scheduled, paid, extra });
+        }
+      }
+      // Как в графике, закрываем взносы по порядку, включая оплаты до периода.
+      // Скидка уменьшает долг, но не увеличивает сумму внесённых денег.
+      covered += cents(p.amount) + cents(p.discountAmount);
+      // Допуск закрытия строки в одну копейку совпадает с reconcileSalePaymentPlan.
+      while (slot < plan.length && covered >= cents(plan[slot].amount) - 1) {
+        covered = Math.max(0, covered - cents(plan[slot].amount));
+        slot++;
+      }
+    }
+  }
+  return [...largest.values()].sort((a,b) => b.extra - a.extra).slice(0, 3)
+    .map(({customer, scheduled, paid, extra}) => ({customer, scheduled: scheduled / 100, paid: paid / 100, extra: extra / 100}));
 };
 
 /**
@@ -311,4 +358,4 @@ const movements = ({ accounts = [], sales = [], expenses = [], retailSales = [],
   };
 };
 
-module.exports = { resolvePeriods, overdueOn, comparePeriods, breakdown, monthly, movements, movementEntries: args => movements({ ...args, _entriesOnly: true }) };
+module.exports = { resolvePeriods, overdueOn, comparePeriods, paymentsAboveMonthly, breakdown, monthly, movements, movementEntries: args => movements({ ...args, _entriesOnly: true }) };

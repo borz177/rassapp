@@ -1,11 +1,12 @@
 const privateDraft=require('./privateDraft');
 const { randomUUID } = require('node:crypto');
 const { hash } = require('./canonical');
+const { createClientActions, paymentReceiptState } = require('./clientActions');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const turnContext = new AsyncLocalStorage();
 const createConversations = pool => {
   const actionStore = require('./actionStore').createActionStore(pool);
-  const clientActions = require('./clientActions').createClientActions(pool);
+  const clientActions = createClientActions(pool);
   const memory = require('./memory').createMemory(pool);
   let initialized;
   const ready = () => initialized ||= pool.query(`
@@ -42,9 +43,16 @@ const createConversations = pool => {
     // У прервавшегося ответа карточка могла ещё не попасть в result. Ищем
     // проведённые операции и по turnId, всегда в пределах владельца и ветки.
     const ledger = new Map((await pool.query("SELECT id,status,result,undo_result,payload->>'turnId' AS turn_id FROM ai_actions WHERE user_id=$1 AND (id=ANY($2::text[]) OR payload->>'turnId'=ANY($3::text[]))",[userId,ids,turnIds])).rows.map(a=>[a.id,a]));
-    const clients = new Map((await pool.query('SELECT id,status,result FROM ai_client_actions WHERE user_id=$1 AND id=ANY($2::text[])',[userId,ids])).rows.map(a=>[a.id,a]));
+    for (const entry of ledger.values()) if (entry.result?.receiptId) ids.push(entry.result.receiptId);
+    const clients = await clientActions.forHistory(userId,ids);
     const note = a => {
       const record = ledger.get(a.id) || clients.get(a.id);
+      if (record?.status === 'done' && a.tool === 'create_payment' && record.result?.receiptId) {
+        const doc=clients.get(record.result.receiptId);
+        const status=doc?.status==='done' ? (doc.result?.queued?'Чек в очереди WhatsApp.':'Чек отправлен в WhatsApp.')
+          : doc?.status==='failed' ? 'Чек не отправлен.' : 'Отправка чека пока не подтверждена.';
+        return `[Выполнено: ${record.result.text || a.title}. ${status} Повторно не отправлять.]`;
+      }
       if(record?.status==='done'&&record.result?.queued)return '[Принято в очередь WhatsApp. Отправка клиенту ещё не подтверждена. Повторно не отправлять.]';
       if (record?.status === 'done') return `[Выполнено: ${record.result?.text || a.title}${record.result?.saleId ? `; договор ${record.result.saleId}` : ''}]`;
       if (record?.status === 'undone') return `[Отменено: ${record.undo_result?.text || a.title}]`;
@@ -144,16 +152,55 @@ const createConversations = pool => {
   const list = async userId => {
     const threadId = await thread(userId);
     const [list, focus] = await Promise.all([rows(userId, threadId), memory.visibleFocus(userId, threadId)]);
-    return { threadId, focus, messages: list.flatMap(r => [
+    const history = { threadId, focus, messages: list.flatMap(r => [
       { id: r.id, role: 'user', text: r.question, ...(r.result?.heard ? { heard: r.result.heard } : {}), note: r.channel === 'alice' ? 'Запрос с колонки Алиса' : undefined },
       { id: `reply_${r.id}`, role: 'assistant', ...(r.channel==='app'&&r.status==='done'&&Date.now()-new Date(r.created_at).getTime()<30*86400000?{rating:r.feedback||null}:{}), ...(r.result?.reportContext?{reportContext:r.result.reportContext}:{}), text: r.result?.reply || (r.status === 'running' ? `Задача выполняется: ${r.step || 'обработка запроса'}` : 'Запрос прервался. Проверьте журнал действий перед повтором.'),
         actions: (r.result?.actions || []).map(a => ({ ...a, auto: false })), workflow: { id: r.id, status: r.status, step: r.step, plan: r.plan }, error: r.status === 'failed' },
     ]) };
+    const ids = history.messages.flatMap(m => (m.actions || []).map(a => a.id));
+    if (!ids.length) return history;
+    // Запрашиваем именно карточки видимых сообщений. В общем журнале только
+    // 100 последних действий, и квитанция может оказаться за его пределами.
+    const ledger = new Map();
+    let pending = ids;
+    while (pending.length) {
+      const entries = await actionStore.list(userId,pending);
+      for (const entry of entries) ledger.set(entry.id,entry);
+      pending = entries.map(e=>e.result?.replacement?.id).filter(id=>id && !ledger.has(id));
+    }
+    for (const entry of ledger.values()) if (entry.result?.receiptId) ids.push(entry.result.receiptId);
+    const clientLedger = await clientActions.forHistory(userId,ids);
+    for (const message of history.messages) for (const action of message.actions || []) {
+      const client = clientLedger.get(action.id);
+      if (client) {
+        if (client.kind === 'contract_form') Object.assign(action,{state:client.status==='done'?'saved':'failed',result:client.result?.text || 'Операция уже начата. Проверьте результат.',saved:client.status==='done'?client.result:undefined});
+        else if(client.status==='cancelled' && client.kind==='send_doc')Object.assign(action,{state:'cancelled'});
+        else if(client.status==='running' && client.kind==='send_doc' && Date.now()-new Date(client.updated_at).getTime()<120000)
+          Object.assign(action,{state:'busy'});
+        else Object.assign(action,{state:client.status==='done'?'done':'error',...(client.kind==='send_doc'?{needsReview:client.status!=='done',queued:!!client.result?.queued}:{}),result:client.result?.text || 'Операция уже начата. Проверьте результат.'});
+      }
+      let entry = ledger.get(action.id);
+      const seen=new Set();
+      while(entry?.result?.replacement && !seen.has(action.id)){
+        seen.add(action.id);
+        Object.assign(action,entry.result.replacement);
+        entry=ledger.get(action.id);
+      }
+      if (!entry) continue;
+      if (entry.status==='done' && entry.tool==='create_payment' && entry.result?.receiptId) {
+        const id=entry.result.receiptId;
+        Object.assign(action,paymentReceiptState(id,clientLedger.get(id)));
+      }
+      if (entry.status === 'done') Object.assign(action, { state: 'done', result: entry.result?.text, queued:!!entry.result?.queued, undoable: entry.result?.undoable });
+      else if (entry.status === 'undone') Object.assign(action, { state: 'undone', undoResult: entry.undo_result?.text, undoable: false });
+      else if (['failed','stale','uncertain','cancelled'].includes(entry.status)) Object.assign(action, { state: 'error', result: entry.result?.text || 'Действие недоступно. Проверьте журнал операций.', undoable: false });
+    }
+    return history;
   };
-  const run = async (args, execute) => {
+  const run = async (args, execute, persist) => {
     await ready();
     const id = String(args.requestId || randomUUID()).slice(0, 120);
-    const inputHash = hash({ ...(args.screen?{screen:args.screen}:{}), text: args.text || '', image: args.image || null, images: args.images || null, audio: args.audio || null, mode: args.mode || 'confirm', channel: args.channel || 'app', ...(args.channel === 'accounting_audit' ? { auditScope: args.auditScope || null } : {}), ...(args.auditReportId ? { auditReportId: args.auditReportId } : {}) });
+    const inputHash = hash({ ...(args.quickView ? {quickView:args.quickView,dayFilter:args.dayFilter||null} : {}), ...(args.screen?{screen:args.screen}:{}), text: args.text || '', image: args.image || null, images: args.images || null, audio: args.audio || null, mode: args.mode || 'confirm', channel: args.channel || 'app', ...(args.channel === 'accounting_audit' ? { auditScope: args.auditScope || null } : {}), ...(args.auditReportId ? { auditReportId: args.auditReportId } : {}) });
     {
       await pool.query("UPDATE ai_turns SET status='failed',step='Нужна проверка результата' WHERE user_id=$1 AND status='running' AND updated_at<NOW()-INTERVAL '10 minutes'",[args.userId]);
       const previous = (await pool.query('SELECT * FROM ai_turns WHERE user_id=$1 AND id=$2', [args.userId,id])).rows[0];
@@ -183,11 +230,26 @@ const createConversations = pool => {
           history: args.sharedHistory ? past : (args.history || []),
           previousTurn: args.sharedHistory ? past.at(-1)?.previousTurn : undefined,
           previousReview: args.sharedHistory ? past.at(-1)?.reviewContext : undefined,
-          onStep: step => { args.onStep?.(step); void pool.query("UPDATE ai_turns SET step=$3,updated_at=NOW() WHERE user_id=$1 AND id=$2", [args.userId,id,String(step).slice(0,200)]).catch(() => {}); },
+          onStep: step => { args.onStep?.(step); void pool.query("UPDATE ai_turns SET step=$3,updated_at=NOW() WHERE user_id=$1 AND id=$2 AND status='running'", [args.userId,id,String(step).slice(0,200)]).catch(() => {}); },
         }));
         const out = { ...result, requestId: id, threadId };
-        await pool.query("UPDATE ai_turns SET status='done',result=$3,step=$4,updated_at=NOW() WHERE user_id=$1 AND id=$2", [args.userId,id,JSON.stringify(privateDraft.remember(args.userId,threadId,id,out)),({verified_report:'Отчёт получен',partial:'Частичный результат',service_unavailable:'Сервис ответов недоступен'})[out.responseOutcome] || 'Завершено']);
-        return { ...out, focus: await memory.visibleFocus(args.userId, threadId) };
+        // Списание и готовый ответ фиксируются вместе. Не держим транзакцию
+        // во время генерации и не списываем повторно при потере связи.
+        const db = await pool.connect();
+        try {
+          await db.query('BEGIN');
+          const saved = await db.query(
+            "UPDATE ai_turns SET status='done',result=$3,step=$4,updated_at=NOW() WHERE user_id=$1 AND id=$2 AND status='running'",
+            [args.userId,id,JSON.stringify(privateDraft.remember(args.userId,threadId,id,out)),
+             ({verified_report:'Отчёт получен',partial:'Частичный результат',service_unavailable:'Сервис ответов недоступен'})[out.responseOutcome] || 'Завершено']);
+          if (saved.rowCount !== 1) throw Object.assign(new Error('Запрос уже завершён.'), {status:409});
+          if (persist) await persist(db);
+          await db.query('COMMIT');
+        } catch (e) {
+          await db.query('ROLLBACK');
+          throw e;
+        } finally { db.release(); }
+        return { ...out, focus: await memory.visibleFocus(args.userId, threadId).catch(()=>null) };
       } catch (e) {
         if(e.code==='AI_LIMIT'){
           await pool.query("DELETE FROM ai_turns WHERE user_id=$1 AND id=$2 AND status='running'",[args.userId,id]);

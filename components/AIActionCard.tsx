@@ -17,6 +17,11 @@ import { CalendarClock, Check, Download, FileSpreadsheet, FileText, MessageCircl
  */
 
 export type SendState = 'busy' | 'done' | 'error';
+export type PaymentReceipt = {
+  receipt?: SendState | 'queued' | 'uncertain';
+  receiptId?: string;
+  receiptResult?: string;
+};
 
 export type AIAction =
   | { id: string; kind: 'accounting_audit'; title: string; report: AuditSummary }
@@ -26,9 +31,9 @@ export type AIAction =
       /** Сумма прочитана с фото чека — сверить */
       fromPhoto?: boolean;
       state?: 'busy' | 'done' | 'error' | 'cancelled' | 'undoing' | 'undone'; queued?: boolean; result?: string; undoable?: boolean;
-      undoResult?: string; receipt?: SendState; receiptResult?: string }
+      undoResult?: string } & PaymentReceipt
   | { id: string; kind: 'done'; suggestReceipt?:boolean; tool: string; title: string; summary: string; contractId?: string; queued?: boolean; ok: boolean; result: string; undoable?: boolean;
-      state?: 'undoing' | 'undone'; undoResult?: string; receipt?: SendState; receiptResult?: string }
+      state?: 'undoing' | 'undone'; undoResult?: string } & PaymentReceipt
   | { id: string; kind: 'contract_form'; facts?:{contracts:number;closed:number;debt:number;punctual:number|null;maxDelay:number;total:number;kept:number}; warnings?:string[]; suggested?:string[]; privateExpired?:boolean; review?:boolean; title: string; draft: any; auto?: boolean; overLimit?: number; checkPhone?: string;
       state?: 'done' | 'saving' | 'saved' | 'failed' | 'deleting' | 'deleted';
       saved?: { saleId: string; customerId?: string; number?: string; total?: number; monthly?: number; offline?: boolean };
@@ -125,8 +130,10 @@ const CheckPhone: React.FC<{ phone: string }> = ({ phone }) => (
 );
 
 /** Строка «Отправить чек» под выполненным платежом */
-const ReceiptRow: React.FC<{ state?: SendState; result?: string; onSend: () => void }> = ({ state, result, onSend }) => (
-  state === 'done' ? <p className={okLine}>✓ {result || 'Чек отправлен'}</p>
+const ReceiptRow: React.FC<{ state?: PaymentReceipt['receipt']; result?: string; onSend: () => void }> = ({ state, result, onSend }) => (
+  state === 'done' ? <p role="status" className={okLine}>✓ Чек отправлен в WhatsApp</p>
+    : state === 'queued' ? <p role="status" className={mutedLine}>Чек в очереди WhatsApp</p>
+    : state === 'uncertain' ? <p role="status" className={mutedLine}>Отправка чека не подтверждена. Проверьте чат в WhatsApp.</p>
     : <>
         {state === 'error' && <p className={errLine}>{result}</p>}
         <button onClick={onSend} disabled={state === 'busy'} className={`${secondary} mt-2 w-full`}>
@@ -180,7 +187,7 @@ const AIActionCard: React.FC<Props> = (p) => {
   if (a.kind === 'confirm' || a.kind === 'done') {
     const executed = a.kind === 'done' ? a.ok : a.state === 'done' || a.state === 'undoing';
     const undone = a.state === 'undone';
-    const receiptFor = !p.separateReceipt && a.tool === 'create_payment' && a.contractId && p.whatsappEnabled;
+    const receiptFor = !p.separateReceipt && a.tool === 'create_payment' && a.contractId && (p.whatsappEnabled || a.receipt);
     return (
       <div className={shell}>
         {title}

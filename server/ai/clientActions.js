@@ -1,11 +1,58 @@
 // Операции, которые завершает приложение (PDF/форма), имеют отдельную квитанцию.
 // Потерянный ответ не разрешает автоматически повторять отправку или создание.
 const kinds = new Set(['contract_form','send_doc','delete_contract','reschedule']);
+// И при повторном нажатии, и при загрузке истории показываем одну и ту же квитанцию.
+function paymentReceiptState(id, entry) {
+  const receipt = entry?.status === 'done' ? (entry.result?.queued ? 'queued' : 'done')
+    : entry?.status === 'failed' ? 'error'
+    : entry?.status === 'running' && Date.now() - new Date(entry.updated_at).getTime() < 120000 ? 'busy'
+    : 'uncertain';
+  return { receiptId: id, receipt, receiptResult: entry?.result?.text };
+}
 const createClientActions = pool => {
   let initialized;
   const ready = () => initialized ||= pool.query(`CREATE TABLE IF NOT EXISTS ai_client_actions(
     id TEXT PRIMARY KEY,user_id TEXT NOT NULL,kind TEXT NOT NULL,payload JSONB NOT NULL,status TEXT NOT NULL,
     result JSONB,created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW())`);
+  const claimPaymentReceipt = async (userId, paymentId, retryAfter) => {
+    await ready();
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      // Два устройства не должны создать две отправки. Блокировку отпускаем
+      // до сборки PDF и обращения к WhatsApp. Срок отмены платежа не продлеваем.
+      const payment = (await db.query(`SELECT id,payload,result,after_state,undo_data FROM ai_actions p
+        WHERE user_id=$1 AND id=$2 AND status='done' AND result IS NOT NULL AND payload->>'tool'='create_payment'
+          AND NOT EXISTS (SELECT 1 FROM ai_turns t, jsonb_array_elements(t.result->'actions') a
+            WHERE t.user_id=p.user_id AND t.id=p.payload->>'turnId'
+              AND a->>'kind'='send_doc' AND a->>'dependsOn'=p.id)
+        FOR UPDATE`,
+        [userId,paymentId])).rows[0];
+      if (!payment) throw new Error('Платёж не найден или отменён. Чек не отправлен.');
+      const id = payment.result?.receiptId;
+      if (id) {
+        const previous = (await db.query(`SELECT status,result,updated_at FROM ai_client_actions
+          WHERE user_id=$1 AND id=$2 AND payload->>'dependsOn'=$3`, [userId,id,paymentId])).rows[0];
+        // Повтор возможен только после явного отказа и с кнопки именно этой попытки.
+        if (previous?.status !== 'failed' || retryAfter !== id) {
+          await db.query('COMMIT');
+          return { claimed:false, ...paymentReceiptState(id, previous) };
+        }
+      }
+      const prepared = await require('./paymentTask').inlineReceipt(db,userId,payment);
+      if (!prepared) throw new Error('Проверьте платёж, договор и номер клиента. Чек не отправлен.');
+      const { card, document } = prepared;
+      await db.query(`INSERT INTO ai_client_actions(id,user_id,kind,payload,status)
+        VALUES($1,$2,'send_doc',$3,'running')`, [card.id,userId,JSON.stringify(card)]);
+      await db.query(`UPDATE ai_actions SET result=result || jsonb_build_object('receiptId',$3::text)
+        WHERE user_id=$1 AND id=$2`, [userId,paymentId,card.id]);
+      await db.query('COMMIT');
+      return { claimed:true, receiptId:card.id, document };
+    } catch (e) {
+      await db.query('ROLLBACK');
+      throw e;
+    } finally { db.release(); }
+  };
   const claim = async (userId,id,{cancelDocument=false,contractDelivery=true,receiptDelivery=false}={}) => {
     await ready();
     const previous = (await pool.query('SELECT status,result FROM ai_client_actions WHERE id=$1 AND user_id=$2',[id,userId])).rows[0];
@@ -76,6 +123,11 @@ const createClientActions = pool => {
     return result;
   };
   const list = async userId => { await ready(); return (await pool.query('SELECT * FROM ai_client_actions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100',[userId])).rows; };
-  return { ready,claim,finish,list };
+  const forHistory = async (userId, ids) => {
+    await ready();
+    const entries = await pool.query('SELECT id,kind,status,result,updated_at FROM ai_client_actions WHERE user_id=$1 AND id=ANY($2::text[])',[userId,ids]);
+    return new Map(entries.rows.map(entry => [entry.id,entry]));
+  };
+  return { ready,claim,claimPaymentReceipt,finish,list,forHistory };
 };
-module.exports = { createClientActions };
+module.exports = { createClientActions, paymentReceiptState };

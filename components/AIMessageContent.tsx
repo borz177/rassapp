@@ -1,21 +1,35 @@
 import React from 'react';
 import { aiMessageBlocks } from '../src/aiMessageBlocks';
 /** Только текст и безопасная разметка: HTML из названий и ответов не исполняется. */
-export default function AIMessageContent({ text, omitLines = [] }: { text: string; omitLines?: string[] }) {
-  // Анимируем всё сообщение в AIAssistant. Раздельная анимация групп
-  // цифр в «6 000 ₽» могла оставить на экране только «6 ₽».
+export default function AIMessageContent({ text, omitLines = [], reveal = false }: { text: string; omitLines?: string[]; reveal?:boolean }) {
+  // В DOM попадает только проверенный ответ. Никаких промежуточных цифр:
+  // предложения с суммами, пункты списка и строки таблицы открываем целиком.
+  let delay=0;
+  const enter=(step=55)=>{
+    if(!reveal)return {};
+    const style={animationDelay:`${delay}ms`};
+    delay=Math.min(delay+step,640);
+    return {className:'ai-reveal',style};
+  };
   const inline=(value:string)=>value.split(/(\*\*[^*]+\*\*)/g).map((part,index)=>/^\*\*[^*]+\*\*$/.test(part)
     ? <strong key={index}>{part.slice(2,-2)}</strong>
     : <React.Fragment key={index}>{part.replace(/\*\*/g,'')}</React.Fragment>);
   return <div className="min-w-0 space-y-2 whitespace-normal">
     {aiMessageBlocks(text).map((block, index) => {
       if(index<6&&block.kind==='text'&&omitLines.includes(block.text))return null;
-      if (block.kind === 'heading') return <h4 key={index} className="pt-1 text-[15px] font-semibold text-slate-900 dark:text-white">{inline(block.text)}</h4>;
-      if (block.kind === 'list') return <ul key={index} className="space-y-1">{block.items.map((item, i) => <li key={i} className="flex gap-2"><span className="shrink-0 text-slate-400" aria-hidden="true">•</span><span>{inline(item)}</span></li>)}</ul>;
-      if (block.kind === 'text') return <p key={index} className="leading-relaxed">{inline(block.text)}</p>;
+      if (block.kind === 'heading') return <h4 key={index} className="pt-1 text-[15px] font-semibold text-slate-900 dark:text-white"><span {...enter()}>{inline(block.text)}</span></h4>;
+      if (block.kind === 'list') return <ul key={index} className="space-y-1">{block.items.map((item, i) => <li key={i} className="flex gap-2"><span className="shrink-0 text-slate-400" aria-hidden="true">•</span><span {...enter()}>{inline(item)}</span></li>)}</ul>;
+      if (block.kind === 'text') {
+        const parts = reveal && !/[\d₽*]/.test(block.text) && block.text.length < 500
+          ? block.text.match(/(?:\S+\s*){1,3}/gu) : null;
+        return <p key={index} className="leading-relaxed">{parts
+          ? parts.map((part,i)=><span key={i} {...enter(38)}>{part}</span>)
+          : <span {...enter()}>{inline(block.text)}</span>}</p>;
+      }
       const comparison=block.headers.length===4 && block.headers[1]==='Было' && block.headers[2]==='Стало'
         && ['Δ','Изменение'].includes(block.headers[3]);
-      return <div key={index} className={comparison?'my-3 min-w-0 ai-comparison':'my-3 min-w-0'}>
+      const anim=enter(70);
+      return <div key={index} style={anim.style} className={[(anim.className||''),comparison?'my-3 min-w-0 ai-comparison':'my-3 min-w-0'].join(' ')}>
         <div role="region" aria-label="Таблица отчёта" tabIndex={0} className="max-w-full overflow-x-auto overscroll-x-contain rounded-xl border border-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 dark:border-slate-600">
           <table className={`w-full border-collapse text-[13px] leading-relaxed ${block.headers.length > 3 ? 'min-w-[540px]' : ''}`}>
             <caption className="sr-only">Отчёт по данным учёта</caption>

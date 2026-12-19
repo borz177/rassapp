@@ -33,7 +33,8 @@ test('пул: фактический расчёт и предпросмотр и
   try {
     await server.query(`CREATE SCHEMA ${schema}`);
     db = new Pool({ connectionString: url, options: `-c search_path=${schema}` });
-    await db.query(`CREATE TABLE users(id text PRIMARY KEY,name text,role text,blocked boolean DEFAULT false);
+    await db.query(`CREATE TABLE ai_assistant_usage(user_id text,month text,requests int,prompt_tokens bigint,completion_tokens bigint,cost_usd numeric,cached_tokens bigint,PRIMARY KEY(user_id,month));
+      CREATE TABLE users(id text PRIMARY KEY,name text,role text,blocked boolean DEFAULT false);
       CREATE TABLE data_items(id text PRIMARY KEY,user_id text,type text,data jsonb);
       INSERT INTO users(id,name,role) VALUES('owner','Владелец','manager'),('other','Другой владелец','manager');`);
     const terms = { date: '2026-09-01T00:00:00+03:00', members: { inv: { rate: 100, disposition: 'PAYABLE' } } };
@@ -68,11 +69,11 @@ test('пул: фактический расчёт и предпросмотр и
     assert.match(missing, /не найден/);
     const run = createAssistantRunner({
       pool: db, assistant: { reply: () => assert.fail('Model should not be called') },
-      state: async () => ({ allowedRole:true, consent:true, left:0 }),
+      state: async () => ({ allowedRole:true, consent:true, left:20 }),
     });
     const result = await run({ userId: owner, text: 'Как распределяется прибыль в общем пуле по счёту «Основная касса»' });
     assert.deepEqual(result.actions, []);
-    assert.equal(result.left, 0);
+    assert.equal(result.left, 19);
     assert.equal(result.modelUsed, false);
     assert.match(result.reply, /в пределах месяца планового взноса/);
     assert.deepEqual(await snapshot(), before);

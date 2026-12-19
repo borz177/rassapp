@@ -1,6 +1,6 @@
 import type { Sale, Customer } from '../types';
 import {chatCopy} from '../src/agentPrivacy';
-import AIMyDay, {type DayActions, type DayItem} from './AIMyDay';
+import AIMyDay, {type DayActions, type DayItem, type DayReport} from './AIMyDay';
 import {myDayDetailsRequest} from '../src/myDayDetails';
 import AIAnswerRating from './AIAnswerRating';
 import AICashPlan from './AICashPlan';
@@ -308,6 +308,7 @@ const ChatMenu: React.FC<{ hasChat: boolean; busy: boolean; onNew: () => void; o
 const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, onOpenContract, cashSource, screen, onClearScreen, reviewContract, onCreateContract, onSendDocument, onDeleteContract, onShowContract, onExportReport, onExportCustomers, whatsappEnabled, onDataChanged, onOpenTariffs, contractAccountName, onOpenWhatsApp, onOpenTemplate, onReschedule, auditRequest, onAuditConsumed, onShowAuditContract }) => {
   const [status, setStatus] = useState<any>(null);
   const [dayRequest,setDayRequest]=useState(0);
+  const dayReport=useRef<DayReport|undefined>(undefined);
   const [dayDetailIds,setDayDetailIds]=useState<string[]|undefined>();
   const [lateFilter,setLateFilter]=useState<{days?:number;promises?:boolean}>({});
   const dayPeople=useRef<DayItem[]>([]);
@@ -362,7 +363,8 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
   const [elapsed, setElapsed] = useState(0);
   const [stepLabel, setStepLabel] = useState('');
   const [introId, showStep] = useReplyIntro();
-  const previewing = !sending && !dayRequest && introId != null && messages.at(-1)?.id === introId;
+  const [freshReply,setFreshReply]=useState<string | null>(null);
+  const previewing = !sending && introId != null && messages.at(-1)?.id === introId;
   const visibleMessages = previewing ? messages.slice(0, -1) : messages;
   const showProgress = sending || previewing;
   useEffect(() => {
@@ -801,6 +803,7 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
   }, [userId, status?.allowedRole, status?.aliceEnabled, status?.sharedHistory]);
   const sharedThread = useRef<string | null>((() => { try { return localStorage.getItem(`finuchet_ai_thread_${userId}`); } catch { return null; } })());
   const historyGeneration = useRef(0);
+  const pendingReceipts = useRef(new Set<string>());
   useEffect(() => {
     if (!status?.sharedHistory || !status?.allowedRole || sending) return;
     let alive = true;
@@ -826,6 +829,13 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
               actions: m.actions?.map((a: Action) => {
                 if (a.kind==='contract_form' && !a.saved && reviewContract?.(a.draft)) return {...a,auto:false,review:true};
                 const old = local?.actions?.find(x => x.id === a.id);
+                // Синхронизация может обогнать сборку PDF. Сохраняем только
+                // статус чека, состояние самого платежа (включая отмену) берём с сервера.
+                if ((a.kind==='confirm' || a.kind==='done') && a.tool==='create_payment' &&
+                    (old?.kind==='confirm' || old?.kind==='done') && old.contractId===a.contractId &&
+                    (pendingReceipts.current.has(a.id) || (!a.receipt && old.receipt && old.receipt!=='busy'))) {
+                  return {...a, receipt:old.receipt, receiptId:old.receiptId, receiptResult:old.receiptResult};
+                }
                 return old && !['confirm','done','contract_form','send_doc','delete_contract','reschedule'].includes(a.kind) ? { ...a, ...old } : a;
               }) };
           });
@@ -958,30 +968,27 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
   const patchAction = (msgId: string, actionId: string, patch: Partial<Action>) =>
     setMessages(ms => ms.map(m => m.id !== msgId ? m : { ...m, actions: m.actions?.map(a => a.id === actionId ? { ...a, ...patch } as Action : a) }));
 
-  const send = async (payload: { text?: string; image?: string | null; images?: string[]; audio?: { data: string; format: string }; voice?: number; note?: string; forceConfirm?: boolean; auditReportId?: string }) => {
+  const send = async (payload: { text?: string; image?: string | null; images?: string[]; audio?: { data: string; format: string }; voice?: number; note?: string; forceConfirm?: boolean; auditReportId?: string; openDay?:boolean }) => {
     if (sending || running.current) return;
     if (status && !status.consent) { setConsentOpen(true); return; }
     // «Закуп 30 тысяч» в незавершённой форме относится к цене товара.
     const updatingDraft=/^закуп\s/iu.test(payload.text?.trim()||'')&&messages.at(-1)?.actions?.some(a=>a.kind==='contract_form'&&!a.saved);
     const buy=updatingDraft?null:purchaseQuestion(payload.text||'');
-    if(cashSource && !payload.audio&&!payload.image&&!payload.images?.length&&!payload.auditReportId&&!payload.note&&(buy!==null||cashQuestion(payload.text||''))){
-      if(!status?.allowedRole||!status?.consent)return;
-      try{await api.aiAssistant.ensureSynced();setPurchase(buy??0);setText('');setCashOpen(true);}catch(error:any){toast.error(error.message);}
-      return;
-    }
-    if(!screen&&!payload.audio&&!payload.image&&!payload.images?.length&&!payload.auditReportId&&/^(мой день|уч[её]т за сегодня)[.!?]*$/iu.test(payload.text?.trim()||'')){
-      setText('');setLateFilter({});setDayDetailIds(undefined); setDayRequest(x=>x+1); return;
-    }
-    if(!screen&&dayRequest&&!payload.audio&&!payload.image&&!payload.images?.length&&!payload.auditReportId&&!payload.note){
-      const query=payload.text?.toLowerCase().trim().replace(/[?!.]+$/,'')||'';
+    // Быстрые ответы проходят тем же путём, что и обычный вопрос.
+    // Перерисовка карточки и смена её локального фильтра не отправляют сообщений.
+    const plain=!payload.audio&&!payload.image&&!payload.images?.length&&!payload.auditReportId&&!payload.note;
+    const cash=plain && cashSource && (buy!==null||cashQuestion(payload.text||''));
+    const query=payload.text?.toLowerCase().trim().replace(/[?!.]+$/,'')||'';
+    const openDay=payload.openDay||(!screen&&plain&&/^(мой день|уч[её]т за сегодня)$/.test(query));
+    let day: {ids?:string[];filter:{days?:number;promises?:boolean}} | undefined=openDay?{filter:{}}:undefined;
+    if(!day&&!screen&&dayRequest&&plain){
       const days=query.match(/^(?:оставь |покажи )?(?:только )?(?:просрочк[аиу] )?(?:больше|более|свыше) (\d{1,4}) дней$/);
       if(days || (dayDetailIds && /^(?:а )?кто из них обещал (?:оплатить|заплатить)$/.test(query))){
-        setText('');setDayDetailIds(dayDetailIds||[]);
-        setLateFilter(days?{days:Number(days[1])}:{...lateFilter,promises:true});
-        setDayRequest(x=>x+1);return;
+        day={ids:dayDetailIds||[],filter:days?{days:Number(days[1])}:{...lateFilter,promises:true}};
+      }else{
+        const ids=myDayDetailsRequest(payload.text||'',dayPeople.current);
+        if(ids!==null)day={ids,filter:{}};
       }
-      const ids=myDayDetailsRequest(payload.text||'',dayPeople.current);
-      if(ids!==null){setText('');setLateFilter({});setDayDetailIds(ids);setDayRequest(x=>x+1);return;}
     }
     setDayRequest(0);
     const sentImages = payload.images?.length ? payload.images : payload.image ? [payload.image] : [];
@@ -993,16 +1000,20 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
     const req = { id: userMsg.id, ctrl: new AbortController(), userMsgId: userMsg.id, stopRequested: false };
     running.current = req;
     const startedAt = performance.now();
-    const firstStep = initialAgentStep(payload, screen?.kind);
+    const firstStep = day ? (day.ids?'Смотрю просрочки…':'Собираю сводку…') :
+      cash ? 'Сверяю остатки по счетам…' : initialAgentStep(payload, screen?.kind);
     setStepLabel(firstStep);
     try {
       const r = await api.aiAssistant.message({
         text: [payload.text, payload.note && `[${payload.note}]`].filter(Boolean).join(' '),
-        screen:screen && !payload.auditReportId ? {kind:screen.kind,id:screen.id,customerId:screen.customerId,from:screen.from,to:screen.to} : undefined,
+        quickView:day?'day':cash?'cash':undefined,
+        dayFilter:day?.ids?{ids:day.ids,...day.filter}:undefined,
+        screen:screen && !day && !payload.auditReportId ? {kind:screen.kind,id:screen.id,customerId:screen.customerId,from:screen.from,to:screen.to} : undefined,
         auditReportId: payload.auditReportId, history, sharedHistory: !!status?.sharedHistory, image: sentImages[0], images: sentImages.length > 1 ? sentImages : undefined, audio: payload.audio, mode: payload.forceConfirm ? 'confirm' : mode, requestId: req.id,
       }, req.ctrl.signal, label => {
         if (running.current !== req || label === 'Думаю…') return;
         if (label === 'Сверяю условия отчёта…' && firstStep !== 'Думаю…') return;
+        if (day?.ids && label==='Собираю сводку…') return;
         setStepLabel(label);
       });
       setStatus((s: any) => s ? { ...s, left: r.left } : s);
@@ -1020,7 +1031,21 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
         if (!actions.length) { markStopped(userMsg.id); return; }
       }
       const msgId = `reply_${userMsg.id}`;
-      if (canPreviewStep(actions, req.stopRequested || !!r.cancelled)) showStep(msgId, startedAt);
+      if(!req.stopRequested&&!r.cancelled){
+        if(day && r.dayData){
+          dayReport.current=r.dayData;
+          setLateFilter(day.filter);
+          setDayDetailIds(day.ids);
+          setDayRequest(x=>x+1);
+        }else if(cash){
+          setPurchase(buy??0);
+          setCashOpen(true);
+        }
+      }
+      if (!cash && canPreviewStep(actions, req.stopRequested || !!r.cancelled)) {
+        if(!document.hidden)setFreshReply(msgId);
+        showStep(msgId, startedAt);
+      }
       setMessages(ms => [...ms, { id: msgId, role: 'assistant', text: r.reply || (r.cancelled ? 'Остановлено.' : ''), reportContext:r.reportContext, rating:r.cancelled?undefined:null, actions }]);
       if (actions.some(a => a.kind === 'done' && a.ok)) onDataChanged();
       if (!r.cancelled) runAuto(msgId, actions);
@@ -1035,9 +1060,12 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
       if (e.code === 'AI_CONSENT_REQUIRED') setConsentOpen(true);
       setMessages(ms => [...ms, {
         id: newId(), role: 'assistant', error: true,
-        text: e.code === 'AI_LIMIT' ? `${e.message} Подключите тариф ИИ, чтобы продолжить.` : e.message || 'Агент не ответил — попробуйте ещё раз.',
+        text: e.code === 'AI_LIMIT' && !iosApp ? `${e.message} Подключите тариф ИИ, чтобы продолжить.` : e.message || 'Агент не ответил — попробуйте ещё раз.',
       }]);
-      if (e.code === 'AI_LIMIT') loadStatus();
+      if (e.code === 'AI_LIMIT') {
+        loadStatus();
+        if(payload.text && payload.text===text.trim())setText(current=>current||text);
+      }
     } finally {
       if (running.current === req) running.current = null;
       setSending(false);
@@ -1056,18 +1084,23 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
     running.current=req; setSending(true); setAuditError(''); setStepLabel('Проверяю записи учёта…');
     try {
       const r=await api.aiAssistant.accountingAudit.create({accountIds,requestId});
+      if(typeof r.left==='number')setStatus((s:any)=>s?{...s,left:r.left}:s);
       if (!req.stopRequested) showStep(`reply_${requestId}`, startedAt);
       setMessages(ms=>{const ids=new Set(ms.map(m=>m.id));return [...ms,
         ...(!ids.has(requestId)?[{id:requestId,role:'user' as const,text:`Проверь учёт: ${r.actions?.[0]?.report?.scope?.label || 'выбранные счета'}`}]:[]),
         ...(!ids.has(`reply_${requestId}`)?[{id:`reply_${requestId}`,role:'assistant' as const,text:r.reply,actions:r.actions}]:[])];});
-    } catch(e:any) { setAuditError(e.message || 'Не удалось проверить записи. Попробуйте ещё раз.'); throw e; }
+    } catch(e:any) {
+      if(e.code==='AI_LIMIT')loadStatus();
+      if(e.code==='AI_CONSENT_REQUIRED')setConsentOpen(true);
+      setAuditError(e.message || 'Не удалось проверить записи. Попробуйте ещё раз.'); throw e; }
     finally {if(running.current===req)running.current=null;setSending(false);setStopping(false);}
   };
   useEffect(()=>{
     if(!auditRequest || !status?.allowedRole || running.current || auditStarted.current===auditRequest.requestId)return;
+    if(!status.consent){ setConsentOpen(true); return; }
     auditStarted.current=auditRequest.requestId;
     void startAccountingAudit(auditRequest.accountIds,auditRequest.requestId).catch(()=>{}).finally(()=>onAuditConsumed?.());
-  },[auditRequest?.requestId,status?.allowedRole,sending]);
+  },[auditRequest?.requestId,status?.allowedRole,status?.consent,sending]);
 
   const markStopped = (userMsgId: string) =>
     setMessages(ms => ms.map(m => m.id === userMsgId ? { ...m, stopped: true } : m));
@@ -1207,10 +1240,29 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
 
   // Чек по только что принятому платежу
   const sendReceipt = async (msgId: string, a: Action) => {
-    if ((a.kind !== 'confirm' && a.kind !== 'done') || !a.contractId) return;
+    if ((a.kind !== 'confirm' && a.kind !== 'done') || a.tool!=='create_payment' || !a.contractId ||
+        (a.receipt && a.receipt !== 'error') || pendingReceipts.current.has(a.id)) return;
+    pendingReceipts.current.add(a.id);
+    historyGeneration.current++;
     patchAction(msgId, a.id, { receipt: 'busy' });
-    const r = await onSendDocument(a.contractId, 'receipt', { fresh: true });
-    patchAction(msgId, a.id, { receipt: r.ok ? 'done' : 'error', receiptResult: r.text });
+    let receiptId: string | undefined;
+    try {
+      const claim = await api.aiAssistant.claimClientAction(a.id, false, {retryAfter:a.receiptId});
+      receiptId = claim.receiptId;
+      if (!claim.claimed) {
+        patchAction(msgId,a.id,{receiptId,receipt:claim.receipt || 'uncertain',receiptResult:claim.receiptResult});
+        return;
+      }
+      if (!receiptId || claim.document?.sale.id !== a.contractId) throw new Error('Проверьте договор и получателя чека.');
+      const result = await onSendDocument(a.contractId, 'receipt', {fresh:true,actionId:receiptId,document:claim.document});
+      const r = result.recorded ? result : await api.aiAssistant.finishClientAction(receiptId,result);
+      patchAction(msgId,a.id,{receiptId,receipt:!r || r.uncertain ? 'uncertain' : r.ok ? (r.queued ? 'queued' : 'done') : 'error',receiptResult:r?.text});
+    } catch (e: any) {
+      patchAction(msgId,a.id,{receipt:receiptId?'uncertain':'error',receiptResult:e.message || 'Не удалось подготовить чек.'});
+    } finally {
+      pendingReceipts.current.delete(a.id);
+      historyGeneration.current++;
+    }
   };
 
   // Договор в «Авто»: сохранить сразу; не вышло — карточка с причиной и формой
@@ -1385,7 +1437,8 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
         {status?.allowedRole&&<button type="button" aria-label="Мой день" title="Мой день" disabled={sending} onClick={()=>{
           if(!status.consent){setConsentOpen(true);return;}
           inputRef.current?.blur();
-          onClearScreen?.();setLateFilter({});setDayDetailIds(undefined);setDayRequest(x=>x+1);
+          onClearScreen?.();
+          void send({text:'Мой день',openDay:true});
         }} className="inline-flex h-10 min-w-10 shrink-0 items-center justify-center gap-2 rounded-full border border-slate-200 bg-white px-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500 disabled:cursor-default disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:px-3.5">
           <Sun size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0 text-amber-600 dark:text-amber-300"/>
           <span className="hidden whitespace-nowrap sm:inline">Мой день</span>
@@ -1412,9 +1465,6 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
           <div className={`ai-msg-in flex flex-col items-center text-center ${shortScreen ? 'pt-1' : 'pt-6'} pb-2`}>
             <AIOrb size={shortScreen ? 52 : 76} />
             <p className={`${shortScreen ? 'mt-2' : 'mt-4'} text-lg font-bold text-slate-900 dark:text-white`}>{status?.consent ? "Ваш день" : "Чем помочь?"}</p>
-            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400 max-w-sm">
-              «Мой день» и быстрые отчёты не расходуют лимит. Голос, фото и ответы модели расходуют запросы.
-            </p>
             <div className={`${shortScreen ? 'mt-3' : 'mt-5'} flex flex-wrap justify-center gap-2`}>
               <button onClick={() => send({ text: CONTRACT_SUGGESTION.text })} style={{ animationDelay: '40ms' }}
                       className="ai-msg-in inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-sm font-semibold bg-violet-600 text-white shadow-sm shadow-violet-500/30 hover:bg-violet-700 active:scale-[.97] transition">
@@ -1439,11 +1489,10 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
         {auditError && <div role="alert" className="rounded-2xl p-3 text-sm bg-rose-50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-300">{auditError}<button className="block mt-2 font-semibold" disabled={sending} onClick={()=>{void startAccountingAudit(lastAuditRequest.current?.accountIds || null,lastAuditRequest.current?.requestId || newId()).catch(()=>{});}}>Повторить проверку</button></div>}
         {visibleMessages.map(m => (
           <div key={m.id} data-old={shownAtOpen.current.has(m.id) || undefined}
-               className={`${m.role === 'assistant' ? 'ai-answer-in' : 'ai-msg-in'} flex ${m.role === 'user' ? 'justify-end' : 'justify-start'} gap-2`}>
-            {m.role === 'assistant' && <AIOrb size={28} static className="mt-1" />}
-            <div className={`${(m.actions?.some(a=>a.kind==='accounting_audit') || m.role === 'assistant' && hasReportTable(m.text)) ? 'w-full min-w-0' : 'max-w-[85%]'} space-y-2 ${m.role === 'user' ? 'items-end' : ''}`}>
+               className={m.role === 'user' ? 'ai-msg-in flex justify-end' : 'ai-answer-in'}>
+            <div className={`min-w-0 space-y-2 ${m.role === 'user' ? 'max-w-[85%]' : ''}`}>
               {(m.text || m.image || m.voice) && (
-                <div className={`ai-message-bubble rounded-3xl px-4 py-2.5 text-[15px] leading-snug whitespace-pre-wrap [overflow-wrap:anywhere] ${
+                <div className={`ai-message-bubble rounded-3xl px-4 py-2.5 text-[15px] leading-snug whitespace-pre-wrap [overflow-wrap:anywhere] ${m.role === 'assistant' && !hasReportTable(m.text) ? 'w-fit max-w-full' : ''} ${
                   m.role === 'user'
                     ? 'bg-gradient-to-br from-indigo-500 to-violet-600 text-white rounded-br-lg'
                     : m.error
@@ -1458,7 +1507,7 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
                   {m.voice ? <p className="text-xs opacity-80 mb-0.5">🎙 Голосовое · {m.voice} с</p> : null}
                   {m.heard ? <p className="text-[13px] leading-snug opacity-90 italic mb-0.5">«{m.heard}»</p> : null}
                   {m.role==='assistant'&&m.reportContext&&<div aria-label="Условия отчёта" className="mb-2 flex flex-wrap gap-1.5 text-[11px] leading-normal text-slate-500 dark:text-slate-400">{[m.reportContext.account,m.reportContext.investor,m.reportContext.period].filter(Boolean).map((label,i)=><span key={i} className="rounded-lg bg-slate-100 px-2 py-1 dark:bg-slate-900/60">{label}</span>)}</div>}
-                  {m.role === 'assistant' && !m.error ? <AIMessageContent text={m.text} omitLines={m.reportContext?[m.reportContext.account,m.reportContext.period,m.reportContext.investor].filter((v):v is string=>!!v):[]}/> : m.text}
+                  {m.role === 'assistant' && !m.error ? <AIMessageContent reveal={m.id===freshReply} text={m.text} omitLines={m.reportContext?[m.reportContext.account,m.reportContext.period,m.reportContext.investor].filter((v):v is string=>!!v):[]}/> : m.text}
                   {m.error && /тариф ИИ/.test(m.text) && !iosApp && (
                     <button onClick={onOpenTariffs} className="block mt-2 text-sm font-bold underline">Тарифы ИИ</button>
                   )}
@@ -1557,10 +1606,10 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
         ))}
 
         {empty && !screen && status?.allowedRole && status.consent && <>
-          <AIMyDay {...dayActions} onLoaded={items=>{dayPeople.current=items;}} onShowContract={onShowContract}/>
+          <AIMyDay onRefresh={()=>void send({text:'Мой день',openDay:true})} {...dayActions} onLoaded={items=>{dayPeople.current=items;}} onShowContract={onShowContract}/>
           {!status.settings?.morningDigest && <button className="text-sm font-semibold text-violet-600 dark:text-violet-300" onClick={()=>setSettingsOpen(true)}>Настроить утреннюю сводку</button>}
         </>}
-        {!!dayRequest&&<AIMyDay key={dayRequest} requested {...dayActions} detailIds={dayDetailIds} lateFilter={lateFilter} onResetFilter={()=>{setLateFilter({});setDayDetailIds(undefined);}} onLoaded={items=>{dayPeople.current=items;}} onShowContract={onShowContract}/>}
+        {!!dayRequest&&!previewing&&<AIMyDay key={dayRequest} requested initialReport={dayReport.current} onRefresh={()=>void send({text:'Мой день',openDay:true})} {...dayActions} detailIds={dayDetailIds} lateFilter={lateFilter} onResetFilter={()=>{setLateFilter({});setDayDetailIds(undefined);}} onLoaded={items=>{dayPeople.current=items;}} onShowContract={onShowContract}/>}
         {showProgress && <AIProgress label={stopping ? 'Останавливаем…' : stepLabel} elapsed={stopping ? 0 : elapsed} />}
         {/* Место под полем ввода: последнее сообщение не прячется за ним */}
         <div ref={listEnd} style={{ height: endSpace }} />
@@ -1694,7 +1743,12 @@ const AIAssistant: React.FC<Props> = ({ dayActions, onHelpPage, userId, onBack, 
           </>}
           </div>
         </div>
-        {status && !status.plan && status.left <= 5 && !iosApp && (
+        {status && status.left <= 0 ? (
+          <div className="mt-2 text-center text-xs text-slate-600 dark:text-slate-300">
+            Запросы закончились
+            {!iosApp && <button onClick={onOpenTariffs} className="ml-2 font-semibold text-violet-600 dark:text-violet-300">Тарифы ИИ</button>}
+          </div>
+        ) : status && !status.plan && status.left <= 5 && !iosApp && (
           <button onClick={onOpenTariffs} className="mt-2 block mx-auto text-xs font-semibold text-violet-600 dark:text-violet-300">
             Пробных запросов осталось {status.left} · Тарифы ИИ
           </button>

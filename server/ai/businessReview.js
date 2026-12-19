@@ -3,6 +3,7 @@
 const {randomUUID} = require('node:crypto');
 const {mskDay, isDay} = require('./collections');
 const {comparison, loadBusiness} = require('./adviser');
+const {paymentsAboveMonthly} = require('./analytics');
 const {money, table} = require('./reportTables');
 const domain = require('../api/domain');
 const {periodOf} = require('./financialContext');
@@ -84,7 +85,7 @@ function request(text, previous, today=mskDay(), now=Date.now()) {
   return next;
 }
 
-function details(view,{report,top},expenses) {
+function details(view,{report,top},data,accountId) {
   const {current:c,previous:p,drivers:d,change}=report;
   const totals = rows => table(['Показатель','Было','Стало','Изменение'],
     rows.map(([name,key])=>[name,money(p[key]),money(c[key]),signed(change[key].delta)]));
@@ -100,9 +101,11 @@ function details(view,{report,top},expenses) {
     const stopped=d.stoppedPaying;
     if(stopped.count)parts.push('Без новых платежей при открытом долге — '+stopped.count+'. Ранее внесли '+money(stopped.total)+'.',
       table(['Клиент','Ранее вносил'],stopped.customers.map(x=>[display(x.customer),money(x.previousPaid)])));
-    for(const [label,rows] of [['Платили меньше',d.paidLess],['Платили больше',d.paidMore]]){
-      if(rows.length)parts.push(label,table(['Клиент','Было','Стало','Изменение'],rows.map(x=>[display(x.customer),money(x.previous),money(x.current),signed(x.delta)])));
-    }
+    if(d.paidLess.length)parts.push('Платили меньше, чем в прошлом периоде',
+      table(['Клиент','Было','Стало','Изменение'],d.paidLess.map(x=>[display(x.customer),money(x.previous),money(x.current),signed(x.delta)])));
+    const above=paymentsAboveMonthly(data,c,accountId);
+    if(above.length)parts.push('Платили больше месячного взноса',
+      table(['Клиент','По графику','Внесено','Сверх'],above.map(x=>[display(x.customer),money(x.scheduled),money(x.paid),signed(x.extra)])));
     if(top.length)parts.push('У кого выросла просрочка',table(['Клиент','Прирост долга в просрочке'],top));
     parts.push('В списках показаны крупнейшие изменения без первых взносов. Отсутствие платежа само по себе не означает просрочку.');
   }else if(view==='overdue'){
@@ -112,6 +115,7 @@ function details(view,{report,top},expenses) {
     parts.push('Сравнение на конец каждого периода по действующим графикам.');
   }else if(view==='net'){
     // Вычитаем только расходы, явно списанные из прибыли. Закуп уже учтён в марже.
+    const expenses=data.expenses.filter(e=>!accountId||e.accountId===accountId);
     const line=period=>{
       const cost=expenses.filter(e=>e.fromProfit===true && !e.isRefund && !e.payoutType && !String(e.id).startsWith('exp_sale_')
         && e.date && mskDay(e.date)>=period.from && mskDay(e.date)<=period.to).reduce((n,e)=>n+Number(e.amount||0),0);
@@ -167,7 +171,7 @@ async function answer(pool,userId,req){
   const {previous:p,current:c}=result.report;
   const scope=account?accountLabel(account,accounts):'Все счета';
   const period=ru(p.from)+' — '+ru(p.to)+' и '+ru(c.from)+' — '+ru(c.to);
-  const reply=view==='overview'?result.text:[period,details(view,result,data.expenses.filter(e=>!ctx.accountId||e.accountId===ctx.accountId))].join('\n\n');
+  const reply=view==='overview'?result.text:[period,details(view,result,data,ctx.accountId)].join('\n\n');
   const options=view==='overview'?[titles.payments,titles.expenses,titles.overdue,titles.profit]:['К сводке'];
   if(view==='profit')options.push('Показать договоры','По счетам','По инвесторам');
   if(['expenses','payments','overdue'].includes(view))options.push('Расшифруй сумму');

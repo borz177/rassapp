@@ -424,9 +424,6 @@ export default function AccountingAuditCard({
           </button>
         )}
       </div>
-      {needsReview && onExplainWithAI && <p className="text-[11px] text-slate-500">
-        Сверка и краткое объяснение бесплатны. «Подробнее с ИИ» использует запрос из лимита.
-      </p>}
       <details className="text-[11px] text-slate-500">
         <summary className="cursor-pointer">Что проверено</summary>
         <ul className="mt-1 space-y-1">

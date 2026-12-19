@@ -3,8 +3,11 @@ const {isDay,addDays} = require('./collections');
 const TOOLS = new Set(['get_summary','monthly_report','cash_forecast','investor_profit','account_movements','compare_periods','balance_threshold']);
 const METRICS = new Set(['summary','profit','expenses','collected','debt','cash','accrued','paid','available','forecast']);
 const clean = value => {
-  if (!value || typeof value !== 'object' || !TOOLS.has(value.tool)) return undefined;
-  const out={tool:value.tool,metric:METRICS.has(value.metric)?value.metric:'summary'};
+  if (!value || typeof value !== 'object') return undefined;
+  // Контекст сводки поступлений не даёт доступ к выбору или изменению платежа.
+  const count=value.tool==='list_payments' && value.metric==='paymentCount' && !value.investor;
+  if (!count && !TOOLS.has(value.tool)) return undefined;
+  const out={tool:value.tool,metric:count || METRICS.has(value.metric)?value.metric:'summary'};
   for(const field of ['accountId','investor'])if(typeof value[field]==='string'&&value[field].length<=120&&value[field])out[field]=value[field];
   for(const field of ['from','to'])if(isDay(value[field]))out[field]=value[field];
   if(out.from&&out.to&&out.from>out.to)return undefined;
@@ -131,6 +134,18 @@ function request(text,previous,today,{clarifyDates=false}={}) {
   const comparing=/^(?:(?:а|теперь) )?сравни(?:те)? /iu.test(text);
   if(comparing)text=text.replace(/^((?:(?:а|теперь) )?)сравни(?:те)? /iu,'$1');
   if(text.length>350 || /запиши|прими|добавь|отправь|оформи|удали|измени|проведи|переведи|верни|когда|почему|сравни|договор|клиент[ауе]?(?:\s|$)/iu.test(text))return null;
+  // «По тому же счёту» — ссылка на предыдущий фильтр, не название кассы.
+  const same=text.match(/^(?:(?:а|и|теперь) )?(?:(.+) )?по (?:тому же счету|этой же кассе|той же кассе|этому же счету)(?: (.+))?$/iu);
+  const sameNeedsAccount=same && !clean(previous)?.accountId;
+  if(same){
+    if(/по всем счетам|все счета|по счету |на счете |инвестор/iu.test(text))return null;
+    text='А '+[same[1],same[2]].filter(Boolean).join(' ');
+    if(text==='А '){
+      const last=clean(previous);
+      if(!last)return {tool:'get_summary',metric:'summary',clarification:'Уточните, какой счёт и показатель использовать.'};
+      return sameNeedsAccount ? {...last,needsAccount:true} : last;
+    }
+  }
   const accountPattern=/(?<!\p{L})(?:(?:по счету|на счете) |счет *: *)(?!(?:за|вчера|позавчера|сегодня|с начала)(?: |$))(?:«([^»]+)»|"([^"]+)"|(.+?)(?= (?:за |в |на |с |по |вчера|сегодня|позавчера|последни)|$))/iu;
   const investorPattern=/инвестор[а-я]* (?!за |в |по |с |вчера|сегодня|позавчера)(?:«([^»]+)»|"([^"]+)"|(.+?)(?= (?:за |в |по |с |вчера|сегодня|позавчера)|$))/iu;
   const account=text.match(accountPattern);
@@ -139,11 +154,23 @@ function request(text,previous,today,{clarifyDates=false}={}) {
   const investorText=withoutAccount.match(investorPattern)?.slice(1).find(Boolean)?.trim();
   const withoutNames=withoutAccount.replace(investorPattern,' ').replace(/инвестор[а-я]*/iu,' ');
   const followup=/^(?:(?:а|и|теперь|тогда) |(?:за |в |на прошлой |на этой |по счету |по всем счетам|на счете |с начала |с \d))|^(?:вчера|позавчера|сегодня|\d[\d.-]*)$/iu.test(text);
-  const shortMetric=/^(?:расходы|прибыль|поступления)$/iu.test(text);
-  const base=followup || shortMetric ? clean(previous) : undefined;
+  const shortMetric=/^(?:расходы|прибыль|поступления|сколько было платежей)$/iu.test(text);
+  const repeatCount=previous?.metric==='paymentCount' && /^(?:сколько было платежей|сколько платежей было|количество платежей)(?: |$)/iu.test(text);
+  const base=followup || shortMetric || repeatCount ? clean(previous) : undefined;
   const period=extractPeriod(withoutNames,base,today,clarifyDates);
   if(!period)return null;
   const {rest,range,pair}=period;
+  const allAccounts=/по всем счетам|все счета/iu.test(withoutAccount);
+  const countQuestion=/^(?:(?:а|и|теперь|тогда) )?(?:покажи )?(?:сколько было платежей|сколько платежей было|количество платежей)(?: (?:за|в))?$/iu.test(rest.replace(/по всем счетам|все счета/iu,' ').trim().replace(/\s+/g,' '));
+  if(countQuestion && !investorText && !comparing && !pair && !range.compareMonth && !base?.investor && !/инвестор/iu.test(withoutAccount)){
+    const out={tool:'list_payments',metric:'paymentCount',from:base?.from,to:base?.to,...range};
+    if(sameNeedsAccount)out.needsAccount=true;
+    if(allAccounts && scopeText)return null;
+    if(allAccounts)out.allAccounts=true;
+    else if(scopeText)out.account=scopeText;
+    else if(base?.accountId)out.accountId=base.accountId;
+    return out;
+  }
   if(comparing && !pair && !range.clarification)return null;
   if(/[^\p{L}\s,]/u.test(rest) || (rest.match(/\p{L}+/gu)||[]).some(word=>!allowed.has(word)))return null;
   let metric=metricOf(withoutAccount);
@@ -155,14 +182,16 @@ function request(text,previous,today,{clarifyDates=false}={}) {
   if(comparing && !metric && !base)metric='summary';
   if(/начисл/iu.test(withoutAccount)&&/выплат/iu.test(withoutAccount))return null;
   if(!metric&&base&&(scopeText||/по всем счетам|все счета/iu.test(text)||Object.keys(range).length))metric=base.metric;
+  if(sameNeedsAccount && !metric && !base && (range.from||range.to))metric='summary';
   if(!metric || (metric==='forecast' && !base))return null;
   // Из короткого уточнения нельзя получить факт по условиям будущего прогноза.
   if(metric==='forecast' && (base?.investor || base?.metric!=='forecast'))return null;
   if(base?.investor && !investorText && metric==='profit')metric='accrued';
   const aboutInvestor=['accrued','paid','available'].includes(metric) || investorText || base?.investor;
-  const tool=metric==='forecast' ? 'cash_forecast' : aboutInvestor ? 'investor_profit'
+  const tool=metric==='paymentCount' ? 'list_payments' : metric==='forecast' ? 'cash_forecast' : aboutInvestor ? 'investor_profit'
     : /по\s+месяц/iu.test(text) ? 'monthly_report' : 'get_summary';
   const out={...base,metric,tool,...range};
+  if(sameNeedsAccount)out.needsAccount=true;
   if(scopeText){out.account=scopeText;delete out.accountId;}
   if(investorText){out.investor=investorText;if(metric==='profit')out.metric='accrued';}
   if(/по всем счетам|все счета/iu.test(withoutAccount)){delete out.account;delete out.accountId;out.allAccounts=true;}

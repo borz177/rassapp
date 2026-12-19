@@ -1,4 +1,4 @@
-// Без LLM, квоты ИИ и внешних вызовов. Изменение плана — отдельное подтверждаемое действие.
+// Без вызова модели. Новый запрос сверки учитывается в общем лимите. Изменение плана — отдельное подтверждаемое действие.
 const { createAccountingAudits } = require('./accountingAudit');
 const wrap = (fn) => async (req, res) => {
   try {
@@ -8,6 +8,7 @@ const wrap = (fn) => async (req, res) => {
     res
       .status(e.status || (e.code === 'AI_BUSY' ? 409 : 500))
       .json({
+        ...(e.code==='AI_LIMIT'||e.code==='AI_CONSENT_REQUIRED'?{code:e.code}:{}),
         msg:
           (e.status && e.status < 500) || e.code === 'AI_BUSY'
             ? e.message
@@ -22,7 +23,7 @@ const pageOptions = (q) => ({
   kind: q.kind,
   status: q.status,
 });
-function registerAccountingAuditRoutes(app, { pool, auth, allowed, conversations }) {
+function registerAccountingAuditRoutes(app, { pool, auth, allowed, runTurn }) {
   const service = createAccountingAudits(pool),
     base = '/api/ai/assistant/accounting-audit';
   const repairs=require('./auditRepairs').createAuditRepairs({pool,audits:service,allowed});
@@ -55,28 +56,16 @@ function registerAccountingAuditRoutes(app, { pool, auth, allowed, conversations
       const { accountIds = null, requestId } = req.body || {};
       if (typeof requestId !== 'string' || requestId.length < 8 || requestId.length > 120)
         throw Object.assign(new Error('Обновите запрос проверки.'), { status: 400 });
-      const report = await service.create(req.user.id, accountIds);
-      const out = await conversations.run(
-        {
-          userId: req.user.id,
-          requestId,
-          text: `Проверь учёт: ${report.scope.label}`,
-          channel: 'accounting_audit',
-          auditScope: report.scope.accountIds,
-          sharedHistory: true,
-        },
-        async () => ({
-          reply: 'Сверка по записям приложения готова. Данные не изменены.',
-          actions: [
-            {
-              id: `audit_${report.id}`,
-              kind: 'accounting_audit',
-              title: 'Проверка учёта',
-              report: service.compact(report),
-            },
-          ],
-          modelUsed: false,
-        })
+      const out = await runTurn(
+        {userId:req.user.id,requestId,text:'Проверь учёт',channel:'accounting_audit',auditScope:accountIds,sharedHistory:true},
+        async () => {
+          const report = await service.create(req.user.id, accountIds);
+          return {
+            reply: 'Сверка по записям приложения готова. Данные не изменены.',
+            actions: [{id:`audit_${report.id}`,kind:'accounting_audit',title:'Проверка учёта',report:service.compact(report)}],
+            modelUsed:false,
+          };
+        }
       );
       res.json(out);
     })

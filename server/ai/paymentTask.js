@@ -100,6 +100,19 @@ function hasPayment(sale, payment) {
     )
   );
 }
+function matchesPayment(row, payment, saleId) {
+  const snapshot = payment?.after_state?.rows?.find((r) => r.type === 'sales' && r.id === saleId);
+  return !!snapshot && !!row && !row.customer.isArchived && !!validPhone(row.customer.phone) &&
+    hash(row.sale) === snapshot.hash && hasPayment(row.sale, payment);
+}
+// Кнопка под уже проведённым платежом. Получателя и договор определяет сервер.
+async function inlineReceipt(db, userId, payment) {
+  const saleId = payment.payload.args.contractId;
+  const document = await lookup(db, userId, saleId);
+  if (!matchesPayment(document, payment, saleId)) return null;
+  const ref = refFor(document.sale, document.customer, payment.id);
+  return { card: receipt(ref, document, actionId()), document };
+}
 async function verifyReceipt(pool, userId, card) {
   if (
     card?.doc !== 'receipt' ||
@@ -115,18 +128,9 @@ async function verifyReceipt(pool, userId, card) {
       [userId, card.dependsOn, card.saleId]
     )
   ).rows[0];
-  const snapshot = payment?.after_state?.rows?.find((r) => r.type === 'sales' && r.id === card.saleId);
-  if (!snapshot || !payment.undo_data?.ref) return null;
+  if (!payment?.undo_data?.ref) return null;
   const row = await lookup(pool, userId, card.saleId);
-  if (
-    !row ||
-    row.customer.isArchived ||
-    hash(row.sale) !== snapshot.hash ||
-    identity(row.customer) !== card.binding ||
-    !validPhone(row.customer.phone)
-  )
-    return null;
-  return hasPayment(row.sale, payment) ? row : null;
+  return matchesPayment(row, payment, card.saleId) && identity(row.customer) === card.binding ? row : null;
 }
 async function follow({ pool, userId, text, previousTurn, canSend, screen, disabled }) {
   const ref = previousTurn?.paymentTask;
@@ -429,4 +433,4 @@ async function handle(args) {
     { actions, paymentTask: ref, clientContext: { customerId, contractId: sale.id } }
   );
 }
-module.exports = { intent, handle, verifyReceipt, statedPayment, matchingPayment };
+module.exports = { intent, handle, verifyReceipt, inlineReceipt, statedPayment, matchingPayment };

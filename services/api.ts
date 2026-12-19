@@ -408,6 +408,7 @@ export interface AdminWhatsAppRow {
 
 /** Админ: самоулучшение агента (GET /api/admin/ai/quality) */
 export interface AdminAiQuality {
+    dialogues?: {label:string;total:number;repeated:number;corrected:number;unfinished:number}[];
     feedback?:{ratings:{key:string;label:string;count:number}[];checks:{key:string;label:string;count:number;active:boolean;passed?:boolean;at?:string}[]};
     regressionScenarios?: {id:string;title:string;kinds:string[];file:string}[];
     versions?: { id: number; lesson_id: number; action: string; actor: string | null; created_at: string }[];
@@ -2388,7 +2389,7 @@ export const api = {
         create: async (body: AccountingAuditRequest): Promise<any> => {
           await requireSyncedAccountingAudit();
           const res=await fetchWithAuth(`${API_URL}/ai/assistant/accounting-audit`,{method:'POST',body:JSON.stringify(body),timeout:60000});
-          const data=await res.json();if(!res.ok)throw new Error(data.msg || 'Проверка не выполнена.');return data;
+          const data=await res.json();if(!res.ok)throw Object.assign(new Error(data.msg || 'Проверка не выполнена.'),{code:data.code});return data;
         },
         report: async (id:string, opts:{offset?:number;limit?:number;severity?:string;kind?:string;status?:string}={}):Promise<AuditReport> => {
           const query=new URLSearchParams(Object.entries(opts).filter(([,v])=>v!==undefined&&v!=='').map(([k,v])=>[k,String(v)]));
@@ -2417,9 +2418,10 @@ export const api = {
         },
       },
 
-      claimClientAction: async (id: string, cancelDocument = false): Promise<{claimed:boolean;result?:any;document?:{sale:Sale;customer:Customer}}> => {
+      claimClientAction: async (id: string, cancelDocument = false, paymentReceipt?: {retryAfter?: string}): Promise<import('../components/AIActionCard').PaymentReceipt & {claimed:boolean;result?:any;document?:{sale:Sale;customer:Customer}}> => {
         await requireSyncedAccountingAudit();
-        const res = await fetchWithAuth(`${API_URL}/ai/assistant/client-actions/${encodeURIComponent(id)}/claim`,{method:'POST',body:JSON.stringify({contractDelivery:1,receiptDelivery:1,cancelDocument})});
+        const res = await fetchWithAuth(`${API_URL}/ai/assistant/client-actions/${encodeURIComponent(id)}/claim`,{method:'POST',body:JSON.stringify({contractDelivery:1,receiptDelivery:1,cancelDocument,
+          ...(paymentReceipt && {paymentReceipt:true,retryAfter:paymentReceipt.retryAfter})})});
         const body=await res.json(); if (!res.ok) throw new Error(body.msg || 'Действие недоступно'); return body;
       },
       sendContractDocument: async (id: string, fileName: string, blob: Blob) => {
@@ -2485,12 +2487,12 @@ export const api = {
        * отвечает потоком строк JSON (NDJSON), итог — в последней строке.
        */
       message: async (
-        body: { screen?:Omit<import('../src/agentScreen').AgentScreen,'label'>; text?: string; history?: { role: string; text: string; image?: string }[]; image?: string; images?: string[]; audio?: { data: string; format: string }; mode?: 'auto' | 'confirm'; requestId?: string; sharedHistory?: boolean; auditReportId?: string },
+        body: { quickView?:'day'|'cash'; dayFilter?:{ids:string[];days?:number;promises?:boolean}; screen?:Omit<import('../src/agentScreen').AgentScreen,'label'>; text?: string; history?: { role: string; text: string; image?: string }[]; image?: string; images?: string[]; audio?: { data: string; format: string }; mode?: 'auto' | 'confirm'; requestId?: string; sharedHistory?: boolean; auditReportId?: string },
         signal?: AbortSignal,
         onStep?: (label: string) => void,
         /** Текст ответа по мере появления: кусок; null — начать заново */
         onDelta?: (piece: string | null) => void,
-      ): Promise<{ reply: string; actions: any[]; left: number; reportContext?: {account:string;period:string;metric:string;investor?:string}; cancelled?: boolean; heard?: string; focus?: AIConversationFocus | null }> => {
+      ): Promise<{ reply: string; actions: any[]; left: number; dayData?:import('../components/AIMyDay').DayReport; reportContext?: {account:string;period:string;metric:string;investor?:string}; cancelled?: boolean; heard?: string; focus?: AIConversationFocus | null }> => {
         await requireSyncedAccountingAudit();
         const res = await fetchWithAuth(`${API_URL}/ai/assistant/message`, {
           method: 'POST', body: JSON.stringify(onStep ? { ...body, stream: true } : body), timeout: 200000, signal,

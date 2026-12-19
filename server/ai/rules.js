@@ -7,7 +7,17 @@ const {createPromises}=require('./promises');
 const {hash}=require('./canonical');
 const norm=v=>String(v||'').toLowerCase().replace(/ё/g,'е').trim().replace(/\s+/g,' ');
 const limits={term:[1,120],markup:[0,1000],minCash:[1,1e12],reserve:[0,1e12],payoutDay:[1,31]};
-const switches=['weekly','promises','receipt','short'];
+const switches=['weekly','promises','receipt','short','tables'];
+// Только явно исправленный стиль. В память идёт один переключатель после
+// подтверждения владельцем, без исходной фразы, имён и финансовых данных.
+const preferences=[
+  [/^(?:(?:отвечай|пиши|говори) (?:кратко|коротко|короче|покороче|без лишних слов)|слишком много текста)$/,'short',true,'Отвечать коротко'],
+  [/^(?:отвечай|пиши) (?:подробно|подробнее|развернуто)$/,'short',false,'Отключить короткие ответы'],
+  [/^(?:показывай|выводи|давай|пиши) (?:всегда )?(?:(?:цифры|суммы|отчеты|ответы) )?(?:в таблице|таблицей|в виде таблицы|таблицами)$/,'tables',true,'Показывать суммы в таблице'],
+  [/^(?:не показывай суммы в таблице|не надо таблиц|без таблиц|убери таблицы)$/,'tables',false,'Сбросить предпочтение таблиц'],
+  [/^(?:не предлагай|хватит предлагать) (?:мне )?(?:чек|чеки)(?: после (?:платежа|оплаты))?$/,'receipt',false,'Не предлагать чек после платежа'],
+  [/^предлагай (?:мне )?(?:чек|чеки)(?: после (?:платежа|оплаты))?$/,'receipt',true,'Предлагать чек после платежа'],
+];
 function clean(raw={}){
   const out={};
   for(const key of switches)if(raw?.[key]===true)out[key]=true;
@@ -29,6 +39,11 @@ const dateOf=(value,today)=>{
 function intent(text,today=mskDay()){
   const q=norm(text).replace(/[.!?]+$/,'').replace(/^запомни[, :]+(?:обычную )?наценку /,'запомни наценка ');
   if(q.length>320)return null;
+  const style=q.replace(/^(?:нет|лучше|пожалуйста)[, ]+/, '').replace(/^(?:запомни|впредь|всегда|дальше)[, :]+/,'')
+    .replace(/^(?:теперь |всегда )/,'').replace(/[, ]+пожалуйста$/,'');
+  for(const [pattern,setting,value,label] of preferences){
+    if(pattern.test(style))return {setting,value,label,preference:true};
+  }
   if(/^(?:покажи )?(?:мои правила|мои наблюдения|мои автоматизации)$/.test(q))return {list:true};
   if(/^(?:следи за этим договором|сообщи,? когда (?:он |она )?(?:полностью )?(?:закроет долг|погасит долг)|сообщи о закрытии договора)$/.test(q))return {kind:'close'};
   if(/^сообщи,? если (?:он |клиент )?нарушит обещание$/.test(q))return {kind:'broken'};
@@ -64,7 +79,7 @@ async function propose(pool,userId,request,context={}){
       ['Срок',r.term&&r.term+' мес.'],['Наценка',r.markup!=null&&r.markup+'%'],
       ['Основной счёт',r.accountId&&(main?.name||'Недоступен')],['Резерв',r.reserve!=null&&money(r.reserve)],
       ['Минимум кассы',r.minCash&&money(r.minCash)],['Выплаты инвесторам',r.payoutDay&&r.payoutDay+' числа'],
-      ...[['Краткие ответы',r.short],['Предлагать чек',r.receipt],['Итоги недели',r.weekly],['Контроль обещаний',r.promises],
+      ...[['Краткие ответы',r.short],['Суммы в таблице',r.tables],['Предлагать чек',r.receipt],['Итоги недели',r.weekly],['Контроль обещаний',r.promises],
         ['Утренняя сводка',settings.morningDigest],['Проверка учёта',settings.anomalyAlerts]].map(([key,on])=>[key,on&&'Да'])
     ].filter(([,value])=>value);
     return {info:['### Мои правила',rows.length?table(['Настройка','Значение'],rows):'Сохранённых правил нет.',
