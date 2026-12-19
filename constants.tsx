@@ -108,7 +108,7 @@ export const ICONS: Record<string, ReactNode> = {
 };
 
 export const APP_NAME = "FinUchet";
-export const APP_VERSION = "1.0.8";
+export const APP_VERSION = "1.0.9";
 
 export const THEMES = {
     PURPLE: {
