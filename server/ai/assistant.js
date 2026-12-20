@@ -3789,7 +3789,7 @@ function createAssistant({ pool, jwt, jwtSecret, port, saveDocumentImage = null,
   };
   const prepareCorrection=(userId,req,previous)=>require('./correctPayment').prepare({pool,userId,req,previous,store:actionStore,guard:poolAccountingService});
   const canUseWhatsApp=async userId=>!checkFeatureAccess || !!(await checkFeatureAccess(userId,'whatsapp'))?.allowed;
-  return { prepareCorrection, canUseWhatsApp, customerOverview, listCommitments:promises.list, setClientFocus:memory.setFocus, prepareRule, screenSummary, actionStore, reply: quality.trackReply(reply), prepareWatchlist, confirmAction, cancelAction, undoAction, verifyAgentToken, model: DEFAULT_MODEL, query, quality, selfReview };
+  return { suggestExcel: input => require('../excelImport/mapping').suggest({...input,model:DEFAULT_MODEL,callModel}), prepareCorrection, canUseWhatsApp, customerOverview, listCommitments:promises.list, setClientFocus:memory.setFocus, prepareRule, screenSummary, actionStore, reply: quality.trackReply(reply), prepareWatchlist, confirmAction, cancelAction, undoAction, verifyAgentToken, model: DEFAULT_MODEL, query, quality, selfReview };
 }
 
 module.exports = { createAssistant, _test: { promisesWrite, requiresLanguageCheck, monthsSaidIn, ungroundedAmounts, nameMatch, bestByName } };

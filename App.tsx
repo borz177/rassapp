@@ -4074,69 +4074,6 @@ const handleAddAccount = async (name:string,type:Account['type']='CUSTOM',partne
     for (const acc of updatedAccounts) await api.saveItem('accounts', acc);
   };
 
-  const handleImportData = async (data: {
-      customers: Customer[];
-      products: Product[];
-      sales: Sale[];
-      accounts: Account[];
-      investors: Investor[];
-  }) => {
-      if (!user) return;
-      setIsLoading(true);
-      try {
-          // Import Customers
-          for (const customer of data.customers) {
-              const exists = customers.some(c => c.name === customer.name);
-              if (!exists) {
-                  const saved = await api.saveItem('customers', { ...customer, userId: user.id });
-                  updateList(setCustomers, saved);
-              }
-          }
-
-          // Import Products
-          for (const product of data.products) {
-              const exists = products.some(p => p.name === product.name);
-              if (!exists) {
-                  const saved = await api.saveItem('products', { ...product, userId: user.id });
-                  updateList(setProducts, saved);
-              }
-          }
-
-          // Import Accounts
-          for (const account of data.accounts) {
-              const exists = accounts.some(a => a.name === account.name);
-              if (!exists) {
-                  const saved = await api.saveItem('accounts', { ...account, userId: user.id });
-                  updateList(setAccounts, saved);
-              }
-          }
-
-          // Import Investors
-          for (const investor of data.investors) {
-              // Check by name/phone to avoid duplicates
-              const exists = investors.some(i => i.name === investor.name);
-              if (!exists) {
-                  const saved = await api.saveItem('investors', { ...investor, userId: user.id });
-                  updateList(setInvestors, saved);
-              }
-          }
-
-          // Import Sales (and their payment plans)
-          for (const sale of data.sales) {
-              // Ensure IDs are unique or mapped correctly if we were doing a real DB sync
-              // For now, we trust the importer generated unique temp IDs
-              const saved = await api.saveItem('sales', { ...sale, userId: user.id });
-              updateList(setSales, saved);
-          }
-
-          alert(`Импорт завершен! Загружено ${data.sales.length} продаж.`);
-      } catch (error) {
-          console.error("Import failed", error);
-          alert("Ошибка при импорте данных.");
-      } finally {
-          setIsLoading(false);
-      }
-  };
   const handleUpdateAccount = async (updatedAccount: Account) => { if (user && isManager) { const saved = await api.saveItem('accounts', updatedAccount); updateList(setAccounts, saved); } };
 
   // Задачи. Список локальный для менеджера, поэтому обновляем состояние сразу,
@@ -5716,7 +5653,7 @@ if (!user && !showSplash) {
                 <ModalParkContext.Provider value={currentView!=='SETTINGS'}><PagePush onClose={() => setCurrentView(settingsBack.current)} showBackButton scrollKey="SETTINGS">
                   <Settings appSettings={appSettings} shopAllowed={checkAccess('SHOP')}
                             contractTemplatesAllowed={checkAccess('CONTRACT_TEMPLATES')} coFundingAllowed={checkAccess('COFUND')} onUpdateSettings={handleUpdateSettings}
-                                                       onNavigate={(v: ViewState) => { if(v==='CONTRACT_SETTINGS'||v==='INTEGRATIONS')settingsParents.current[v]='SETTINGS';setPreviousView('SETTINGS'); setCurrentView(v); }} onImportData={handleImportData} currentUserId={user.id} user={user}/>
+                                                       onNavigate={(v: ViewState) => { if(v==='CONTRACT_SETTINGS'||v==='INTEGRATIONS')settingsParents.current[v]='SETTINGS';setPreviousView('SETTINGS'); setCurrentView(v); }} currentUserId={user.id} user={user}/>
                 </PagePush></ModalParkContext.Provider>
               )}
 

@@ -509,8 +509,8 @@ const SHOP_DATA_TYPES = ['retailSales', 'stockMovements', 'warehouses'];
 // остаться нетронутыми. Вместо этого те, что сверх лимита, блокируются до повышения тарифа.
 // Кого оставить — определяем по created_at (порядок создания), а не по joinedDate: дату
 // вступления пользователь может отредактировать и тем самым менять состав разрешённых.
-const getInvestorLimitState = async (userId) => {
-  const userResult = await pool.query(`SELECT role, subscription FROM users WHERE id = $1`, [userId]);
+const getInvestorLimitState = async (userId, db = pool) => {
+  const userResult = await db.query(`SELECT role, subscription FROM users WHERE id = $1`, [userId]);
   // Во всех ранних возвратах поля те же, что и в основном: вызывающий код обращается
   // к lockedAccountIds напрямую, и undefined уронил бы сохранение данных.
   if (userResult.rows.length === 0) return { limit: -1, lockedIds: [], lockedAccountIds: [], plan: null };
@@ -525,7 +525,7 @@ const getInvestorLimitState = async (userId) => {
 
   if (limit === -1) return { limit, lockedIds: [], lockedAccountIds: [], plan };
 
-  const rows = await pool.query(
+  const rows = await db.query(
     `SELECT id FROM data_items WHERE user_id = $1 AND type = 'investors'
       ORDER BY created_at ASC, id ASC`,
     [userId]
@@ -538,7 +538,7 @@ const getInvestorLimitState = async (userId) => {
   //
   // Общий пул закрываем ТОЛЬКО если заблокированы все его участники: у пула бывают
   // и разрешённые инвесторы, и они не должны страдать из-за соседа сверх лимита.
-  const accRes = await pool.query(
+  const accRes = await db.query(
     `SELECT data FROM data_items WHERE user_id = $1 AND type = 'accounts'`,
     [userId]
   );
@@ -4273,6 +4273,8 @@ app.delete('/api/user/data', auth, async (req, res) => {
       return res.status(403).json({ error: 'Доступ запрещён' });
     }
 
+    await excelImport.ready();
+    await pool.query('DELETE FROM excel_imports WHERE user_id=$1',[targetUserId]);
     await pool.query('DELETE FROM data_items WHERE user_id = $1', [targetUserId]);
 
     const accId = `acc_main_${targetUserId}`;
@@ -4755,6 +4757,10 @@ app.post('/api/admin/ai/quality/checks/:key',adminAuth,async(req,res)=>{
   }catch{res.status(500).json({msg:'Не удалось выполнить проверку.'});}
 });
 const aiClientActions = require('./ai/clientActions').createClientActions(pool);
+const excelImport = require('./excelImport/routes').registerExcelImport(app,{
+  pool,auth,secret:JWT_SECRET,limits:PLAN_LIMITS,getEffectivePlan,getInvestorLimitState,assistant:aiAssistant,
+  runTurn:require('./ai/meteredTurns').createMeteredTurns({pool,state:aiAssistantState,month:aiMonth,conversations:aiConversations})
+});
 const loadMyDay = require('./ai/myDay').createMyDay(pool,checkFeatureAccess);
 const accountingAudits=require('./ai/accountingAuditRoutes').registerAccountingAuditRoutes(app, {
   pool, auth, allowed: aiAgentAllowed,

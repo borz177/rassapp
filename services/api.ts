@@ -446,7 +446,29 @@ export interface AdminWhatsAppReport {
 
 const pendingPoolRequests = new Map<string,string>();
 const latestPoolRevisions = new Map<string,number>();
+async function excelRequest<T>(path:string,owner:string,body?:unknown):Promise<T>{
+  if(body)await requireSyncedAccountingAudit();
+  if(!owner||sessionOwnerId()!==owner)throw Error('Аккаунт изменился. Откройте импорт заново.');
+  const payload=body?JSON.stringify(body):undefined;
+  if(payload&&new Blob([payload]).size>14*1024*1024)throw Error('Разделите большую книгу на несколько файлов.');
+  const response=await fetchWithAuth(API_URL+'/excel-import'+path,{
+    cache:'no-store',method:body?'POST':'GET',body:payload,timeout:95000,
+  });
+  const result=await response.json().catch(()=>null);
+  if(sessionOwnerId()!==owner)throw Error('Аккаунт изменился.');
+  if(!response.ok||!result)throw Object.assign(Error(result?.msg||'Сервис импорта недоступен. Повторите позже.'),{status:response.status,code:result?.code});
+  return result;
+}
+
 export const api = {
+    excelImport:{
+      info:(owner:string)=>excelRequest<{accounts:import('../src/excelImport').Source[];last:import('../src/excelImport').Batch|null;empty:boolean;cofund:boolean}>('',owner),
+      history:(owner:string,before?:string)=>excelRequest<{items:import('../src/excelImport').Batch[];more:boolean}>('/history',owner,{before}),
+      suggest:(owner:string,structure:string[][][],requestId:string)=>excelRequest<{mapping:any[];left:number}>('/suggest',owner,{structure,requestId}),
+      preview:(owner:string,input:unknown)=>excelRequest<import('../src/excelImport').Preview>('/preview',owner,{input}),
+      commit:(owner:string,input:unknown,token:string)=>excelRequest<import('../src/excelImport').Batch>('/commit',owner,{input,token}),
+      undo:(owner:string,batch:string)=>excelRequest<{ok:true}>('/undo',owner,{batch})
+    },
     support: {
       send: async (input:{ticketId?:string;admin?:boolean;subject?:string;priority?:string;message:string;files:File[];requestId:string}) => {
         const owner=sessionOwnerId();

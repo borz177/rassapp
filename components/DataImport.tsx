@@ -1,761 +1,1170 @@
-import React, { useState, useRef } from 'react';
-import Sheet from './Sheet';
-import { api } from '@/services/api';
-import { Customer, Sale, Account, Investor, Payment, Expense } from '../types';
-import { addMonthsClamped } from '../src/utils';
-import { FinpayExport, isFinpayExport } from '../src/finpayImport';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  ChevronDown,
+  FileSpreadsheet,
+  FileUp,
+  History,
+  LoaderCircle,
+  RotateCcw,
+  Sparkles,
+  TriangleAlert,
+} from 'lucide-react';
+import {
+  BulkFix,
+  Clarify,
+  DownloadIssues,
+  ImportHistory,
+  BatchDetails,
+  box,
+  muted,
+  input,
+  button,
+  primary,
+  secondary,
+  check,
+  money,
+} from './ExcelImportTools';
+import GlassSheet from './GlassSheet';
 import FinpayImport from './FinpayImport';
+import { isFinpayExport, type FinpayExport } from '../src/finpayImport';
+import { api } from '../services/api';
+import { publicOrigin } from '../src/platform';
+import { asDate, columnsFor, labels, roles } from '../shared/excelColumns.js';
+import {
+  accountKey,
+  investorRates,
+  answer,
+  dateFields,
+  questions,
+  accountLabels,
+  applyMapping,
+  buildRequest,
+  changeHeader,
+  mappedValue,
+  saveTemplate,
+  structure,
+  suggestedAccount,
+  templateKey,
+  type Batch,
+  type ImportOptions,
+  type Preview,
+  type Role,
+  type Sheet,
+} from '../src/excelImport';
 
-declare const XLSX: any;
-
-interface DataImportProps {
-    onClose: () => void;
-    onImportSuccess: () => void;
-    currentUserId: string;
+interface Props {
+  onClose: () => void;
+  onImportSuccess: () => void;
+  currentUserId: string;
 }
-
-const DataImport: React.FC<DataImportProps> = ({ onClose, onImportSuccess, currentUserId}) => {
-    const [file, setFile] = useState<File | null>(null);
-    const [isProcessing, setIsProcessing] = useState(false);
-    const [logs, setLogs] = useState<string[]>([]);
-    // Выгрузка FinPay (JSON) — свой экран с сопоставлением счетов
-    const [finpay, setFinpay] = useState<FinpayExport | null>(null);
-    const fileInputRef = useRef<HTMLInputElement>(null);
-
-    const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        if (e.target.files && e.target.files[0]) {
-            const picked = e.target.files[0];
-            setFile(picked);
-            setLogs([]);
-            setFinpay(null);
-            if (/\.json$/i.test(picked.name)) {
-                picked.text().then(text => {
-                    const parsed = JSON.parse(text);
-                    if (isFinpayExport(parsed)) setFinpay(parsed);
-                    else addLog('❌ Этот JSON не похож на выгрузку FinUchet (нужны clients, installments, payments).');
-                }).catch(() => addLog('❌ Файл не читается как JSON.'));
-            }
-        }
+const initial = (): ImportOptions => ({
+  accounts: {},
+  shares: {},
+  mode: 'contracts',
+  purchase: false,
+  paidIncludes: '',
+  monthly: false,
+  asOf: new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Moscow' }),
+  next: '',
+  months: 0,
+});
+const parseFile = (file: File) =>
+  new Promise<Sheet[]>((resolve, reject) => {
+    const worker = new Worker(new URL('../src/excelImport.worker.ts', import.meta.url), { type: 'module' });
+    const stop = () => {
+      clearTimeout(timer);
+      worker.terminate();
     };
-
-    const addLog = (msg: string) => setLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] ${msg}`]);
-
-    const getXLSX = async () => {
-        try {
-            const module = await import('xlsx');
-            return module.default || module;
-        } catch (error) {
-            if (typeof window !== 'undefined' && (window as any).XLSX) {
-                return (window as any).XLSX;
-            }
-            throw new Error("XLSX library not found");
-        }
+    const timer = setTimeout(() => {
+      stop();
+      reject(Error('Книга слишком сложная. Разделите её на несколько файлов.'));
+    }, 45000);
+    worker.onmessage = ({ data }) => {
+      stop();
+      if (data.error) reject(Error(data.error));
+      else resolve(data.sheets);
     };
-
-    // === НАДЕЖНЫЙ ПАРСИНГ ДАТ ===
-    const parseExcelDate = (val: any): string => {
-        if (!val) return new Date().toISOString();
-
-        if (typeof val === 'number') {
-            const utcDays = val - 25567;
-            const ms = utcDays * 86400 * 1000;
-            const dateObj = new Date(ms);
-            const userTimezoneOffset = dateObj.getTimezoneOffset() * 60000;
-            const correctedDate = new Date(dateObj.getTime() + userTimezoneOffset);
-            if (!isNaN(correctedDate.getTime())) {
-                return correctedDate.toISOString();
-            }
-        }
-
-        if (typeof val === 'string') {
-            const trimmed = val.trim();
-            if (!trimmed) return new Date().toISOString();
-
-            const dmyRegex = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/;
-            const match = trimmed.match(dmyRegex);
-
-            if (match) {
-                const day = parseInt(match[1], 10);
-                const month = parseInt(match[2], 10) - 1;
-                const year = parseInt(match[3], 10);
-                const dateObj = new Date(year, month, day);
-                if (!isNaN(dateObj.getTime())) {
-                    return dateObj.toISOString();
-                }
-            }
-
-            const parsed = new Date(trimmed);
-            if (!isNaN(parsed.getTime())) {
-                return parsed.toISOString();
-            }
-        }
-
-        return new Date().toISOString();
+    worker.onerror = () => {
+      stop();
+      reject(Error('Не удалось прочитать Excel. Проверьте файл.'));
     };
-
-    const parseMoney = (val: any): number => {
-        if (typeof val === 'number') return val;
-        if (!val) return 0;
-        const str = String(val).replace(/[^\d.,-]/g, '').replace(',', '.');
-        const num = parseFloat(str);
-        return isNaN(num) ? 0 : num;
-    };
-
-    // === ПРОВЕРКА НА ДУБЛИКАТ ПЛАТЕЖА ===
-    const isDuplicatePayment = (sale: Sale, amount: number, dateIso: string, paymentNum?: string): boolean => {
-        const inputDate = new Date(dateIso).getTime();
-
-        return sale.paymentPlan.some((p: Payment) => {
-            if (p.isRealPayment === false) return false;
-
-            if (paymentNum && p.note?.includes(`Импорт №${paymentNum}`)) {
-                return true;
-            }
-
-            const pDate = new Date(p.date).getTime();
-            const dateDiff = Math.abs(pDate - inputDate);
-            const amountDiff = Math.abs(p.amount - amount);
-
-            return dateDiff < 86400000 && amountDiff < 1.0;
-        });
-    };
-
-    const processImport = async () => {
-        interface DuplicateInfo {
-    clientName: string;
-    productName: string;
-    amount: number;
-    date: string;
-    paymentNum?: string;
-}
-const duplicatesFound: DuplicateInfo[] = [];
-        if (!file) return;
-        setIsProcessing(true);
-        addLog("🚀 Начало обработки файла...");
-
-        let XLSX_LIB: any;
-        try {
-            XLSX_LIB = await getXLSX();
-        } catch (err) {
-            addLog("❌ Ошибка: Не удалось загрузить библиотеку Excel.");
-            setIsProcessing(false);
-            return;
-        }
-
-        const reader = new FileReader();
-        reader.onload = async (e) => {
-            try {
-                const data = e.target?.result;
-                const workbook = XLSX_LIB.read(data, { type: 'binary', cellDates: false });
-
-                const sheetOverview = workbook.Sheets["Обзор клиентов"];
-                const sheetPayments = workbook.Sheets["История платежей"];
-
-                if (!sheetOverview) {
-                    addLog("❌ Ошибка: Не найден лист 'Обзор клиентов'.");
-                    setIsProcessing(false);
-                    return;
-                }
-
-                const overviewData: any[] = XLSX_LIB.utils.sheet_to_json(sheetOverview, { defval: "" });
-                const paymentsData: any[] = sheetPayments ? XLSX_LIB.utils.sheet_to_json(sheetPayments, { defval: "" }) : [];
-
-                addLog(`📊 Найдено записей: клиенты=${overviewData.length}, платежи=${paymentsData.length}`);
-
-                const { customers, products, accounts, investors, sales: existingSales } = await api.fetchAllData();
-
-                let newCustomersCount = 0;
-                let updatedPhonesCount = 0;
-                let updatedAddressesCount = 0;
-                let newSalesCount = 0;
-                let updatedSalesCount = 0;
-                let newInvestorsCount = 0;
-                let realPaymentsCount = 0;
-                let skippedDuplicates = 0;
-                let skippedDeleted = 0;
-                let skippedNotFound = 0;
-
-                const processedSalesMap = new Map<string, Sale[]>();
-
-                // === ЭТАП 1: Обработка клиентов и создание/обновление продаж ===
-                addLog("📦 Этап 1: Обработка клиентов и договоров...");
-
-                for (const row of overviewData) {
-                    const clientName = String(row['Клиент'] || '').trim();
-                    const productName = String(row['Товар'] || '').trim();
-                    const investorNameRaw = row['Инвестор'];
-                    const investorName = investorNameRaw ? String(investorNameRaw).trim() : '';
-
-                    if (!clientName || !productName) continue;
-
-                    // === ЧТЕНИЕ ПОЛЕЙ: Телефон, Адрес, Поручитель ===
-                    const phoneRaw = row['Телефон'] || row['Mobile'] || '';
-                    const phone = phoneRaw ? String(phoneRaw).trim() : '';
-
-                    const addressRaw = row['Адрес'] || row['Address'] || '';
-                    const address = addressRaw ? String(addressRaw).trim() : '';
-
-                    const guarantorNameRaw = row['Поручитель'] || row['Guarantor'] || '';
-                    const guarantorName = guarantorNameRaw ? String(guarantorNameRaw).trim() : '';
-
-                    const guarantorPhoneRaw = row['Телефон поручителя'] || row['Guarantor Phone'] || '';
-                    const guarantorPhone = guarantorPhoneRaw ? String(guarantorPhoneRaw).trim() : '';
-
-                    // 1. Клиент + Телефон + Адрес
-                    let customer = customers.find(c => c.name === clientName);
-
-                    if (!customer) {
-                        const newCustomer: Customer = {
-                            id: `cust_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-                            userId: 'import',
-                            name: clientName,
-                            phone: phone || '',
-                            email: '',
-                            address: address,
-                            trustScore: 100,
-                            notes: 'Импорт из Excel'
-                        };
-                        await api.saveItem('customers', newCustomer);
-                        customers.push(newCustomer);
-                        customer = newCustomer;
-                        newCustomersCount++;
-                        addLog(`➕ Новый клиент: ${clientName}`);
-                    } else {
-                        if (phone && customer.phone !== phone) {
-                            customer.phone = phone;
-                            await api.saveItem('customers', customer);
-                            updatedPhonesCount++;
-                        }
-                        if (address && customer.address !== address) {
-                            customer.address = address;
-                            await api.saveItem('customers', customer);
-                            updatedAddressesCount++;
-                        }
-                    }
-
-                    // 2. Инвестор и Счет (исправленная логика с разными типами тире)
-                    let accountId = '';
-                    const mainAccount = accounts.find(a => a.isMain || a.type === 'MAIN');
-
-                    // Проверка на пустой инвестор (учитываем разные типы тире)
-                    const trimmedInvestor = investorName ? investorName.trim() : '';
-                    const isEmptyInvestor = !trimmedInvestor ||
-                                            trimmedInvestor === '-' ||
-                                            trimmedInvestor === '—' ||
-                                            trimmedInvestor === '–' ||
-                                            trimmedInvestor.toLowerCase() === 'нет';
-
-                    if (!isEmptyInvestor) {
-                        let investor = investors.find(i => i.name.toLowerCase() === trimmedInvestor.toLowerCase());
-
-                        // === ИМПОРТ ИНВЕСТОРА (минимальная версия) ===
-if (!investor) {
-    addLog(`➕ Новый инвестор: ${trimmedInvestor}`);
-
-    // 🔹 Читаем опциональные поля из Excel (если есть)
-    const invEmail = String(row['Email инвестора'] || row['Investor Email'] || '').trim();
-    const invPhone = String(row['Телефон инвестора'] || row['Investor Phone'] || '').trim();
-    const invProfitPercent = Number(row['% прибыли инвестора'] || row['Investor Profit %'] || 0) || 0;
-
-    // 🔹 Создаём инвестора БЕЗ создания пользователя (только запись в data_items)
-    const newInvestor: Investor = {
-        id: `inv_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`, // 🔹 Отдельный ID, не user ID
-        userId: currentUserId,
-        joinedDate: new Date().toISOString(),
-        name: trimmedInvestor,
-        phone: invPhone || '',
-        email: invEmail || '',  // Может быть пустым!
-        initialAmount: 0,
-        profitPercentage: invProfitPercent,  // Может быть 0
-        permissions: { canViewContracts: false, canViewHistory: false },
-        notes: 'Импорт из Excel' + (invEmail ? '' : ' | Требуется активация для входа'),
-        color: '#' + Math.floor(Math.random()*16777215).toString(16)
-    };
-
-    await api.saveItem('investors', newInvestor);
-    investors.push(newInvestor);
-    investor = newInvestor;
-    newInvestorsCount++;
-
-    // 🔹 Создаём счёт инвестора (привязываем к ID инвестора, а не пользователя)
-    const newAccount: Account = {
-        id: `acc_${newInvestor.id}`,
-        userId: currentUserId,
-        name: `Счет: ${trimmedInvestor}`,
-        type: 'INVESTOR',
-        balance: 0,
-        ownerId: newInvestor.id,  // 🔹 ownerId = ID инвестора
-        currency: 'RUB',
-        isArchived: false
-    };
-    await api.saveItem('accounts', newAccount);
-    accounts.push(newAccount);
-    accountId = newAccount.id;
-
-    addLog(`✅ Инвестор "${trimmedInvestor}" импортирован${invEmail ? '' : ' (без логина)'}`);
-} else {
-                            const invAccount = accounts.find(a => a.ownerId === investor.id && a.type === 'INVESTOR');
-                            if (invAccount) accountId = invAccount.id;
-                        }
-                    } else {
-                        // НЕТ ИНВЕСТОРА В ФАЙЛЕ — используем основной счет
-                        if (mainAccount) {
-                            accountId = mainAccount.id;
-                        } else {
-                            const newMainAccount: Account = {
-                                id: `acc_main_${Date.now()}`,
-                                userId: 'import',
-                                name: 'Основной счет',
-                                type: 'MAIN',
-                                balance: 0,
-                                ownerId: null,
-                                currency: 'RUB',
-                                isArchived: false
-                            };
-                            await api.saveItem('accounts', newMainAccount);
-                            accounts.push(newMainAccount);
-                            accountId = newMainAccount.id;
-                        }
-                    }
-
-                    // 3. Данные о продаже
-                    const buyPrice = parseMoney(row['Цена закупа']);
-                    const totalPrice = parseMoney(row['Цена рассрочки']);
-                    const downPayment = parseMoney(row['Взнос']);
-                    const installmentsCount = Number(row['Срок (мес)']) || 1;
-
-                    const saleDateRaw = row['Дата оформления'];
-                    const saleDateIso = parseExcelDate(saleDateRaw);
-
-                    let firstPaymentDateStr = row['Дата первого платежа'] || row['First Payment Date'];
-                    if (!firstPaymentDateStr) {
-                        // addMonthsClamped: у договора от 31-го числа обычное прибавление
-                        // месяца давало не то число (31 января + 1 мес = 3 марта).
-                        firstPaymentDateStr = addMonthsClamped(new Date(saleDateIso), 1).toISOString();
-                    } else {
-                        firstPaymentDateStr = parseExcelDate(firstPaymentDateStr);
-                    }
-
-                    const statusStr = String(row['Статус'] || '');
-                    const groupKey = `${clientName}__${productName}`.toLowerCase();
-
-                    // Поиск существующей продажи
-                    let sale = existingSales.find(s =>
-                        s.customerId === customer.id &&
-                        s.productName.toLowerCase() === productName.toLowerCase() &&
-                        s.startDate.substring(0, 10) === saleDateIso.substring(0, 10) &&
-                        s.accountId === accountId
-                    );
-
-                    if (sale) {
-                        // Обновляем существующую продажу
-                        sale.totalAmount = totalPrice;
-                        sale.buyPrice = buyPrice;
-                        sale.downPayment = downPayment;
-                        sale.installments = installmentsCount;
-                        sale.startDate = saleDateIso;
-                        sale.status = statusStr.includes('Завершен') ? 'COMPLETED' : (statusStr.includes('Оформлен') ? 'DRAFT' : 'ACTIVE');
-                        sale.accountId = accountId;
-
-                        // Обновляем поручителя если есть
-                        if (guarantorName) sale.guarantorName = guarantorName;
-                        if (guarantorPhone) sale.guarantorPhone = guarantorPhone;
-
-                        sale.notes = 'Обновлено при импорте';
-                        await api.saveItem('sales', sale);
-                        updatedSalesCount++;
-                        addLog(`✏️ Обновлена продажа: ${productName} (${new Date(saleDateIso).toLocaleDateString()})`);
-                    } else {
-                        // Создаём новую продажу
-                        const remainingAfterDown = Math.max(0, totalPrice - downPayment);
-                        const monthlyAvg = installmentsCount > 0 ? remainingAfterDown / installmentsCount : 0;
-
-                        const tempPaymentPlan: Payment[] = [];
-                        for (let i = 0; i < installmentsCount; i++) {
-                            const pDate = new Date(firstPaymentDateStr);
-                            pDate.setFullYear(pDate.getFullYear(), pDate.getMonth() + i, pDate.getDate());
-
-                            tempPaymentPlan.push({
-                                id: `plan_pay_${Date.now()}_${i}_${Math.random().toString(36).substr(2, 5)}`,
-                                saleId: '',
-                                amount: Number(monthlyAvg.toFixed(2)),
-                                date: pDate.toISOString(),
-                                isPaid: false,
-                                actualDate: null,
-                                note: "План",
-                                isRealPayment: false
-                            });
-                        }
-
-                        const newSale: Sale = {
-                            id: `sale_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-                            importInfo: { source: 'EXCEL', importedAt: new Date().toISOString(), purchaseMode: 'WITH_EXPENSE' },
-                            userId: 'import',
-                            customerId: customer.id,
-                            productId: '',
-                            productName: productName,
-                            accountId: accountId,
-                            buyPrice: buyPrice,
-                            totalAmount: totalPrice,
-                            downPayment: downPayment,
-                            remainingAmount: remainingAfterDown,
-                            installments: installmentsCount,
-                            interestRate: 0,
-                            startDate: saleDateIso,
-                            status: statusStr.includes('Завершен') ? 'COMPLETED' : (statusStr.includes('Оформлен') ? 'DRAFT' : 'ACTIVE'),
-                            type: 'INSTALLMENT',
-                            paymentPlan: tempPaymentPlan,
-                            paymentDay: new Date(firstPaymentDateStr).getDate(),
-                            notes: 'Импорт из Excel',
-                            guarantorName: guarantorName || undefined,
-                            guarantorPhone: guarantorPhone || undefined
-                        };
-                        newSale.paymentPlan.forEach(p => p.saleId = newSale.id);
-
-                        await api.saveItem('sales', newSale);
-
-                        if (buyPrice > 0) {
-                            const buyPriceExpense: Expense = {
-                                id: `exp_${newSale.id}`,
-                                saleId: newSale.id,
-                                userId: 'import',
-                                accountId: accountId,
-                                title: `Закуп: ${productName}`,
-                                amount: buyPrice,
-                                category: 'Себестоимость',
-                                date: saleDateIso
-                            };
-                            await api.saveItem('expenses', buyPriceExpense);
-                        }
-
-                        existingSales.push(newSale);
-                        sale = newSale;
-                        newSalesCount++;
-                        addLog(`➕ Новая продажа: ${productName} (${new Date(saleDateIso).toLocaleDateString()})`);
-                    }
-
-                    // Add to map for Step 2
-                    const groupList = processedSalesMap.get(groupKey) || [];
-                    groupList.push(sale);
-                    processedSalesMap.set(groupKey, groupList);
-                }
-
-                addLog(`✅ Этап 1 завершён: Клиентов=${newCustomersCount}, Адресов обновлено=${updatedAddressesCount}, Инвесторов=${newInvestorsCount}, Продаж создано=${newSalesCount}, обновлено=${updatedSalesCount}`);
-
-                // === ЭТАП 2: Импорт реальных платежей ===
-            // === ЭТАП 2: Импорт реальных платежей ===
-addLog("💰 Этап 2: Импорт реальных платежей...");
-
-for (const row of paymentsData) {
-    const clientName = String(row['Клиент'] || '').trim();
-
-    // Поддержка обеих версий названия колонки
-    const productNameRaw = String(row['Товар'] || row['Товар (Уникальный)'] || '').trim();
-    const productName = productNameRaw.replace(/\s*\(ID:\s*\d+\)\s*$/i, '').trim();
-
-    const paymentStatus = String(row['Статус платежа'] || '');
-    const productStatus = String(row['Статус товара'] || '');
-    const amount = parseMoney(row['Сумма']);
-    const dateVal = row['Дата платежа'];
-    const paymentNumRaw = row['Платёж'] || row['Платёж №'];
-    const paymentNum = paymentNumRaw && paymentNumRaw !== '-' && paymentNumRaw !== 'Нет платежей'
-        ? String(paymentNumRaw).trim()
-        : '';
-
-    if (!clientName || !productName || paymentStatus === 'Нет платежей' || paymentStatus === 'Удалён' || !amount) {
-        if (paymentStatus === 'Удалён') skippedDeleted++;
-        continue;
-    }
-
-    const groupKey = `${clientName}__${productName}`.toLowerCase();
-    const candidates = processedSalesMap.get(groupKey);
-
-    if (!candidates || candidates.length === 0) {
-        skippedNotFound++;
-        addLog(`⚠️ Не найдена продажа для: ${clientName} - ${productName}`);
-        continue;
-    }
-
-    const paymentDateIso = parseExcelDate(dateVal);
-    const paymentTime = new Date(paymentDateIso).getTime();
-
-    // 🔥 ГЛАВНОЕ ИСПРАВЛЕНИЕ: Умный выбор продажи
-    let selectedSale: Sale | undefined;
-    let bestScore = -1;
-
-    for (const sale of candidates) {
-        let score = 0;
-        const saleStartDate = new Date(sale.startDate).getTime();
-
-        // ❌ Платеж не может быть раньше начала продажи (минус 3 дня запас)
-        if (paymentTime < saleStartDate - 259200000) {
-            continue; // Пропускаем эту продажу
-        }
-
-        // ✅ КРИТЕРИЙ 1: Точное совпадение суммы с плановым платежом (самый важный!)
-        const expectedMonthlyPayment = sale.installments > 0
-            ? (sale.totalAmount - sale.downPayment) / sale.installments
-            : 0;
-
-        const amountDiff = Math.abs(expectedMonthlyPayment - amount);
-        if (amountDiff < 50) { // ±50 рублей
-            score += 1000; // Максимальный приоритет
-        } else if (amountDiff < 500) {
-            score += 100;
-        } else {
-            score -= 1000; // Штраф за несовпадение суммы
-        }
-
-        // ✅ КРИТЕРИЙ 2: Проверка на дубликат по номеру платежа
-        if (paymentNum) {
-            const hasThisPayment = sale.paymentPlan.some(p =>
-                p.isRealPayment && p.note?.includes(`Импорт №${paymentNum}`)
-            );
-            if (hasThisPayment) {
-                continue; // Уже есть такой платеж
-            }
-            score += 500;
-        }
-
-        // ✅ КРИТЕРИЙ 3: Близость даты платежа к дате продажи
-        const daysFromSaleStart = (paymentTime - saleStartDate) / 86400000;
-        if (daysFromSaleStart >= 0 && daysFromSaleStart <= 10) {
-            score += 200; // Платеж в первые 10 дней
-        } else if (daysFromSaleStart <= 40) {
-            score += 100; // Платеж в первый месяц
-        }
-
-        // ✅ КРИТЕРИЙ 4: Проверка по статусу товара
-        if (productStatus) {
-            const targetStatus = productStatus.includes('Завершен') ? 'COMPLETED' : 'ACTIVE';
-            if (sale.status === targetStatus) {
-                score += 150;
-            }
-        }
-
-        // ✅ КРИТЕРИЙ 5: Платеж еще не был добавлен в эту продажу
-        const alreadyHasThisPayment = sale.paymentPlan.some(p =>
-            p.isRealPayment &&
-            Math.abs(p.amount - amount) < 1.0 &&
-            Math.abs(new Date(p.date).getTime() - paymentTime) < 86400000
-        );
-        if (alreadyHasThisPayment) {
-            continue; // Уже есть такой платеж
-        }
-
-        // Выбираем продажу с наилучшим счетом
-        if (score > bestScore) {
-            bestScore = score;
-            selectedSale = sale;
-        }
-    }
-
-    if (!selectedSale) {
-        // Fallback: выбираем первую продажу, где еще нет такого платежа
-        selectedSale = candidates.find(s =>
-            !s.paymentPlan.some(p =>
-                p.isRealPayment &&
-                Math.abs(p.amount - amount) < 1.0 &&
-                Math.abs(new Date(p.date).getTime() - paymentTime) < 86400000
-            )
-        ) || candidates[0];
-    }
-
-    if (!selectedSale) {
-        skippedNotFound++;
-        continue;
-    }
-
-    // Добавляем платеж
-    selectedSale.paymentPlan.push({
-        id: `pay_real_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-        saleId: selectedSale.id,
-        amount: amount,
-        date: paymentDateIso,
-        isPaid: true,
-        actualDate: paymentDateIso,
-        note: paymentNum ? `Импорт №${paymentNum}` : 'Импорт',
-        isRealPayment: true,
-        importedAt: new Date().toISOString()
-    });
-
-    realPaymentsCount++;
-    addLog(`✅ Платеж ${amount.toLocaleString('ru-RU')} ₽ → Продажа от ${new Date(selectedSale.startDate).toLocaleDateString('ru-RU')} (ожидалось ${(selectedSale.installments > 0 ? ((selectedSale.totalAmount - selectedSale.downPayment) / selectedSale.installments).toFixed(0) : 'N/A')} ₽)`);
-}
-
-                addLog(`✅ Этап 2 завершён: Платежей=${realPaymentsCount}, Дублей=${skippedDuplicates}`);
-
-                // === ЭТАП 3: Распределение платежей (Waterfall) ===
-                addLog("🔄 Этап 3: Распределение платежей...");
-
-                for (const salesList of processedSalesMap.values()) {
-                    for (const sale of salesList) {
-                        const realPayments = sale.paymentPlan
-                            .filter((p: Payment) => p.isRealPayment && p.isPaid)
-                            .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-
-                        const planPayments = sale.paymentPlan
-                            .filter((p: Payment) => !p.isRealPayment)
-                            .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-
-                        for (const realPay of realPayments) {
-                            let amountLeft = realPay.amount;
-                            let targetPlan = planPayments.find((p: Payment) => !p.isPaid);
-
-                            while (targetPlan && amountLeft > 0.5) {
-                                const debt = targetPlan.amount;
-                                if (amountLeft >= debt - 0.01) {
-                                    targetPlan.isPaid = true;
-                                    targetPlan.actualDate = realPay.date;
-                                    if (!targetPlan.note?.includes('Оплачено')) {
-                                        targetPlan.note = `Оплачено ${new Date(realPay.date).toLocaleDateString()}`;
-                                    }
-                                    amountLeft -= debt;
-                                    targetPlan = planPayments.find((p: Payment) => !p.isPaid);
-                                } else {
-                                    targetPlan.note = `Частично: ${amountLeft} ₽ (${new Date(realPay.date).toLocaleDateString()})`;
-                                    amountLeft = 0;
-                                }
-                            }
-                            if (amountLeft > 0.5) {
-                                realPay.note = `${realPay.note || ''} (Переплата: ${amountLeft.toFixed(2)} ₽)`.trim();
-                            }
-                        }
-
-                        const totalRealPaid = sale.paymentPlan
-                            .filter((p: Payment) => p.isRealPayment && p.isPaid)
-                            .reduce((sum, p) => sum + p.amount, 0);
-
-                        const debtBefore = sale.totalAmount - sale.downPayment;
-                        const currentRemaining = Math.max(0, debtBefore - totalRealPaid);
-
-                        sale.remainingAmount = Number(currentRemaining.toFixed(2));
-
-                        if (currentRemaining < 1 && sale.status !== 'COMPLETED') {
-                            sale.status = 'COMPLETED';
-                        } else if (currentRemaining >= 1 && sale.status === 'COMPLETED') {
-                            sale.status = 'ACTIVE';
-                        }
-
-                        sale.paymentPlan.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-                        await api.saveItem('sales', sale);
-                    }
-                }
-
-                addLog("✅ Импорт успешно завершён!");
-                addLog(`📈 Итог: ${newCustomersCount} клиентов, ${newSalesCount + updatedSalesCount} продаж, ${realPaymentsCount} платежей`);
-
-
-                // === 🚨 ОТЧЁТ ПО ДУБЛИКАТАМ ===
-if (duplicatesFound.length > 0) {
-    addLog(`\n⚠️ НАЙДЕНО ДУБЛИКАТОВ: ${duplicatesFound.length}`);
-    addLog("─".repeat(50));
-
-    // Группируем дубликаты по клиентам для удобного просмотра
-    const byClient = new Map<string, DuplicateInfo[]>();
-    duplicatesFound.forEach(d => {
-        const key = d.clientName;
-        if (!byClient.has(key)) byClient.set(key, []);
-        byClient.get(key)!.push(d);
-    });
-
-    for (const [client, dups] of byClient) {
-        addLog(`👤 Клиент: ${client}`);
-        dups.forEach((dup, idx) => {
-            addLog(`   ${idx + 1}. Товар: "${dup.productName}" | Сумма: ${dup.amount.toLocaleString('ru-RU')} ₽ | Дата: ${dup.date}${dup.paymentNum ? ` | №${dup.paymentNum}` : ''}`);
-        });
-        addLog("");
-    }
-    addLog("─".repeat(50));
-    addLog("💡 Совет: Проверьте эти платежи вручную перед завершением импорта.");
-}
-
-                setTimeout(() => {
-                    setIsProcessing(false);
-                    onImportSuccess();
-                }, 1500);
-
-            } catch (error: any) {
-                console.error("Import error:", error);
-                addLog(`❌ Ошибка: ${error.message || String(error)}`);
-                setIsProcessing(false);
-            }
-        };
-        reader.readAsBinaryString(file);
-    };
-
-    const downloadTemplate = () => {
-        alert("📥 Используйте файл выгрузки из системы как шаблон для импорта.");
-    };
-
-    return (
-        <Sheet onClose={onClose} className="sm:max-w-lg p-6 space-y-5 overflow-y-auto overscroll-contain">
-                <div className="flex justify-between items-center border-b border-slate-100 dark:border-slate-700 pb-4">
-                    <h3 className="text-xl font-bold text-slate-800 dark:text-white">Импорт данных</h3>
-                    <button onClick={onClose} className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-2xl">✕</button>
+    file
+      .arrayBuffer()
+      .then((buffer) => worker.postMessage(buffer, [buffer]))
+      .catch((e) => {
+        stop();
+        reject(e);
+      });
+  });
+function ColumnMap({ sheet: s, onUpdate }: { sheet: Sheet; onUpdate: (s: Sheet) => void }) {
+  const headers = s.rows[s.header].values;
+  const samples = s.rows.slice(s.header + 1, s.header + 6);
+  const fields = s.fields;
+  return (
+    <details className={box + ' group'}>
+      <summary className="flex cursor-pointer items-center justify-between gap-2 list-none">
+        <div className="min-w-0">
+          <p className="truncate font-semibold">{s.name}</p>
+          <p className={muted}>
+            {s.hidden ? 'Скрытый лист · ' : ''}
+            {roles[s.role]} · {(s.rows.length - s.header - 1).toLocaleString('ru-RU')} стр.
+            {!!s.omitted && ' · Пропущено ' + s.omitted}
+          </p>
+        </div>
+        <ChevronDown size={18} className="shrink-0 transition-transform group-open:rotate-180" />
+      </summary>
+      {s.header > 0 && (
+        <p className={muted + ' mt-2'}>Строки до заголовков пропускаются. Проверьте начало таблицы.</p>
+      )}
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <label className={muted}>
+          Содержимое
+          <select
+            value={s.role}
+            className={input}
+            onChange={(e) => {
+              const role = e.target.value as Role;
+              onUpdate({
+                ...s,
+                answered: [],
+                proposals: {},
+                fromTitle: undefined,
+                role,
+                fields: changeHeader(s, s.header).fields.map((f) =>
+                  columnsFor[role].includes(f) ? f : 'skip'
+                ),
+              });
+            }}
+          >
+            {Object.entries(roles).map(([v, n]) => (
+              <option key={v} value={v}>
+                {n}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className={muted}>
+          Заголовки
+          <select
+            value={s.header}
+            className={input}
+            onChange={(e) => onUpdate(changeHeader(s, +e.target.value))}
+          >
+            {s.rows.slice(0, 100).map((r, i) => (
+              <option value={i} key={i}>
+                Строка {r.line} · {String(r.values.find(Boolean) || '').slice(0, 32)}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {['sales', 'customers'].includes(s.role) &&
+        (!fields.includes('name') || (s.role === 'sales' && !fields.includes('account'))) && (
+          <label className={muted + ' block mt-2'}>
+            Использовать название листа «{s.sourceName || s.name}»
+            <select
+              className={input}
+              value={s.fromTitle || ''}
+              onChange={(e) =>
+                onUpdate({ ...s, fromTitle: (e.target.value || undefined) as Sheet['fromTitle'] })
+              }
+            >
+              <option value="">Не использовать</option>
+              {!fields.includes('name') && <option value="name">Как имя клиента</option>}
+              {s.role === 'sales' && !fields.includes('account') && (
+                <option value="account">Как счёт или инвестора</option>
+              )}
+            </select>
+          </label>
+        )}
+      {s.role !== 'skip' && (
+        <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-700">
+          {headers.map((title, i) => {
+            const example = samples.find((r) => r.values[i] !== '')?.values[i];
+            if (title === '' && example === undefined && !s.rows.some((r) => r.values[i] !== '')) return null;
+            return (
+              <div key={i} className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-2 items-center py-2">
+                <div className="min-w-0">
+                  <p className="break-words font-medium">{title || 'Столбец ' + (i + 1)}</p>
+                  <p className={muted + ' truncate'}>
+                    {example === undefined
+                      ? '—'
+                      : fields[i].startsWith('passport')
+                      ? '••••'
+                      : mappedValue(s, fields[i], example)}
+                  </p>
                 </div>
-
-                {finpay ? (
-                    <FinpayImport
-                        data={finpay}
-                        currentUserId={currentUserId}
-                        onDone={() => setTimeout(onImportSuccess, 1500)}
+                <div className="min-w-0">
+                  <select
+                    aria-label={'Столбец ' + (title || i + 1)}
+                    value={fields[i]}
+                    className={input}
+                    onChange={(e) => onUpdate(answer(s, i, e.target.value))}
+                  >
+                    {['skip', ...columnsFor[s.role]].map((f) => (
+                      <option key={f} value={f}>
+                        {labels[f]}
+                      </option>
+                    ))}
+                  </select>
+                  {fields[i] === 'month' && (
+                    <input
+                      type="date"
+                      aria-label="Дата фактической оплаты"
+                      className={input + ' mt-1'}
+                      value={s.dates?.[i] ?? asDate(title)}
+                      onChange={(e) => onUpdate({ ...s, dates: { ...s.dates, [i]: e.target.value } })}
                     />
-                ) : (
-                <div className="space-y-4">
-                    <div className="bg-indigo-50 dark:bg-indigo-900/30 p-4 rounded-xl border border-indigo-100 dark:border-indigo-900/50 text-sm text-indigo-800 dark:text-indigo-400">
-                        <p className="font-bold mb-2">📋 Инструкция:</p>
-                        <ul className="list-disc list-inside space-y-1 text-xs">
-                            <li>Файл должен содержать листы: <b>Обзор клиентов</b> и <b>История платежей</b></li>
-                            <li>Или выгрузка <b>FinUchet</b> (файл .json)</li>
-                            <li>После импорта в конце, проверьте нет ли дубли платежей</li>
-                            <li>Если данные и цифры сходится, потом пополните счет чтоб совпало с вашим наличными деньгами, пополнить счет можно через приход</li>
-                            <li>Если есть инвестор создайте ему профиль(по желанию)после создания профиля старую карточку инвестора удалите он будет без email</li>
-                            <li>Если будут вопросы напишите в Техподдержку</li>
-                        </ul>
-                    </div>
-
-                    <div className="border-2 border-dashed border-slate-300 dark:border-slate-600 rounded-xl p-8 text-center hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer" onClick={() => fileInputRef.current?.click()}>
-                        <input
-                            type="file"
-                            ref={fileInputRef}
-                            onChange={handleFileChange}
-                            accept=".xlsx, .xls, .json"
-                            className="hidden"
-                        />
-                        <div className="text-4xl mb-2">📄</div>
-                        {file ? (
-                            <p className="font-bold text-slate-800 dark:text-white text-sm break-all">{file.name}</p>
-                        ) : (
-                            <p className="text-slate-500 dark:text-slate-400 text-sm">Нажмите для выбора файла Excel или FinUchet (.json)</p>
-                        )}
-                    </div>
-
-                    {logs.length > 0 && (
-                        <div className="bg-slate-900 text-green-400 p-3 rounded-xl text-[10px] font-mono h-40 overflow-y-auto">
-                            {logs.map((log, i) => <div key={i}>{log}</div>)}
-                        </div>
-                    )}
-
-                    <div className="flex gap-3">
-                        <button
-                            onClick={downloadTemplate}
-                            className="flex-1 py-3 bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-xl hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors text-sm"
-                        >
-                            📥 Шаблон
-                        </button>
-                        <button
-                            onClick={processImport}
-                            disabled={!file || isProcessing}
-                            className="flex-[2] py-3 bg-indigo-600 text-white font-bold rounded-xl hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed shadow-lg shadow-indigo-200 transition-all text-sm"
-                        >
-                            {isProcessing ? '⏳ Обработка...' : '🚀 Начать импорт'}
-                        </button>
-                    </div>
+                  )}
                 </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </details>
+  );
+}
+function ImportReview({
+  p,
+  sheets,
+  onChange,
+  onPartial,
+}: {
+  p: Preview;
+  sheets: Sheet[];
+  onPartial: () => void;
+  onChange: (s: Sheet[]) => void;
+}) {
+  const { summary: s, control, rows, issues } = p;
+  const [limit, more] = useState(12);
+  const [edit, setEdit] = useState<number | null>(null);
+  const [form, setForm] = useState<(string | number)[]>([]);
+  return (
+    <>
+      {p.available && (
+        <section className={box + ' space-y-2'}>
+          <b>Можно перенести проверенные записи</b>
+          <p>
+            Договоров {p.available.sales} · Клиентов {p.available.customers} · Оплат {p.available.payments}
+          </p>
+          <p className={muted}>
+            Исключим {p.available.excluded} стр. с ошибками и все связанные с ними операции.
+          </p>
+          <button className={primary + ' w-full'} onClick={onPartial}>
+            Сверить только проверенные
+          </button>
+        </section>
+      )}
+      {p.partial && (
+        <section className={box}>
+          <b>Частичный импорт · исключено строк {p.partial.excluded}</b>
+          <p className={muted}>Суммы ниже учитывают только проверенные записи.</p>
+          <DownloadIssues sheets={sheets} report={p} />
+        </section>
+      )}
+      <div className={box}>
+        <p className="font-semibold">{issues.length ? 'Предварительный итог' : 'Готово к переносу'}</p>
+        <div className="grid grid-cols-2 gap-3 mt-3">
+          {[
+            ['Новых клиентов', s.customers],
+            ['Новых договоров', s.sales],
+            ['Новых оплат', s.payments],
+            ['Новых инвесторов', s.investors],
+          ].map(([label, n]) => (
+            <div key={label} className="bg-slate-50 dark:bg-slate-900 rounded-xl p-3">
+              <p className={muted}>{label}</p>
+              <b className="text-xl tabular-nums">{n}</b>
+            </div>
+          ))}
+        </div>
+        {p.delta && !!(p.delta.updated + p.delta.unchanged) && (
+          <div className="space-y-1 mt-3 bg-indigo-50 dark:bg-indigo-950/50 rounded-xl p-3">
+            <p>Без изменений · {p.delta.unchanged}</p>
+            <p>Прежних оплат · {p.delta.existingPayments}</p>
+            <p>Договоров с доплатами · {p.delta.updated}</p>
+            <b>Новые оплаты по ним · {money(p.delta.added)}</b>
+            <p className={muted}>Сверяем всю историю. В кассу войдут только новые операции.</p>
+          </div>
+        )}
+        {rows.length > 0 && (
+          <>
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full text-xs tabular-nums text-right">
+                <thead className={muted}>
+                  <tr>
+                    <th className="text-left">Сверка</th>
+                    <th>Excel</th>
+                    <th>FinUchet</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(
+                    [
+                      ['Договоры', control.total, s.total],
+                      ['Оплаты без взноса', control.paid, s.received],
+                      ['Остаток', control.debt, s.remaining],
+                    ] as const
+                  ).map(([label, x, y]) => (
+                    <tr
+                      key={label}
+                      className={x !== null && x !== y ? 'text-rose-600 dark:text-rose-400' : ''}
+                    >
+                      <td className="text-left py-2">{label}</td>
+                      <td className="px-1">{money(x)}</td>
+                      <td className="font-semibold">{money(y)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className={muted}>Прочерк означает, что в файле нет суммы для полной сверки.</p>
+            <div className="border-t border-slate-200 dark:border-slate-700 mt-3 pt-3 space-y-2">
+              {[
+                ['Первые взносы', s.down],
+                ['Расходы на закуп', s.purchase],
+                ['Изменение кассы', s.cash],
+              ].map(([title, n]) => (
+                <div key={title} className="flex justify-between gap-2">
+                  <span>{title}</span>
+                  <b>{money(Number(n))}</b>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+        {!!p.settled && <p className={muted + ' mt-2'}>Пропущено договоров без долга · {p.settled}</p>}
+        {!!p.ignored && <p className={muted + ' mt-2'}>Пропущено строк · {p.ignored}</p>}
+      </div>
+      {issues.length > 0 && (
+        <div className={box}>
+          <div className="flex gap-2 items-center text-amber-700 dark:text-amber-300">
+            <TriangleAlert size={18} />
+            <b>Нужно проверить · {issues.length}</b>
+          </div>
+          <DownloadIssues sheets={sheets} report={p} />
+          {issues.slice(0, limit).map(({ sheet, line, message }, i) => {
+            const source = sheets[sheet],
+              row = source?.rows.find((r) => r.line === line);
+            return (
+              <div key={i} className="mt-3 border-t border-slate-100 dark:border-slate-700 pt-3">
+                <p className={muted}>
+                  {source?.name} · строка {line}
+                </p>
+                <div>{message}</div>
+                {row && edit !== i && (
+                  <button
+                    className="mt-2 text-indigo-600 dark:text-indigo-400 font-semibold"
+                    onClick={() => {
+                      setForm(row.values.map((v, k) => mappedValue(source, source.fields[k], v)));
+                      setEdit(i);
+                    }}
+                  >
+                    Исправить строку
+                  </button>
                 )}
-            </Sheet>
-    );
-};
+                {row && edit === i && (
+                  <div className="space-y-2 mt-2">
+                    {source.fields.map(
+                      (f, j) =>
+                        f !== 'skip' && (
+                          <label key={j} className="block text-xs">
+                            {f === 'month' ? source.rows[source.header].values[j] : labels[f]}
+                            <input
+                              type={dateFields.includes(f) && (!form[j] || asDate(form[j])) ? 'date' : 'text'}
+                              value={form[j] ?? ''}
+                              className={input}
+                              onChange={(e) => setForm(form.map((v, k) => (k === j ? e.target.value : v)))}
+                            />
+                          </label>
+                        )
+                    )}
+                    <button
+                      className={secondary}
+                      onClick={() =>
+                        onChange(
+                          sheets.map((s, k) =>
+                            k === sheet
+                              ? {
+                                  ...s,
+                                  rows: s.rows.map((r) => (r.line === line ? { ...r, values: form } : r)),
+                                }
+                              : s
+                          )
+                        )
+                      }
+                    >
+                      Применить и сверить
+                    </button>
+                    <button className={button} onClick={() => setEdit(null)}>
+                      Отмена
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {issues.length > limit && (
+            <button className={secondary} onClick={() => more(limit + 50)}>
+              Ещё замечания
+            </button>
+          )}
+        </div>
+      )}
+      {!!p.clients.length && (
+        <details className={box}>
+          <summary className="cursor-pointer font-semibold">Клиенты · {p.clients.length}</summary>
+          {p.clients.slice(0, limit).map((client, i) => (
+            <div key={i} className="mt-3 border-t border-slate-200 dark:border-slate-700 pt-2 break-words">
+              <p className="font-medium">{client.name}</p>
+              <p className={muted}>
+                {client.phone || 'Без телефона'} · {client.existing ? 'Уже есть в базе' : 'Новый клиент'}
+              </p>
+            </div>
+          ))}
+          {p.clients.length > limit && (
+            <button className={secondary + ' mt-3'} onClick={() => more(limit + 50)}>
+              Ещё клиенты
+            </button>
+          )}
+        </details>
+      )}
+      {rows.length > 0 && (
+        <details className={box}>
+          <summary className="cursor-pointer font-semibold">Договоры · {rows.length}</summary>
+          {rows.slice(0, limit).map((row) => (
+            <div
+              key={row.sheet + '-' + row.line}
+              className="mt-3 border-t pt-2 border-slate-200 dark:border-slate-700"
+            >
+              <p className={muted}>
+                {sheets[row.sheet]?.name} · строка {row.line} · {row.account}
+              </p>
+              <p className="font-semibold break-words">
+                {row.name} · {row.product}
+              </p>
+              <p className={muted}>
+                {row.usedTransferDate ? 'Дата переноса' : 'Оформлен'}{' '}
+                {row.start.split('-').reverse().join('.')}
+                {' · '}Первый платёж {row.first.split('-').reverse().join('.')}
+              </p>
+              <p className={muted}>
+                {row.custom ? 'График из файла' : 'По графику'} · {row.term} пл. · {money(row.firstAmount)}
+                {row.lastAmount !== row.firstAmount && ' → ' + money(row.lastAmount)}
+              </p>
+              {row.overdue && (
+                <p className="text-rose-600 dark:text-rose-400">Есть просрочка на дату переноса</p>
+              )}
+              {row.breakdown?.map((b, i) => (
+                <p key={i} className={muted}>
+                  {b.name} · {money(b.amount)}
+                </p>
+              ))}
+              {row.existing && (
+                <p className={muted}>{row.appended?.length ? 'Новые оплаты' : 'Уже в базе'}</p>
+              )}
+              {row.appended?.map((p) => (
+                <p key={p.date + p.amount} className="font-medium">
+                  {p.date.split('-').reverse().join('.')} · +{money(p.amount)}
+                </p>
+              ))}
+              <p>
+                Оплаты {money(row.received)} · Остаток {money(row.remaining)}
+              </p>
+            </div>
+          ))}
+          {rows.length > limit && (
+            <button className={secondary + ' mt-3'} onClick={() => more(limit + 50)}>
+              Ещё договоры
+            </button>
+          )}
+        </details>
+      )}
+    </>
+  );
+}
 
-export default DataImport;
+type Info = Awaited<ReturnType<typeof api.excelImport.info>>;
+function ImportSettings({
+  sheets,
+  info,
+  value: o,
+  change,
+}: {
+  sheets: Sheet[];
+  info: Info;
+  value: ImportOptions;
+  change: (v: Partial<ImportOptions>) => void;
+}) {
+  const sales = sheets.filter((s) => s.role === 'sales');
+  if (!sales.length) return null;
+  const balance = o.mode === 'balance';
+  const hasPlan = sheets.some((s) => s.role === 'schedule');
+  const personal = sales.some((s) => s.fields.includes('next') || s.fields.includes('left'));
+  const multi = sales.some(
+    (s) =>
+      s.fields.includes('funding') ||
+      s.rows
+        .slice(s.header + 1)
+        .some((r) => /%| · /.test(String(r.values[s.fields.indexOf('account')] ?? '')))
+  );
+  const undated = sales.filter((s) => !s.fields.includes('start'));
+  return (
+    <>
+      <section className={box + ' space-y-3'}>
+        <h3 className="font-semibold">Что переносим</h3>
+        <div className="flex rounded-xl bg-slate-100 dark:bg-slate-900 p-1">
+          {(['contracts', 'balance'] as const).map((mode) => (
+            <button
+              key={mode}
+              aria-pressed={mode === o.mode}
+              className={
+                button +
+                ' flex-1 ' +
+                (mode === o.mode
+                  ? 'shadow-sm bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300'
+                  : 'text-slate-500')
+              }
+              onClick={() =>
+                change({ mode, useTransferDate: false, confirmFunding: false, confirmOverdue: false })
+              }
+            >
+              {mode === 'contracts' ? 'С историей' : 'Только долги'}
+            </button>
+          ))}
+        </div>
+        <label className="flex items-center gap-2">
+          <input
+            className={check}
+            type="checkbox"
+            checked={!!o.repeat}
+            onChange={(e) => change({ repeat: e.target.checked })}
+          />
+          Обновлённая таблица
+        </label>
+        {o.repeat && (
+          <p className={muted}>
+            Нужны номер договора, телефон и полная история. Добавим только новые оплаты к неизменённым
+            договорам из Excel.
+          </p>
+        )}
+        {hasPlan && (
+          <p className={muted}>
+            Лист «График» задаёт даты и суммы по номеру договора. Эти строки не считаются оплатами.
+          </p>
+        )}
+        {balance ? (
+          <>
+            <p className={muted}>
+              Новый график на остаток долга. Прошлые оплаты, закупы и прибыль не переносятся. Пропустим листы
+              платежей и строки с нулевым долгом. Даты оформления возьмём из таблицы.
+            </p>
+            {!!undated.length && (
+              <div className="space-y-2 rounded-xl bg-amber-50 p-3 text-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
+                <p className="break-words">
+                  Не выбрана дата оформления на листах «{undated.map((s) => s.name).join('», «')}».
+                </p>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    className={check}
+                    checked={!!o.useTransferDate}
+                    onChange={(e) => change({ useTransferDate: e.target.checked })}
+                  />
+                  Для этих листов использовать дату переноса
+                </label>
+              </div>
+            )}
+            {(personal || hasPlan) && (
+              <>
+                <p className={muted}>
+                  Сначала используем график и оставшиеся сроки из строк. Для остальных укажите значения ниже.
+                </p>
+                <label className="flex gap-2 items-center">
+                  <input
+                    type="checkbox"
+                    className={check}
+                    checked={!!o.confirmOverdue}
+                    onChange={(e) => change({ confirmOverdue: e.target.checked })}
+                  />
+                  Сохранить просрочки из файла
+                </label>
+              </>
+            )}
+            <div className="grid gap-2 sm:grid-cols-3">
+              <label className={muted}>
+                Дата переноса
+                <input
+                  type="date"
+                  className={input}
+                  value={o.asOf}
+                  onChange={(e) => change({ asOf: e.target.value })}
+                />
+              </label>
+              <label className={muted}>
+                Следующий платёж
+                <input
+                  type="date"
+                  className={input}
+                  min={o.asOf}
+                  value={o.next}
+                  onChange={(e) => change({ next: e.target.value })}
+                />
+              </label>
+              <label className={muted}>
+                {personal || hasPlan ? 'Месяцев по умолчанию' : 'Месяцев для всех'}
+                <input
+                  type="number"
+                  min={1}
+                  max={600}
+                  className={input}
+                  value={o.months || ''}
+                  onChange={(e) => change({ months: +e.target.value })}
+                />
+              </label>
+            </div>
+          </>
+        ) : (
+          <>
+            <p className={muted}>
+              Взносы и фактические оплаты попадут в кассу. Если дата первого платежа не указана, график
+              начнётся через месяц после оформления.
+            </p>
+            {sales.some((s) => s.fields.includes('paid') && s.fields.includes('down')) && (
+              <label className="block">
+                В «Всего оплачено» входит взнос?
+                <select
+                  className={input + ' mt-2'}
+                  value={o.paidIncludes}
+                  onChange={(e) => change({ paidIncludes: e.target.value as ImportOptions['paidIncludes'] })}
+                >
+                  <option value="">Выберите</option>
+                  <option value="yes">Да, входит</option>
+                  <option value="no">Нет, он отдельно</option>
+                </select>
+              </label>
+            )}
+            {sales.some((s) => s.fields.includes('month')) && (
+              <>
+                <p className={muted}>
+                  В настройках листа проверьте дату каждой колонки с оплатами. Если платили в разные дни,
+                  укажите платежи на отдельном листе.
+                </p>
+                <label className="flex items-center gap-2">
+                  <input
+                    className={check}
+                    type="checkbox"
+                    checked={o.monthly}
+                    onChange={(e) => change({ monthly: e.target.checked })}
+                  />
+                  В столбцах по датам указаны реальные оплаты
+                </label>
+              </>
+            )}
+            <label className="flex items-center gap-2">
+              <input
+                className={check}
+                type="checkbox"
+                checked={o.purchase}
+                onChange={(e) => change({ purchase: e.target.checked })}
+              />
+              Списать расходы на закуп из кассы
+            </label>
+          </>
+        )}
+      </section>
+      <section className={box + ' space-y-3'}>
+        <h3 className="font-semibold">Счета договоров</h3>
+        {multi &&
+          (info.cofund && !balance ? (
+            <div className="space-y-1">
+              <p className={muted}>
+                Укажите суммы или проценты закупа. Пример «Касса: 60%; Иван: 40%». Первым укажите основной
+                счёт.
+              </p>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  className={check}
+                  checked={!!o.confirmFunding}
+                  onChange={(e) => change({ confirmFunding: e.target.checked })}
+                />
+                Проверил счета и доли закупа
+              </label>
+            </div>
+          ) : (
+            <p className={muted}>Совместный закуп доступен с историей на тарифе Бизнес и выше.</p>
+          ))}
+        {accountLabels(sheets).map((label) => {
+          const k = accountKey(label);
+          return (
+            <div key={k}>
+              <label className={muted + ' block break-words'}>
+                {label || 'Без инвестора'}
+                <select
+                  className={input}
+                  value={o.accounts[k]}
+                  onChange={(e) =>
+                    change({ accounts: { ...o.accounts, [k]: e.target.value }, confirmFunding: false })
+                  }
+                >
+                  <option value="">Выберите счёт</option>
+                  {info.accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                      {a.investor ? ' · ' + a.investor : ''}
+                      {a.rate != null ? ' · ' + a.rate + '%' : ''}
+                    </option>
+                  ))}
+                  {info.empty && <option value="new-main">Создать основной счёт</option>}
+                  {label && <option value="new-investor">Добавить инвестора и счёт</option>}
+                </select>
+              </label>
+              {o.accounts[k] === 'new-investor' && (
+                <label className={muted}>
+                  Доля прибыли инвестора, %
+                  <input
+                    className={input}
+                    inputMode="decimal"
+                    value={o.shares[k] || ''}
+                    onChange={(e) =>
+                      change({ shares: { ...o.shares, [k]: e.target.value }, confirmFunding: false })
+                    }
+                  />
+                </label>
+              )}
+            </div>
+          );
+        })}
+        <p className={muted}>Общий пул и счета с реинвестированием недоступны для импорта.</p>
+      </section>
+    </>
+  );
+}
+export default function DataImport({ onClose, onImportSuccess, currentUserId: owner }: Props) {
+  const [info, setInfo] = useState<Info | null>(null);
+  const [agent, setAgent] = useState<{ allowedRole: boolean; consent: boolean; left: number } | null>(null);
+  const [consent, setConsent] = useState(false);
+  const [file, setFile] = useState('');
+  const [sheets, setSheets] = useState<Sheet[]>([]);
+  const [options, setOptions] = useState(initial);
+  const [json, setJson] = useState<FinpayExport | null>(null);
+  const [report, setReport] = useState<Preview | null>(null);
+  const [done, setDone] = useState<Batch | null>(null);
+  const [undo, setUndo] = useState(false);
+  const [busy, working] = useState('');
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const [confirmed, confirm] = useState(false);
+  const [remember, rememberMapping] = useState(true);
+  const lastRequest = useRef<{ shape: string; id: string } | null>(null);
+  const reviewed = useRef<ReturnType<typeof buildRequest> | null>(null);
+  const top = useRef<HTMLDivElement>(null);
+  const execute = async (message: string, task: () => Promise<void>) => {
+    if (busy) return;
+    working(message);
+    setError('');
+    try {
+      await task();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Повторите попытку.');
+    } finally {
+      working('');
+    }
+  };
+  const load = () => execute('Проверяю доступ…', async () => setInfo(await api.excelImport.info(owner)));
+  useEffect(() => {
+    void load();
+    api.aiAssistant
+      .status()
+      .then(setAgent)
+      .catch(() => {});
+  }, [owner]);
+  useEffect(() => {
+    top.current?.parentElement?.scrollTo({ top: 0 });
+  }, [file, report, done]);
+  function reset() {
+    setSheets([]);
+    setFile('');
+    setReport(null);
+    setOptions(initial());
+    setError('');
+    setNote('');
+    setUndo(false);
+    confirm(false);
+    lastRequest.current = null;
+    reviewed.current = null;
+  }
+  function upload(f: File) {
+    reset();
+    void execute('Читаю файл…', async () => {
+      if (f.size > 15 * 1024 * 1024) throw Error('Максимальный размер файла 15 МБ.');
+      if (/\.json$/i.test(f.name)) {
+        let data;
+        try {
+          data = JSON.parse(await f.text());
+        } catch {}
+        if (!data || !isFinpayExport(data)) throw Error('Выберите выгрузку FinPay в формате JSON.');
+        setJson(data);
+        return;
+      }
+      if (!/\.xlsx?$/i.test(f.name)) throw Error('Выберите книгу .xls или .xlsx.');
+      let parsed = await parseFile(f);
+      const key = await templateKey(owner, parsed);
+      try {
+        const saved = key && localStorage.getItem(key);
+        if (saved) {
+          parsed = applyMapping(parsed, JSON.parse(saved));
+          setNote('Применены сохранённые настройки столбцов.');
+        }
+      } catch {}
+      setFile(f.name);
+      setSheets(parsed);
+    });
+  }
+  function analyze() {
+    if (!agent || (!agent.consent && !consent)) return;
+    void execute('Агент сопоставляет столбцы…', async () => {
+      if (!agent.consent) {
+        await api.aiAssistant.consent();
+        setAgent({ ...agent, consent: true });
+      }
+      const data = structure(sheets),
+        shape = JSON.stringify(data);
+      if (lastRequest.current?.shape !== shape)
+        lastRequest.current = {
+          shape,
+          id: crypto.randomUUID?.() || Date.now() + '_' + Math.random().toString(36).slice(2),
+        };
+      const result = await api.excelImport.suggest(owner, data, lastRequest.current.id).catch((e) => {
+        if (e.status === 422 || e.code === 'AI_REQUEST_UNCERTAIN' || e.status === 503)
+          lastRequest.current = null;
+        if (e.code === 'AI_LIMIT') setAgent({ ...agent, consent: true, left: 0 });
+        throw e;
+      });
+      updateSheets(applyMapping(sheets, result.mapping, true));
+      setAgent({ ...agent, consent: true, left: result.left });
+      setNote('Агент закончил разбор. Проверьте столбцы на каждом листе.');
+    });
+  }
+  function effective(source: Sheet[]): ImportOptions {
+    const accounts: Record<string, string> = {},
+      shares: Record<string, string> = {};
+    const rates = investorRates(source);
+    for (const label of accountLabels(source)) {
+      const k = accountKey(label);
+      accounts[k] =
+        options.accounts[k] ??
+        ((!label || /^основной( сч[её]т)?$/iu.test(label)) && info?.empty
+          ? 'new-main'
+          : suggestedAccount(label, info?.accounts || []));
+      if (accounts[k] === 'new-investor') shares[k] = options.shares[k] ?? rates.get(label) ?? '';
+    }
+    return { ...options, accounts, shares };
+  }
+  function updateSheets(next: Sheet[]) {
+    setOptions((prev) => ({ ...prev, useTransferDate: false, confirmOverdue: false, confirmFunding: false }));
+    setSheets(next);
+    setError('');
+  }
+  function preview(source: Sheet[], partial = false) {
+    if (source.some((s) => questions(s).length)) {
+      setError('Уточните столбцы или выберите «Пропустить».');
+      return;
+    }
+    confirm(false);
+    setSheets(source);
+    setReport(null);
+    reviewed.current = null;
+    void execute('Сверяю суммы и договоры…', async () => {
+      const input = { ...buildRequest(source, { ...effective(source), partial }), file };
+      const result = await api.excelImport.preview(owner, input);
+      reviewed.current = input;
+      setReport(result);
+    });
+  }
+  function commit() {
+    const token = report?.token,
+      request = reviewed.current;
+    if (!token || !request || !confirmed) return;
+    void execute('Сохраняю данные…', async () => {
+      const key = remember ? await templateKey(owner, sheets) : '';
+      const batch = await api.excelImport.commit(owner, request, token);
+      if (key) saveTemplate(key, sheets);
+      setDone(batch);
+      setReport(null);
+      setSheets([]);
+      reviewed.current = null;
+    });
+  }
+  const last = done || info?.last;
+  const history = last && (
+    <section className={box + ' space-y-2'}>
+      <h3 className="flex items-center gap-2 font-semibold">
+        {done ? <CheckCircle2 className="text-emerald-500" size={20} /> : <History size={18} />}
+        {done ? 'Данные перенесены' : 'Последний импорт'}
+      </h3>
+      <p className={muted}>{new Date(last.created).toLocaleString('ru-RU')}</p>
+      <BatchDetails batch={last} />
+      {!undo ? (
+        <button className={secondary} onClick={() => setUndo(true)}>
+          <RotateCcw size={16} /> Отменить импорт
+        </button>
+      ) : (
+        <>
+          <p>
+            Отменить этот перенос и все добавленные им оплаты? Если записи уже изменили или использовали,
+            отмена будет заблокирована.
+          </p>
+          <div className="flex gap-2">
+            <button className={secondary} onClick={() => setUndo(false)}>
+              Оставить
+            </button>
+            <button
+              className={button + ' text-white bg-rose-600'}
+              onClick={() =>
+                execute('Отменяю импорт…', async () => {
+                  await api.excelImport.undo(owner, last.id);
+                  onImportSuccess();
+                })
+              }
+            >
+              Подтвердить отмену
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+  const close = done ? onImportSuccess : onClose;
+  const footer = (
+    <div className="space-y-2 text-sm">
+      {report?.token && !busy && (
+        <label className="flex items-center gap-2 py-1 font-medium text-slate-800 dark:text-slate-100">
+          <input
+            type="checkbox"
+            className={check}
+            checked={confirmed}
+            onChange={(e) => confirm(e.target.checked)}
+          />
+          Проверил данные и суммы
+        </label>
+      )}
+      {error && (
+        <p role="alert" className="text-rose-600 dark:text-rose-400 break-words">
+          {error}
+        </p>
+      )}
+      {busy ? (
+        <div className="flex gap-2 justify-center items-center min-h-11">
+          <LoaderCircle className="animate-spin" size={18} />
+          {busy}
+        </div>
+      ) : done ? (
+        <button className={primary + ' w-full'} onClick={close}>
+          Готово
+        </button>
+      ) : report ? (
+        <div className="flex gap-2">
+          <button
+            className={secondary}
+            onClick={() => {
+              setReport(null);
+              setError('');
+              confirm(false);
+            }}
+          >
+            <ArrowLeft size={16} />
+            Назад
+          </button>
+          {report.token ? (
+            <button className={primary} disabled={!confirmed} onClick={commit}>
+              {report.partial ? 'Перенести проверенные' : 'Импортировать'}
+            </button>
+          ) : (
+            <button className={primary} onClick={() => preview(sheets)}>
+              Сверить ещё раз
+            </button>
+          )}
+        </div>
+      ) : sheets.length ? (
+        <button className={primary + ' w-full'} disabled={!info} onClick={() => preview(sheets)}>
+          Проверить данные
+        </button>
+      ) : !info && !json ? (
+        <button className={secondary} onClick={load}>
+          Повторить подключение
+        </button>
+      ) : null}
+    </div>
+  );
+  return (
+    <GlassSheet
+      title={json ? 'Импорт FinPay' : 'Импорт из Excel'}
+      subtitle={
+        json || done
+          ? undefined
+          : report
+          ? '3 из 3 · Сверка'
+          : file
+          ? '2 из 3 · Настройка'
+          : '1 из 3 · Выбор файла'
+      }
+      onClose={close}
+      fit="full"
+      confirmClose={() => !busy}
+      footer={busy || error || report || sheets.length || done || !info ? footer : undefined}
+    >
+      <div ref={top} />
+      <fieldset disabled={!!busy} className="min-w-0 space-y-3 text-sm text-slate-800 dark:text-slate-100">
+        {json ? (
+          <FinpayImport data={json} currentUserId={owner} onDone={onImportSuccess} />
+        ) : done ? (
+          history
+        ) : report ? (
+          <>
+            <ImportReview
+              p={report}
+              sheets={sheets}
+              onChange={preview}
+              onPartial={() => preview(sheets, true)}
+            />
+            {report.token && (
+              <section className={box + ' space-y-3'}>
+                <p className={muted}>
+                  Сохраним резервную копию. Существующие оплаты не изменятся. Для перенесённых договоров
+                  автонапоминания отключены. При импорте сообщения не отправятся.
+                </p>
+              </section>
+            )}
+          </>
+        ) : file ? (
+          <>
+            <div className="flex items-center gap-2">
+              <FileSpreadsheet size={19} className="shrink-0" />
+              <b className="truncate flex-1">{file}</b>
+              <button className="text-indigo-600 dark:text-indigo-400 shrink-0" onClick={reset}>
+                Сменить файл
+              </button>
+            </div>
+            {agent?.allowedRole && agent.left > 0 && (
+              <section className={box + ' space-y-2'}>
+                <button
+                  className={
+                    button + ' w-full bg-indigo-50 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300'
+                  }
+                  disabled={!agent.consent && !consent}
+                  onClick={analyze}
+                >
+                  <Sparkles size={17} />
+                  Разобрать с ИИ · 1 запрос
+                </button>
+                <p className={muted}>
+                  Агент получит только типы значений и обезличенные заголовки. Столбцы можно настроить
+                  вручную.
+                </p>
+                {!agent.consent && (
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      className={check}
+                      checked={consent}
+                      onChange={(e) => setConsent(e.target.checked)}
+                    />
+                    <span>
+                      Согласен на обработку данных агентом, в том числе трансграничную, по{' '}
+                      <a
+                        className="underline"
+                        target="_blank"
+                        rel="noreferrer"
+                        href={publicOrigin() + '/privacy'}
+                      >
+                        политике обработки данных
+                      </a>
+                    </span>
+                  </label>
+                )}
+              </section>
+            )}
+            {agent?.allowedRole && agent.left <= 0 && !note && (
+              <p className={muted}>Запросы к агенту закончились. Проверьте столбцы вручную.</p>
+            )}
+            {note && (
+              <p role="status" className={muted}>
+                {note}
+              </p>
+            )}
+            <Clarify sheets={sheets} onChange={updateSheets} />
+            <BulkFix sheets={sheets} onChange={updateSheets} />
+            <p className="font-semibold">Листы и столбцы</p>
+            {sheets.map((s, i) => (
+              <React.Fragment key={i}>
+                <ColumnMap
+                  sheet={s}
+                  onUpdate={(next) => {
+                    updateSheets(sheets.map((x, j) => (i === j ? next : x)));
+                  }}
+                />
+              </React.Fragment>
+            ))}
+            {info ? (
+              <ImportSettings
+                sheets={sheets}
+                info={info}
+                value={effective(sheets)}
+                change={(patch) => setOptions({ ...options, ...patch })}
+              />
+            ) : (
+              <button className={secondary} onClick={load}>
+                Повторить подключение
+              </button>
+            )}
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                className={check}
+                checked={remember}
+                onChange={(e) => rememberMapping(e.target.checked)}
+              />
+              Запомнить столбцы на этом устройстве
+            </label>
+            <p className={muted}>
+              Для сверки выбранные данные передаются на сервер FinUchet. Запись только после подтверждения.
+              Существующие карточки клиентов не изменятся.
+            </p>
+          </>
+        ) : (
+          <>
+            <section className={box + ' text-center space-y-3'}>
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-indigo-50 text-indigo-600 dark:bg-indigo-900/40 dark:text-indigo-300 grid place-items-center">
+                <FileSpreadsheet size={28} />
+              </div>
+              <h3 className="font-semibold text-base">Клиенты, договоры и платежи</h3>
+              <p className={muted}>Загрузите таблицу, проверьте столбцы и сверьте суммы перед переносом.</p>
+              <label className={primary + ' w-full cursor-pointer'}>
+                <FileUp size={18} />
+                Выбрать файл
+                <input
+                  aria-label="Выбрать файл"
+                  type="file"
+                  className="sr-only"
+                  accept=".xlsx,.xls,.json"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) upload(f);
+                  }}
+                />
+              </label>
+              <p className={muted}>Excel .xlsx, .xls до 15 МБ · FinPay .json</p>
+            </section>
+            {history}
+            {info && <ImportHistory owner={owner} />}
+          </>
+        )}
+      </fieldset>
+    </GlassSheet>
+  );
+}

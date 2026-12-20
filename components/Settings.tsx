@@ -11,7 +11,6 @@ import { offlineStorage } from '../services/offlineStorage';
 import { useTheme, ThemeMode } from '../src/theme/ThemeContext';
 import { isIOSApp, isDesktopShell } from '../src/platform';
 import { nativePushAvailable, isNativePushSubscribed, enableNativePush, disableNativePush } from '../src/nativePush';
-import { appAlert } from '../src/dialogs';
 
 // 🔹 Тянут xlsx — грузим только когда реально открыли импорт/экспорт
 const DataImport = lazy(() => import('./DataImport'));
@@ -990,7 +989,7 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
                       </svg>
                   </div>
                   <span className="text-sm">Импорт из Excel</span>
-                  <span className="text-[10px] font-normal text-indigo-600/70 dark:text-indigo-400/70">Клиенты, продажи, платежи</span>
+                  <span className="text-[10px] font-normal text-indigo-600/70 dark:text-indigo-400/70">Сверка данных и помощь ИИ</span>
               </button>
           </div>
 
@@ -1259,12 +1258,8 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
           <DataImport
               onClose={() => setShowImportModal(false)}
               onImportSuccess={() => {
-                  setTimeout(async () => {
-                      setShowImportModal(false);
-                      // Ждём закрытия окна: без await перезагрузка снесла бы его сразу
-                      await appAlert({ title: 'Данные импортированы', message: 'Страница будет перезагружена.' });
-                      window.location.reload();
-                  }, 5000);
+                  setShowImportModal(false);
+                  window.location.reload();
               }}
               currentUserId={currentUserId}
           />

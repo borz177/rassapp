@@ -12,6 +12,7 @@ function buildReminderPlans(sales, customers, settings, at = Date.now()) {
   const customerReminders = {};
 
   for (const sale of sales) {
+    if (sale.importInfo?.source === 'EXCEL' && sale.importInfo.historical === true) continue;
     if (sale.status !== 'ACTIVE' && sale.status !== 'DRAFT') continue;
     if (!sale.paymentPlan || sale.paymentPlan.length === 0) continue;
 

@@ -766,6 +766,11 @@ export interface Sale {
    * договор без истории расходов от несохранившегося закупа. */
   importInfo?: {
     source: 'EXCEL' | 'FINPAY';
+    historical?: boolean;
+    opening?: boolean;
+    openingAsOf?: string;
+    usedTransferDate?: boolean;
+    ref?: string;
     importedAt: string;
     purchaseMode: 'WITH_EXPENSE' | 'WITHOUT_EXPENSE' | 'UNKNOWN';
   };

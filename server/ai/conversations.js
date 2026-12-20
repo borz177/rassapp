@@ -27,7 +27,7 @@ const createConversations = pool => {
     return (await pool.query(`INSERT INTO ai_threads(user_id,id) VALUES($1,$2)
       ON CONFLICT(user_id) DO UPDATE SET user_id=EXCLUDED.user_id RETURNING id`, [userId, randomUUID()])).rows[0].id;
   };
-  const rows = async (userId, threadId) => (await pool.query(`SELECT * FROM (SELECT * FROM ai_turns WHERE user_id=$1 AND thread_id=$2 ORDER BY created_at DESC LIMIT 40) t ORDER BY created_at`, [userId,threadId])).rows.map(row=>({...row,question:privateDraft.maskText(row.question),result:privateDraft.restore(userId,threadId,row.id,row.result)}));
+  const rows = async (userId, threadId) => (await pool.query(`SELECT * FROM (SELECT * FROM ai_turns WHERE user_id=$1 AND thread_id=$2 AND channel<>'excel_mapping' ORDER BY created_at DESC LIMIT 40) t ORDER BY created_at`, [userId,threadId])).rows.map(row=>({...row,question:privateDraft.maskText(row.question),result:privateDraft.restore(userId,threadId,row.id,row.result)}));
   const history = async (userId, threadId) => {
     const finished = (await rows(userId,threadId)).filter(r => ['done','failed'].includes(r.status) && r.result?.watchlistRequest !== true);
     const past = finished.filter(r => r.status === 'done');
@@ -221,7 +221,7 @@ const createConversations = pool => {
         await claim.query('COMMIT');
       } catch (e) { await claim.query('ROLLBACK'); if (e.code === '23505') throw Object.assign(new Error('Предыдущий запрос ещё выполняется. Дождитесь ответа.'), { status: 409, code: 'AI_BUSY' }); throw e; }
       finally { claim.release(); }
-      const past = await history(args.userId,threadId);
+      const past = args.channel==='excel_mapping' ? [] : await history(args.userId,threadId);
       try {
         const media = args.images?.length ? args.images : args.image ? [args.image] : [];
         const deadline = AbortSignal.timeout(180000);
@@ -291,7 +291,7 @@ const createConversations = pool => {
   const task = async (userId, id) => {
     await ready();
     const row = (await pool.query(`SELECT id,question,status,step,plan,result FROM ai_turns WHERE user_id=$1
-      AND ($2::text IS NULL OR id=$2) AND id<>$3 AND result->>'watchlistRequest' IS DISTINCT FROM 'true'
+      AND ($2::text IS NULL OR id=$2) AND id<>$3 AND channel<>'excel_mapping' AND result->>'watchlistRequest' IS DISTINCT FROM 'true'
       ORDER BY created_at DESC LIMIT 1`,[userId,id || null,turnContext.getStore()?.id || ''])).rows[0];
     if (!row) return { found: false };
     const actions = (await pool.query(`SELECT id,status,result,payload->>'summary' AS summary FROM ai_actions WHERE user_id=$1 AND payload->>'turnId'=$2 ORDER BY created_at`,[userId,row.id])).rows;
