@@ -3,7 +3,7 @@ import { ArrowUpRight, ChevronLeft, ChevronRight, Plus, RefreshCw, SlidersHorizo
 import type { Account, Customer, Expense, Investor, PoolMonthReport, Sale } from '../types';
 import type { MoneyActionContext } from '../src/poolMoneyForms';
 import { usePoolPayoutSnapshot } from '../src/hooks/usePoolPayoutSnapshot';
-import { filters, ownerHistory, ownerMonth, ownerSummary, roundMoney, type OwnerFilter } from '../src/poolOwner';
+import { filters, ownerHistory, ownerMonth, ownerPayoutArchive, ownerSummary, roundMoney, type OwnerFilter } from '../src/poolOwner';
 import { formatCurrency } from '../src/utils';
 import {
   poolAllocationDetails,
@@ -174,6 +174,8 @@ export default function PoolOwnerPage({
     [history, data, member, sales, expenses, customers]
   );
   const visible = filter === 'all' ? rows : rows.filter((r) => r.kind === filter);
+  const archive = history && member && data && (filter === 'all' || filter === 'payout')
+    ? ownerPayoutArchive(data.account, member) : null;
   const money = (amount: number) => formatCurrency(roundMoney(amount), !!showCents) + ' ₽';
   const context = { accountId: account.id, investorId: investor.id };
   const report = data?.reports.find((r) => r.month === month);
@@ -226,8 +228,23 @@ export default function PoolOwnerPage({
               </button>
             ))}
           </div>
-          <div className={card + ' divide-y divide-slate-100 dark:divide-slate-700'}>
-            {!visible.length && <p className={muted}>Операций пока нет</p>}
+          {archive && (
+            <details className={card}>
+              <summary className="cursor-pointer text-sm font-semibold">
+                Выплаты из Excel <span className="ml-1 inline-block tabular-nums">{money(archive.total)}</span>
+              </summary>
+              <p className={muted + ' mt-2'}>Учтены в капитале при переносе. Касса не меняется.</p>
+              <ul className="mt-3 space-y-2">
+                {archive.months.map((row) => (
+                  <li key={row.month}>
+                    <MoneyRow label={monthLabel(row.month)} value={money(row.amount)} />
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          <div hidden={!!archive && !visible.length} className={card + ' divide-y divide-slate-100 dark:divide-slate-700'}>
+            {!visible.length && !archive && <p className={muted}>Операций пока нет</p>}
             {visible.slice(0, count).map((row) => (
               <button
                 key={row.id}

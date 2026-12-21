@@ -50,7 +50,7 @@ function checkInput(input) {
   let payments = 0;
   for (const row of input.rows) {
     if (
-      !valid(row, ['role', 'sheet', 'line', 'months', 'values', 'group']) ||
+      !valid(row, ['role', 'sheet', 'line', 'months', 'values', 'group', 'calendar']) ||
       typeof row.role !== 'string' ||
       !Number.isInteger(row.sheet) ||
       !Number.isInteger(row.line) ||
@@ -61,6 +61,25 @@ function checkInput(input) {
       !Object.values(row.values).every(scalar) ||
       !Array.isArray(row.months) ||
       row.months.length > 200 ||
+      (Object.hasOwn(row, 'calendar') &&
+        (row.role !== 'sales' ||
+          !Array.isArray(row.calendar) ||
+          row.calendar.length > 12 ||
+          row.months.length ||
+          (payments += row.calendar.length) > 150000 ||
+          row.calendar.some(
+            (m) =>
+              !valid(m, ['month', 'due', 'amount', 'actual']) ||
+              !Number.isInteger(m.month) ||
+              m.month < 1 ||
+              m.month > 12 ||
+              typeof m.due !== 'string' ||
+              m.due.length > 80 ||
+              typeof m.actual !== 'string' ||
+              m.actual.length > 80 ||
+              !scalar(m.amount) ||
+              String(m.amount).length > 80
+          ))) ||
       (payments += row.months.length) > 150000 ||
       row.months.some((m) => !valid(m, ['amount', 'date']) || !scalar(m.amount) || !scalar(m.date))
     )

@@ -179,6 +179,11 @@ export interface Investor {
   // Список периодов инвестирования (при повторных входах в пул).
   // Если задан — перекрывает joinedDate/leftPoolDate/initialAmount для расчётов.
   investmentPeriods?: InvestmentPeriod[];
+  /** Выплаты из Excel уже учтены в остатках капитала. Только для истории владельца. */
+  ownerPayoutArchive?: {
+    accountId: string;
+    months: { month: string; amount: number }[];
+  };
   /**
    * «Это я»: владелец кассы вложил в неё свои деньги и завёл себя инвестором.
    * Только для показа — его прибыль с вложений и доля менеджера (за управление

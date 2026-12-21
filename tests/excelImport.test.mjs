@@ -8,7 +8,8 @@ import { guess, asDate } from '../shared/excelColumns.js';
 import planner from '../server/excelImport/plan.js';
 const bundle = await build({
   stdin: {
-    contents: "export * from './src/excelWorkbook.ts';export * from './src/excelImport.ts';",
+    contents:
+      "export * from './src/excelWorkbook.ts';export * from './src/excelImport.ts';export * from './src/excelCalendar.ts';",
     resolveDir: process.cwd(),
   },
   bundle: true,
@@ -31,6 +32,8 @@ const {
   buildRequest,
   accountLabels,
   changeHeader,
+  monthEndFixes,
+  fixMonthEnds,
 } = mod.exports;
 const book = (table, bookType = 'xlsx') => {
   const wb = XLSX.utils.book_new();
@@ -39,7 +42,7 @@ const book = (table, bookType = 'xlsx') => {
 };
 const unpack = ({ base64 }) => readWorkbook(Uint8Array.from(Buffer.from(base64, 'base64')).buffer);
 const options = { mode: 'contracts', accounts: { 'account:': 'main' } };
-const plan = async (sheets) =>
+const plan = async (sheets, settings = options) =>
   planner.planImport({
     userId: 'owner',
     items: [{ type: 'accounts', data: { id: 'main', type: 'MAIN', name: 'Основной' } }],
@@ -47,8 +50,144 @@ const plan = async (sheets) =>
     batch: 'test',
     at: '2025-01-01T10:00:00Z',
     today: '2025-01-01',
-    input: buildRequest(sheets, options),
+    input: buildRequest(sheets, settings),
   });
+
+function calendarBook(extra = {}) {
+  const wb = XLSX.utils.book_new();
+  const months = 'Январь Февраль Март Апрель Май Июнь Июль Август Сентябрь Октябрь Ноябрь Декабрь'
+    .split(' ')
+    .map((name, i) => name + ' (' + (i + 1) + ')');
+  const headers = [
+    '№ Клиента',
+    'Дата оформления',
+    'ФИО',
+    'Серия и номер паспорта',
+    'Адрес регистрации',
+    'Номер телефона',
+    'Товар',
+    'Магазин',
+    'Куплен за',
+    'Продал за',
+    'Доход',
+    'Первая оплата',
+    'Ежемесячная оплата',
+    'Количество месяцев',
+    ...months,
+    'Первый взнос',
+    ...months.map((s) => 'За ' + s.toLowerCase()),
+    'Остаток',
+    'Итого оплачено',
+    'Сумма инвестиции',
+  ];
+  const row = Array(headers.length).fill('');
+  Object.assign(row, {
+    0: 12,
+    1: '01.11.2024',
+    2: 'Тест Клиент',
+    4: 'Адрес',
+    5: '79000000011',
+    6: 'Телефон',
+    7: 'Магазин',
+    8: 8000,
+    9: 11000,
+    12: 3000,
+    13: 3,
+    14: '30.01.2025',
+    15: '30.02.2025',
+    25: '30.12.2024',
+    26: 2000,
+    27: 500,
+    38: 3100,
+    39: 5400,
+    40: 5600,
+    41: 999999,
+    ...extra,
+  });
+  const summary = XLSX.utils.aoa_to_sheet([
+    ['Отчет'],
+    ['Расход', 'Доход', 'Остаток', 'Итого оплачено'],
+    [1, 2, 3, 4],
+  ]);
+  summary['!ref'] = 'A1:JZ17';
+  XLSX.utils.book_append_sheet(wb, summary, 'Отчет');
+  const ws = XLSX.utils.aoa_to_sheet([['', '', '', '', '', '', 'ИНФОРМАЦИЯ О ТОВАРЕ'], headers, row]);
+  ws['!ref'] = 'A1:LZ3000';
+  ws.AN3000 = { t: 'n', f: 'J3000-SUM(AA3000:AM3000)', v: 0 };
+  ws.AO3000 = { t: 'n', f: 'SUM(AA3000:AM3000)', v: 0 };
+  XLSX.utils.book_append_sheet(wb, ws, 'Инвестиции');
+  const copy = XLSX.utils.aoa_to_sheet([
+    ['Накладная'],
+    ['ФИО', 'Оплата за январь (1)', 'Итого оплачено'],
+    ['Тест Клиент'],
+  ]);
+  copy.A3.f = 'Инвестиции!C3';
+  XLSX.utils.book_append_sheet(wb, copy, 'Накладная');
+  return readWorkbook(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }));
+}
+
+test('Excel · два календарных блока, пустое форматирование и копия накладной', async () => {
+  const original = calendarBook();
+  assert.deepEqual(
+    original.map((s) => s.role),
+    ['skip', 'sales', 'skip']
+  );
+  assert.equal(original[1].rows.length, 3);
+  assert.equal(original[1].calendar.length, 12);
+  assert.deepEqual(structure(original), [[], [], []]);
+  assert.throws(() => buildRequest(original, options), /Подтвердите/);
+  const fixes = monthEndFixes(original);
+  assert.equal(fixes.length, 1);
+  assert.equal(fixes[0].to, '2025-02-28');
+  const sheets = fixMonthEnds(original, fixes);
+  assert.equal(original[1].rows[2].values[15], '30.02.2025');
+  const opts = { ...options, monthly: true };
+  assert.match((await plan(sheets, opts)).preview.issues[0].message, /фактическую дату/);
+  sheets[1].rows[2].actual = { 1: '2024-12-31' };
+  const { preview, records } = await plan(sheets, opts);
+  assert.deepEqual(preview.issues, []);
+  assert.equal(preview.summary.remaining, 5400);
+  assert.equal(preview.summary.received, 3600);
+  assert.equal(preview.summary.cash, 5600);
+  assert.equal(preview.summary.sales, 1);
+  assert.equal(preview.summary.investors, 0);
+  const sale = records.find((r) => r.type === 'sales').data;
+  assert.equal(sale.buyPrice, 8000);
+  assert.equal(sale.startDate.slice(0, 10), '2024-11-01');
+  assert.deepEqual(
+    sale.paymentPlan.map((p) => [p.date.slice(0, 10), p.amount, p.isRealPayment]),
+    [
+      ['2024-12-30', 3000, false],
+      ['2025-01-30', 3000, false],
+      ['2025-02-28', 3000, false],
+      ['2024-12-30', 3100, true],
+      ['2024-12-31', 500, true],
+    ]
+  );
+  const balance = await plan(sheets, { ...options, mode: 'balance', asOf: '2025-01-01' });
+  assert.deepEqual(balance.preview.issues, []);
+  assert.equal(balance.preview.summary.cash, 0);
+  assert.deepEqual(
+    balance.records.find((r) => r.type === 'sales').data.paymentPlan.map((p) => p.amount),
+    [2400, 3000]
+  );
+});
+
+test('Excel · календарь не скрывает пропуски графика, ошибки сумм и заполненные дальние столбцы', async () => {
+  for (const [extra, expected] of [
+    [{ 15: '30.02.2025' }, /дату по графику/],
+    [{ 13: 4 }, /сроком/],
+    [{ 15: '28.02.2026' }, /пропущен месяц/],
+    [{ 39: 5401 }, /Остаток/],
+    [{ 40: 5601 }, /Оплаты без взноса/],
+    [{ 14: '' }, /фактическую дату|сроком/],
+  ]) {
+    const sheets = calendarBook({ 15: '28.02.2025', 27: '', 38: 3600, ...extra });
+    const result = await plan(sheets, { ...options, monthly: true });
+    assert.match(result.preview.issues[0].message, expected);
+  }
+  assert.throws(() => readWorkbook(book([['Клиент', ...Array(199).fill(''), 'Сумма']])), /лишние/);
+});
 test('Excel · актуальная выгрузка FinUchet, повторное чтение с графиком и без него', async () => {
   const data = {
     customers: [{ id: 'c', name: 'Тестовый клиент', phone: '79000000011' }],

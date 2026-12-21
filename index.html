@@ -3,8 +3,9 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0, viewport-fit=cover" />
-    <!-- Цвет системной полосы = фон страницы: сплошной шапки нет, наверху
-         только плавающие пузыри. Дальше тег переставляет App.tsx при смене темы. -->
+    <!-- В настольном веб-приложении заголовок окна продолжает боковое меню.
+         Первый подходящий цвет имеет приоритет. Остальным — фон страницы. -->
+    <meta name="theme-color" media="(display-mode: standalone) and (min-width: 48rem) and (pointer: fine)" content="#0f172a" />
     <meta name="theme-color" content="#f8fafc" />
     <meta name="description" content="Manage installments with AI" />
 
@@ -15,7 +16,7 @@
           var isDark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
           if (isDark) {
             document.documentElement.classList.add('dark');
-            document.querySelector('meta[name="theme-color"]').setAttribute('content', '#0f172a');
+            document.querySelector('meta[name="theme-color"]:not([media])').setAttribute('content', '#0f172a');
           }
         } catch (e) {}
         // Приложение для Mac (Electron): парящие панели над размытым окном

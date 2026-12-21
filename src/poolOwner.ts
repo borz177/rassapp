@@ -1,9 +1,28 @@
-import type { Customer, Expense, Investor, PoolMonthReport, Sale } from '../types';
+import type { Account, Customer, Expense, Investor, PoolMonthReport, Sale } from '../types';
 import { getCapitalShares, getInvestorAmountAt, isPoolMemberActiveAt, poolTime } from '../shared/profit.js';
 import { cashProfitLedgers } from './cashProfitLedger';
 import { payoutAvailability, type PoolPayoutSnapshot } from './payoutAvailability';
 
 export const roundMoney = (n: number) => Math.round(n * 100) / 100;
+
+// Архив хранится отдельно от операций кассы. В книге указан месяц без даты выплаты.
+export function ownerPayoutArchive(account: Account, investor: Investor) {
+  const archive = investor.ownerPayoutArchive;
+  if (!investor.isOwner || !archive || archive.accountId !== account.id ||
+      investor.userId !== account.userId || !account.poolMemberIds?.includes(investor.id) ||
+      !Array.isArray(archive.months) || !archive.months.length) return null;
+  const seen = new Set<string>();
+  let cents = 0;
+  for (const row of archive.months) {
+    if (!row || typeof row.month !== 'string' || !/^20\d\d-(0[1-9]|1[0-2])$/.test(row.month) ||
+        seen.has(row.month) || !Number.isFinite(row.amount) || row.amount <= 0 ||
+        roundMoney(row.amount) !== row.amount) return null;
+    seen.add(row.month);
+    cents += Math.round(row.amount * 100);
+    if (!Number.isSafeInteger(cents)) return null;
+  }
+  return { total: cents / 100, months: [...archive.months].sort((a, b) => b.month.localeCompare(a.month)) };
+}
 
 export function ownerSummary(pool: PoolPayoutSnapshot, investor: Investor, now = Date.now()) {
   const personal = pool.balances.investors[investor.id],

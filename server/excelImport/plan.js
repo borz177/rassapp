@@ -62,6 +62,90 @@ const fields = () => import('../../shared/excelColumns.js');
 const schedule = () => import('../../shared/salePlan.js');
 const refKey = (v) => key(txt(v, 80));
 const byType = (items, type) => items.filter((i) => i.type === type).map((i) => i.data);
+const monthFormat = new Intl.DateTimeFormat('ru', { month: 'long', timeZone: 'UTC' });
+
+// Горизонтальная ведомость. План строится только из дат, поступления —
+// только из непустых сумм. Проверяем каждую строку до записи и при подтверждении.
+function monthlyCalendar(row, options, start, today, asDate) {
+  const { values: v, calendar } = row;
+  const balance = options.mode === 'balance';
+  if (!balance && options.monthly !== true) fail('Подтвердите перенос оплат по датам графика.');
+  if (
+    !Array.isArray(calendar) ||
+    calendar.length > 12 ||
+    row.months.length ||
+    present(v.amount) ||
+    present(v.date)
+  )
+    fail('Оставьте один источник помесячных оплат.');
+  const seen = new Set(),
+    slots = [],
+    payments = [];
+  let covered = 0;
+  const missingDates = [];
+  for (const cell of calendar) {
+    const { month, due, actual } = cell;
+    if (!Number.isInteger(month) || month < 1 || month > 12 || seen.has(month))
+      fail('Проверьте повторяющиеся месяцы в графике.');
+    seen.add(month);
+    const amount = present(cell.amount) ? cents(cell.amount, 'Оплата за месяц ' + month) : 0;
+    covered += amount;
+    const day = asDate(due);
+    if (due) {
+      if (!day || Number(day.slice(5, 7)) !== month || day < start)
+        fail('Проверьте дату по графику за месяц ' + month + '.');
+      slots.push({ row, day, amount: 0 });
+    }
+    if (actual && !amount) fail('Указана дата поступления без суммы.');
+    if (!amount || balance) continue;
+    const paidOn = actual ? asDate(actual) : day;
+    if (!paidOn || paidOn > today || paidOn < start) {
+      missingDates.push(monthFormat.format(Date.UTC(2000, month - 1)));
+      continue;
+    }
+    payments.push({ date: paidOn, amount: money(amount), bySchedule: !actual });
+  }
+  slots.sort((a, b) => a.day.localeCompare(b.day));
+  if (!slots.length || !/^\d{1,2}$/.test(String(v.term)) || slots.length !== Number(v.term))
+    fail(
+      'Число дат в графике (' +
+        slots.length +
+        ') не совпадает со сроком. Проверьте лишние или пропущенные даты.'
+    );
+  for (let i = 1; i < slots.length; i++) {
+    if (plusMonths(slots[i - 1].day, 1).slice(0, 7) !== slots[i].day.slice(0, 7))
+      fail('В графике пропущен месяц. Проверьте год и даты по порядку.');
+  }
+  if (missingDates.length)
+    fail(
+      'Укажите фактическую дату поступления за ' +
+        missingDates.join(', ') +
+        '. Выберите день от оформления до сегодня.'
+    );
+  const total = cents(v.total, 'Цена рассрочки');
+  const down = present(v.down) ? cents(v.down, 'Первый взнос') : 0;
+  const monthly = cents(v.monthlyDue, 'Ежемесячный платёж');
+  const last = total - down - monthly * (slots.length - 1);
+  if (!monthly || last <= 0 || monthly > total - down)
+    fail('Сверьте срок, взнос и ежемесячный платёж. На последний месяц не остаётся суммы.');
+  slots.forEach((p, i) => {
+    p.amount = i === slots.length - 1 ? last : monthly;
+  });
+  if (!balance) return { slots, payments };
+
+  // При переносе только долгов погашаем первые сроки по очереди, включая
+  // частичную оплату. В кассу и историю платежей эти суммы не добавляются.
+  if (present(v.paid) && cents(v.paid, 'Итого оплачено') !== covered + down)
+    fail('Сумма по месяцам и взнос расходятся с «Итого оплачено».');
+  if (total - down - covered !== cents(v.debt, 'Остаток долга'))
+    fail('Остаток расходится с ценой, взносом и оплатами по месяцам.');
+  for (const slot of slots) {
+    const paid = Math.min(slot.amount, covered);
+    covered -= paid;
+    slot.amount -= paid;
+  }
+  return { slots: slots.filter((p) => p.amount > 0), payments };
+}
 function accountsFor(items, locked = []) {
   const investors = new Map(byType(items, 'investors').map((i) => [i.id, i]));
   return byType(items, 'accounts')
@@ -449,6 +533,8 @@ async function calculate({
   for (const row of sales)
     step(row, () => {
       const v = row.values;
+      const calendar =
+        row.calendar && monthlyCalendar(row, o, date(v.start, 'Дата оформления'), today, asDate);
       if (balance && cents(v.debt, 'Остаток долга') === 0) {
         settled++;
         return;
@@ -470,7 +556,8 @@ async function calculate({
       const buy = balance ? total : cents(v.purchase, 'Цена закупа');
       const down = balance || !present(v.down) ? 0 : cents(v.down, 'Первый взнос');
       if (down > total) fail('Первый взнос превышает цену.');
-      const custom = ref ? schedules.get(ref) : null;
+      if (calendar && ref && schedules.has(ref)) fail('Выберите один источник графика.');
+      const custom = calendar?.slots || (ref ? schedules.get(ref) : null);
       const rawDuration = balance ? v.left : v.term;
       const duration = present(rawDuration)
         ? rawDuration
@@ -545,6 +632,7 @@ async function calculate({
       const deal = {
         old,
         custom,
+        calendar,
         funding,
         breakdown,
         row,
@@ -582,7 +670,7 @@ async function calculate({
     const k = day + '_' + amount;
     if (d.unique.has(k)) fail('Две одинаковые оплаты в один день. Проверьте возможный дубль.');
     d.unique.add(k);
-    d.entries.push({ amount, day });
+    d.entries.push({ amount, day, bySchedule: v.bySchedule === true });
   }
   for (const row of paymentRows)
     step(row, () => {
@@ -636,11 +724,12 @@ async function calculate({
       const { row, c, product, ref, start, first, total, buy, down, term, acc, entries } = d;
       const v = row.values;
       if (!balance) {
-        if (row.months.length && o.monthly !== true)
+        const months = d.calendar?.payments || row.months;
+        if (months.length && o.monthly !== true)
           fail('Подтвердите, что в столбцах по датам указаны реальные оплаты.');
-        if (row.months.length && entries.length)
+        if ((months.length || d.calendar) && entries.length)
           fail('Оплаты есть и в строке, и на другом листе. Выберите один источник.');
-        for (const m of row.months) {
+        for (const m of months) {
           if (!m || typeof m !== 'object') fail('Проверьте столбцы оплат.');
           if (cents(m.amount, 'Оплата за дату') > 0) payment(d, m);
         }
@@ -654,9 +743,9 @@ async function calculate({
       const remaining = total - down - received;
       const fromFile = present(v.debt) ? cents(v.debt, 'Остаток долга') : null;
       const paid = present(v.paid) && !balance ? cents(v.paid, 'Всего оплачено') : null;
-      if (paid !== null && down && !['yes', 'no'].includes(o.paidIncludes))
+      if (paid !== null && down && !d.calendar && !['yes', 'no'].includes(o.paidIncludes))
         fail('Уточните, входит ли первый взнос в «Всего оплачено».');
-      const net = paid === null ? null : paid - (o.paidIncludes === 'yes' ? down : 0);
+      const net = paid === null ? null : paid - (d.calendar || o.paidIncludes === 'yes' ? down : 0);
       if (!balance && net !== null && net !== received)
         issue(
           row,
@@ -694,6 +783,7 @@ async function calculate({
       if (
         present(v.monthlyDue) &&
         d.custom &&
+        !d.calendar &&
         d.custom.slice(0, -1).some((p) => p.amount !== cents(v.monthlyDue, 'Ежемесячный платёж'))
       )
         fail('Ежемесячный платёж расходится с графиком.');
@@ -721,7 +811,7 @@ async function calculate({
           isRealPayment: true,
           recordedByUserId: userId,
           importedAt: at,
-          note: 'Импорт из Excel',
+          note: p.bySchedule ? 'Импорт из Excel · дата по графику' : 'Импорт из Excel',
         });
       const expense = !balance && o.purchase === true && buy > 0;
       let guarantor = txt(v.guarantor, 250),

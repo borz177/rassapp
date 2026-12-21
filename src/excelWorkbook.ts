@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import { guess, asDate, normalize, isSummary } from '../shared/excelColumns.js';
 import type { Sheet } from './excelImport';
+import { calendarLayout } from './excelCalendar';
 
 export function readWorkbook(buffer: ArrayBuffer): Sheet[] {
   const view = new DataView(buffer);
@@ -38,12 +39,27 @@ export function readWorkbook(buffer: ArrayBuffer): Sheet[] {
     const s = book.Sheets[name];
     if (!s?.['!ref']) continue;
     const range = XLSX.utils.decode_range(s['!fullref'] || s['!ref']);
-    if (range.e.r > 24999 || range.e.c > 199 || (cells += (range.e.r + 1) * (range.e.c + 1)) > 800000)
+    // Excel включает в !ref и пустые оформленные столбцы. Ограничения
+    // применяем к реальным данным, не обрезая ни одной заполненной ячейки.
+    let width = 0;
+    for (const address of Object.keys(s)) {
+      if (address.startsWith('!')) continue;
+      const cell = s[address];
+      if (!cell.f && (cell.v == null || cell.v === '') && cell.t !== 'e') continue;
+      const { c, r } = XLSX.utils.decode_cell(address);
+      width = Math.max(width, c + 1);
+      range.s.r = Math.min(range.s.r, r);
+      range.e.r = Math.max(range.e.r, r);
+    }
+    if (range.e.r > 24999 || width > 200 || (cells += (range.e.r + 1) * width) > 800000)
       throw Error('Уберите лишние строки и столбцы или разделите книгу.');
+    if (!width) continue;
     const rows: Sheet['rows'] = [];
+    const formulaOnly = new Set<number>();
     for (let r = range.s.r; r <= range.e.r; r++) {
       const values: (string | number)[] = [];
-      for (let c = 0; c <= range.e.c; c++) {
+      let allFormulas = true;
+      for (let c = 0; c < width; c++) {
         const cell = s[XLSX.utils.encode_cell({ r, c })];
         let value = cell?.v ?? '';
         if (cell?.t === 'e' || (cell?.f && cell.v == null)) value = '#ОШИБКА!';
@@ -57,8 +73,10 @@ export function readWorkbook(buffer: ArrayBuffer): Sheet[] {
         else if (typeof value !== 'number') value = String(value).trim();
         if (typeof value === 'string' && value.length > 4000)
           throw Error(`Слишком длинный текст в строке ${r + 1}.`);
+        if (value !== '' && !cell?.f) allFormulas = false;
         values.push(value);
       }
+      if (allFormulas) formulaOnly.add(r + 1);
       if (values.some((v) => v !== '')) rows.push({ line: r + 1, values });
     }
     if (!rows.length) continue;
@@ -88,24 +106,73 @@ export function readWorkbook(buffer: ArrayBuffer): Sheet[] {
         }
       }
     }
+    const layouts = rows.slice(0, 30).map((r) => calendarLayout(r.values));
+    const header = layouts.findIndex(Boolean);
+    const calendar = layouts[header];
+    const headings = rows[1]?.values.map(normalize) || [];
+    const summary =
+      normalize(name) === 'отчет' && headings.slice(0, 4).join('|') === 'расход|доход|остаток|итого оплачено';
+    const mirror =
+      normalize(name) === 'накладная' &&
+      headings.includes('фио') &&
+      headings.includes('оплата за январь 1') &&
+      headings.includes('итого оплачено') &&
+      rows.slice(2).every((r) => formulaOnly.has(r.line));
+    const base = {
+      name,
+      sourceName: name,
+      sheetNumber: index + 1,
+      hidden,
+      date1904: !!book.Workbook?.WBProps?.date1904,
+    };
+    if (calendar) {
+      // Заготовленные формулы дохода, остатка и итога ниже последнего договора.
+      const titles = rows[header].values.map(normalize);
+      const data = rows.filter(
+        (r, i) =>
+          i <= header ||
+          !formulaOnly.has(r.line) ||
+          r.values.some(
+            (v, j) => v !== '' && (v !== 0 || !['доход', 'остаток', 'итого оплачено'].includes(titles[j]))
+          )
+      );
+      sheets.push({
+        ...base,
+        ...calendar,
+        role: hidden ? 'skip' : 'sales',
+        rows: data,
+        header,
+        omitted: rows.length - data.length,
+      });
+      continue;
+    }
+    if (summary || mirror) {
+      sheets.push({
+        ...base,
+        role: 'skip',
+        header: 1,
+        fields: headings.map(() => 'skip'),
+        auxiliary: summary ? 'Сводный отчёт' : 'Копия по формулам',
+        rows: rows.slice(0, 2),
+      });
+      continue;
+    }
     const parts = splitTables(rows, merged, name);
     if (parts.length + sheets.length > 200) throw Error('Слишком много таблиц. Разделите книгу.');
     for (const [part, n] of parts.map((p, i) => [p, i] as const)) {
       const { role, fields } = guess(part.rows[part.header].values);
       sheets.push({
         ...part,
+        ...base,
         name: parts.length === 1 ? name : name + ' · ' + (n + 1),
-        sourceName: name,
-        sheetNumber: index + 1,
         part: parts.length > 1 ? n + 1 : undefined,
-        hidden,
-        date1904: !!book.Workbook?.WBProps?.date1904,
         role: hidden ? 'skip' : (role as Sheet['role']),
         fields,
       });
     }
   }
   if (!sheets.length) throw Error('В книге нет заполненных листов.');
+  if (sheets.length > 200) throw Error('Слишком много таблиц. Разделите книгу.');
   return sheets;
 }
 

@@ -1142,6 +1142,23 @@ input, textarea, [contenteditable] {
 
 
 }
+/* Установленное веб-приложение с боковым меню. Цвет подложки совпадает
+   с системной строкой окна (theme-color в index.html). */
+@media (display-mode: standalone) and (min-width: 48rem) and (pointer: fine) {
+  html:not(.dark):has(.shell-root),
+  html:not(.dark) body:has(.shell-root),
+  html:not(.dark) .shell-root {
+    background-color: var(--color-slate-900);
+  }
+  html:not(.dark) .shell-main { min-height: 100vh; }
+  html:not(.dark) :is(.shell-main, .page-push-layer:not(.page-push-standalone)) {
+    border-top-left-radius: 20px;
+  }
+  .shell-sidebar-head h1 {
+    font-size: 19px;
+  }
+}
+
 /* ── Приложение для Mac: парящие панели ───────────────────────────────────────
    Класс .shell-floating ставит index.html, когда страница открыта в приложении
    для Mac (preload.js → window.finuchetShell.floating). Окно там полупрозрачное

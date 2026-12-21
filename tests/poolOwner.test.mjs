@@ -9,7 +9,7 @@ const bundle = await build({
   write: false,
   logLevel: 'silent',
 });
-const { ownerSummary, ownerHistory, ownerMonth } = await import(
+const { ownerSummary, ownerHistory, ownerMonth, ownerPayoutArchive } = await import(
   'data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64')
 );
 const day = '2025-05-10';
@@ -71,6 +71,22 @@ const pool = {
     manager: { earned: 300, paid: 20, reinvested: 70, available: 210, pending: 0 },
   },
 };
+test('архив выплат показывается только в своём пуле и не создаёт повторных операций', () => {
+  const months = [{ month: '2025-03', amount: 10.15 }, { month: '2025-04', amount: 25.20 }];
+  const saved = { ...owner, ownerPayoutArchive: { accountId: account.id, months } };
+  const snapshot = { ...pool, investors: [saved, other] };
+  assert.deepEqual(ownerPayoutArchive(account, saved), { total: 35.35, months: [months[1], months[0]] });
+  assert.equal(months[0].month, '2025-03');
+  assert.equal(ownerPayoutArchive({ ...account, id: 'other' }, saved), null);
+  assert.equal(ownerPayoutArchive(account, { ...saved, userId: 'other' }), null);
+  assert.equal(ownerPayoutArchive(account, { ...saved, isOwner: false }), null);
+  for (const bad of [months[0], { month: '2025-13', amount: 50 }, { month: '2025-06', amount: -1 }]) {
+    assert.equal(ownerPayoutArchive(account, { ...saved, ownerPayoutArchive: { accountId: account.id, months: [...months, bad] } }), null);
+  }
+  assert.deepEqual(ownerSummary(snapshot, saved), ownerSummary(pool, owner));
+  assert.deepEqual(ownerHistory(snapshot, saved, [], [], []), ownerHistory(pool, owner, [], [], []));
+});
+
 test('обзор владельца разделяет начисления, остаток и ограниченную кассой выплату', () => {
   assert.deepEqual(ownerSummary(pool, owner), {
     capital: 1050,

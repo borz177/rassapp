@@ -3,6 +3,7 @@ import {customerPaymentSchedule} from '../shared/customerPortal.js';
 import {canManageCustomerPortal,customerPortalPlanAllowed} from '../shared/customerPortalAccess.js';
 import {isIOSApp} from '../src/platform';
 import GuarantorCard from './GuarantorCard';
+import SupplierPaymentCard from './SupplierPaymentCard';
 import CopyablePhone from './CopyablePhone';
 import { isContractSigningEnabled } from '../shared/contractSigning.js';
 import React, { useState, useMemo, useEffect, useRef, lazy, Suspense } from 'react';
@@ -83,7 +84,6 @@ const CustomerDetails: React.FC<CustomerDetailsProps> = ({
     onDeleteSale, onEditSale, onSaveGuarantor, contractTemplatesAllowed, onOpenTariffs, customerRecords=[],onAddCustomerRecord,onDeleteCustomerRecord,
     retailSales = [], onInitiateRetailPayment
 }) => {
-    const supplierList: Supplier[] = suppliers || [];
     const isEmployee = user?.role === 'employee';
     const portalAllowed=canManageCustomerPortal(user);
     const portalLockedLabel=isIOSApp()?'Недоступно':customerPortalPlanAllowed(user?.subscription?.plan)?'Продлить':'Со Стандарта';
@@ -487,34 +487,6 @@ ${customer.name}!
                         <span className="text-slate-500 dark:text-slate-400">Цена закупа</span>
                         <span className="font-medium text-slate-800 dark:text-white">{formatCurrency(selectedSale.buyPrice, appSettings.showCents)} ₽</span>
                     </div>
-                    {selectedSale.supplierId && (
-                        <div className="border-b border-slate-50 dark:border-slate-700 pb-2 space-y-2">
-                            <div className="flex justify-between">
-                                <span className="text-slate-500 dark:text-slate-400">Поставщик</span>
-                                <span className="font-medium text-slate-800 dark:text-white">{supplierList.find(s => s.id === selectedSale.supplierId)?.name || '—'}</span>
-                            </div>
-                            <div className="flex justify-between">
-                                <span className="text-slate-500 dark:text-slate-400">Долг поставщику</span>
-                                {/* Отдали больше закупа — показываем переплату, а не «Оплачено»:
-                                    это деньги вперёд, они зачтутся в следующие поставки. */}
-                                <span className={`font-medium ${selectedSale.isPartnerDebtPaid ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
-                                    {(selectedSale.partnerDebtPaidAmount || 0) > (selectedSale.buyPrice || 0)
-                                        ? `Переплата +${formatCurrency((selectedSale.partnerDebtPaidAmount || 0) - (selectedSale.buyPrice || 0), appSettings.showCents)} ₽`
-                                        : selectedSale.isPartnerDebtPaid
-                                            ? 'Оплачено'
-                                            : `${formatCurrency(selectedSale.buyPrice - (selectedSale.partnerDebtPaidAmount || 0), appSettings.showCents)} ₽`}
-                                </span>
-                            </div>
-                            {!selectedSale.isPartnerDebtPaid && onPaySupplier && (
-                                <button
-                                    onClick={() => onPaySupplier(selectedSale)}
-                                    className="w-full py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-sm font-bold"
-                                >
-                                    Оплатить поставщику
-                                </button>
-                            )}
-                        </div>
-                    )}
                     <div className="flex justify-between border-b border-slate-50 dark:border-slate-700 pb-2">
                         <span className="text-slate-500 dark:text-slate-400">Цена в рассрочку</span>
                         <span className="font-medium text-slate-800 dark:text-white">{formatCurrency(selectedSale.totalAmount, appSettings.showCents)} ₽</span>
@@ -570,6 +542,13 @@ ${customer.name}!
                         </div>
                     </div>
                 </div>
+
+                <SupplierPaymentCard
+                    sale={selectedSale}
+                    supplierName={suppliers?.find(s => s.id === selectedSale.supplierId)?.name}
+                    showCents={appSettings.showCents}
+                    onPay={onPaySupplier}
+                />
 
                 {/* Совместное финансирование: кто сколько дал на закуп и в какой доле
                     делятся платежи и прибыль (shared/funding.js) */}

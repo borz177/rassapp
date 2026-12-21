@@ -9,6 +9,7 @@ import {
   monthHeading,
   fundingParts,
 } from '../shared/excelColumns.js';
+import { calendarLayout, type MonthPair } from './excelCalendar';
 export type Role = 'customers' | 'sales' | 'payments' | 'schedule' | 'skip';
 export type Sheet = {
   name: string;
@@ -17,11 +18,18 @@ export type Sheet = {
   sheetNumber?: number;
   part?: number;
   omitted?: number;
+  calendar?: MonthPair[];
+  auxiliary?: string;
   fromTitle?: 'name' | 'account';
   answered?: number[];
   proposals?: Record<number, string>;
   date1904?: boolean;
-  rows: { line: number; group?: Record<number, number>; values: (string | number)[] }[];
+  rows: {
+    line: number;
+    group?: Record<number, number>;
+    actual?: Record<number, string>;
+    values: (string | number)[];
+  }[];
   header: number;
   role: Role;
   fields: string[];
@@ -115,7 +123,7 @@ const kind = (v: string | number) => {
 };
 export function structure(sheets: Sheet[]) {
   return sheets.map((s) =>
-    s.hidden
+    s.hidden || s.auxiliary || s.calendar
       ? []
       : s.rows[s.header].values.map((h, col) => {
           const seen = new Set(
@@ -132,6 +140,7 @@ export function structure(sheets: Sheet[]) {
   );
 }
 export function changeHeader(s: Sheet, header: number): Sheet {
+  const layout = calendarLayout(s.rows[header].values);
   return {
     ...s,
     header,
@@ -139,7 +148,8 @@ export function changeHeader(s: Sheet, header: number): Sheet {
     answered: [],
     proposals: {},
     fromTitle: undefined,
-    ...guess(s.rows[header].values),
+    calendar: undefined,
+    ...(layout || guess(s.rows[header].values)),
   } as Sheet;
 }
 export function applyMapping(sheets: Sheet[], mapping: any[], fromAI = false): Sheet[] {
@@ -150,7 +160,9 @@ export function applyMapping(sheets: Sheet[], mapping: any[], fromAI = false): S
       !Object.hasOwn(columnsFor, m.role) ||
       !Array.isArray(m.fields) ||
       m.fields.length !== s.fields.length ||
-      s.hidden
+      s.hidden ||
+      s.auxiliary ||
+      s.calendar
     )
       return s;
     const current = s.rows[s.header].values.map(normalize);
@@ -257,6 +269,9 @@ export function buildRequest(sheets: Sheet[], options: ImportOptions) {
     }
     if (s.fromTitle && seen.has(s.fromTitle)) throw Error('Значение из названия листа уже есть в столбце.');
     if (!seen.size) throw Error(`Выберите столбцы на листе «${s.name}».`);
+    const paired = s.role === 'sales' && s.calendar;
+    if (paired && options.mode !== 'balance' && !options.monthly)
+      throw Error('Подтвердите перенос оплат по датам графика или выберите «Только долги».');
     if (
       s.role === 'sales' &&
       !seen.has('start') &&
@@ -290,11 +305,34 @@ export function buildRequest(sheets: Sheet[], options: ImportOptions) {
           }
         } else values[f] = mappedValue(s, f, v);
       });
-      if (Object.values(values).every((v) => v === '') && !months.length) continue;
+      const calendar = paired
+        ? paired.flatMap(({ month, due, paid }) => {
+            const scheduled = row.values[due],
+              amount = row.values[paid];
+            if (scheduled === '' && (amount === '' || amount === 0)) return [];
+            return [
+              {
+                month,
+                due: String(mappedValue(s, 'scheduleDate', scheduled)),
+                amount,
+                actual: options.mode === 'balance' ? '' : row.actual?.[month] || '',
+              },
+            ];
+          })
+        : undefined;
+      if (Object.values(values).every((v) => v === '') && !months.length && !calendar?.length) continue;
       if (s.fromTitle && (s.role === 'sales' || (s.role === 'customers' && s.fromTitle === 'name')))
         values[s.fromTitle] = s.sourceName || s.name;
       const group = s.fromTitle === 'name' ? 0 : row.group?.[s.fields.indexOf('name')];
-      rows.push({ sheet, line: row.line, role: s.role, values, months, ...(group != null && { group }) });
+      rows.push({
+        sheet,
+        line: row.line,
+        role: s.role,
+        values,
+        months,
+        ...(calendar && { calendar }),
+        ...(group != null && { group }),
+      });
     }
   }
   if (!rows.length) throw Error('Выберите лист с данными и строку заголовков.');

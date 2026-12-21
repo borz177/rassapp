@@ -27,6 +27,7 @@ import {
   money,
 } from './ExcelImportTools';
 import GlassSheet from './GlassSheet';
+import ExcelCalendarReview, { CalendarCells } from './ExcelCalendarReview';
 import FinpayImport from './FinpayImport';
 import { isFinpayExport, type FinpayExport } from '../src/finpayImport';
 import { api } from '../services/api';
@@ -99,6 +100,12 @@ const parseFile = (file: File) =>
       });
   });
 function ColumnMap({ sheet: s, onUpdate }: { sheet: Sheet; onUpdate: (s: Sheet) => void }) {
+  if (s.auxiliary)
+    return (
+      <p className={muted + ' break-words'}>
+        {s.name} · {s.auxiliary} · Пропускаем
+      </p>
+    );
   const headers = s.rows[s.header].values;
   const samples = s.rows.slice(s.header + 1, s.header + 6);
   const fields = s.fields;
@@ -110,7 +117,8 @@ function ColumnMap({ sheet: s, onUpdate }: { sheet: Sheet; onUpdate: (s: Sheet) 
           <p className={muted}>
             {s.hidden ? 'Скрытый лист · ' : ''}
             {roles[s.role]} · {(s.rows.length - s.header - 1).toLocaleString('ru-RU')} стр.
-            {!!s.omitted && ' · Пропущено ' + s.omitted}
+            {!!s.omitted && !s.calendar && ' · Пропущено ' + s.omitted}
+            {s.calendar && ' · График по месяцам'}
           </p>
         </div>
         <ChevronDown size={18} className="shrink-0 transition-transform group-open:rotate-180" />
@@ -138,17 +146,20 @@ function ColumnMap({ sheet: s, onUpdate }: { sheet: Sheet; onUpdate: (s: Sheet) 
               });
             }}
           >
-            {Object.entries(roles).map(([v, n]) => (
-              <option key={v} value={v}>
-                {n}
-              </option>
-            ))}
+            {Object.entries(roles)
+              .filter(([v]) => !s.calendar || v === 'sales' || v === 'skip')
+              .map(([v, n]) => (
+                <option key={v} value={v}>
+                  {n}
+                </option>
+              ))}
           </select>
         </label>
         <label className={muted}>
           Заголовки
           <select
             value={s.header}
+            disabled={!!s.calendar}
             className={input}
             onChange={(e) => onUpdate(changeHeader(s, +e.target.value))}
           >
@@ -182,6 +193,7 @@ function ColumnMap({ sheet: s, onUpdate }: { sheet: Sheet; onUpdate: (s: Sheet) 
       {s.role !== 'skip' && (
         <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-700">
           {headers.map((title, i) => {
+            if (s.calendar?.some((pair) => pair.due === i || pair.paid === i)) return null;
             const example = samples.find((r) => r.values[i] !== '')?.values[i];
             if (title === '' && example === undefined && !s.rows.some((r) => r.values[i] !== '')) return null;
             return (
@@ -230,10 +242,12 @@ function ColumnMap({ sheet: s, onUpdate }: { sheet: Sheet; onUpdate: (s: Sheet) 
 function ImportReview({
   p,
   sheets,
+  history,
   onChange,
   onPartial,
 }: {
   p: Preview;
+  history: boolean;
   sheets: Sheet[];
   onPartial: () => void;
   onChange: (s: Sheet[]) => void;
@@ -242,6 +256,7 @@ function ImportReview({
   const [limit, more] = useState(12);
   const [edit, setEdit] = useState<number | null>(null);
   const [form, setForm] = useState<(string | number)[]>([]);
+  const [actual, setActual] = useState<Record<number, string>>({});
   return (
     <>
       {p.available && (
@@ -358,7 +373,18 @@ function ImportReview({
                   <button
                     className="mt-2 text-indigo-600 dark:text-indigo-400 font-semibold"
                     onClick={() => {
-                      setForm(row.values.map((v, k) => mappedValue(source, source.fields[k], v)));
+                      setForm(
+                        row.values.map((v, k) =>
+                          mappedValue(
+                            source,
+                            source.calendar?.some((pair) => pair.due === k)
+                              ? 'scheduleDate'
+                              : source.fields[k],
+                            v
+                          )
+                        )
+                      );
+                      setActual(row.actual || {});
                       setEdit(i);
                     }}
                   >
@@ -381,6 +407,16 @@ function ImportReview({
                           </label>
                         )
                     )}
+                    {source.calendar && (
+                      <CalendarCells
+                        sheet={source}
+                        form={form}
+                        setForm={setForm}
+                        actual={actual}
+                        setActual={setActual}
+                        history={history}
+                      />
+                    )}
                     <button
                       className={secondary}
                       onClick={() =>
@@ -389,7 +425,9 @@ function ImportReview({
                             k === sheet
                               ? {
                                   ...s,
-                                  rows: s.rows.map((r) => (r.line === line ? { ...r, values: form } : r)),
+                                  rows: s.rows.map((r) =>
+                                    r.line === line ? { ...r, values: form, actual } : r
+                                  ),
                                 }
                               : s
                           )
@@ -501,6 +539,8 @@ function ImportSettings({
   const sales = sheets.filter((s) => s.role === 'sales');
   if (!sales.length) return null;
   const balance = o.mode === 'balance';
+  const paired = sales.some((s) => s.calendar);
+  const onlyPaired = sales.every((s) => s.calendar);
   const hasPlan = sheets.some((s) => s.role === 'schedule');
   const personal = sales.some((s) => s.fields.includes('next') || s.fields.includes('left'));
   const multi = sales.some(
@@ -577,10 +617,12 @@ function ImportSettings({
                 </label>
               </div>
             )}
-            {(personal || hasPlan) && (
+            {(personal || hasPlan || paired) && (
               <>
                 <p className={muted}>
-                  Сначала используем график и оставшиеся сроки из строк. Для остальных укажите значения ниже.
+                  {onlyPaired
+                    ? 'Вычтем оплаты с начала графика и оставим непогашенные суммы на их датах.'
+                    : 'Сначала используем график и оставшиеся сроки из строк. Для остальных укажите значения ниже.'}
                 </p>
                 <label className="flex gap-2 items-center">
                   <input
@@ -603,36 +645,41 @@ function ImportSettings({
                   onChange={(e) => change({ asOf: e.target.value })}
                 />
               </label>
-              <label className={muted}>
-                Следующий платёж
-                <input
-                  type="date"
-                  className={input}
-                  min={o.asOf}
-                  value={o.next}
-                  onChange={(e) => change({ next: e.target.value })}
-                />
-              </label>
-              <label className={muted}>
-                {personal || hasPlan ? 'Месяцев по умолчанию' : 'Месяцев для всех'}
-                <input
-                  type="number"
-                  min={1}
-                  max={600}
-                  className={input}
-                  value={o.months || ''}
-                  onChange={(e) => change({ months: +e.target.value })}
-                />
-              </label>
+              {!onlyPaired && (
+                <label className={muted}>
+                  Следующий платёж
+                  <input
+                    type="date"
+                    className={input}
+                    min={o.asOf}
+                    value={o.next}
+                    onChange={(e) => change({ next: e.target.value })}
+                  />
+                </label>
+              )}
+              {!onlyPaired && (
+                <label className={muted}>
+                  {personal || hasPlan ? 'Месяцев по умолчанию' : 'Месяцев для всех'}
+                  <input
+                    type="number"
+                    min={1}
+                    max={600}
+                    className={input}
+                    value={o.months || ''}
+                    onChange={(e) => change({ months: +e.target.value })}
+                  />
+                </label>
+              )}
             </div>
           </>
         ) : (
           <>
             <p className={muted}>
-              Взносы и фактические оплаты попадут в кассу. Если дата первого платежа не указана, график
-              начнётся через месяц после оформления.
+              Взносы и фактические оплаты попадут в кассу.{' '}
+              {!onlyPaired &&
+                'Если дата первого платежа не указана, график начнётся через месяц после оформления.'}
             </p>
-            {sales.some((s) => s.fields.includes('paid') && s.fields.includes('down')) && (
+            {sales.some((s) => !s.calendar && s.fields.includes('paid') && s.fields.includes('down')) && (
               <label className="block">
                 В «Всего оплачено» входит взнос?
                 <select
@@ -646,12 +693,14 @@ function ImportSettings({
                 </select>
               </label>
             )}
-            {sales.some((s) => s.fields.includes('month')) && (
+            {(paired || sales.some((s) => s.fields.includes('month'))) && (
               <>
-                <p className={muted}>
-                  В настройках листа проверьте дату каждой колонки с оплатами. Если платили в разные дни,
-                  укажите платежи на отдельном листе.
-                </p>
+                {!onlyPaired && (
+                  <p className={muted}>
+                    В настройках листа проверьте дату каждой колонки с оплатами. Если платили в разные дни,
+                    укажите платежи на отдельном листе.
+                  </p>
+                )}
                 <label className="flex items-center gap-2">
                   <input
                     className={check}
@@ -659,7 +708,9 @@ function ImportSettings({
                     checked={o.monthly}
                     onChange={(e) => change({ monthly: e.target.checked })}
                   />
-                  В столбцах по датам указаны реальные оплаты
+                  {paired
+                    ? 'Подтверждаю оплаты. Если дата не указана вручную, использовать дату по графику'
+                    : 'В столбцах по датам указаны реальные оплаты'}
                 </label>
               </>
             )}
@@ -749,6 +800,7 @@ export default function DataImport({ onClose, onImportSuccess, currentUserId: ow
   const [consent, setConsent] = useState(false);
   const [file, setFile] = useState('');
   const [sheets, setSheets] = useState<Sheet[]>([]);
+  const canMap = sheets.some((s) => !s.auxiliary && !s.calendar && !s.hidden);
   const [options, setOptions] = useState(initial);
   const [json, setJson] = useState<FinpayExport | null>(null);
   const [report, setReport] = useState<Preview | null>(null);
@@ -890,7 +942,7 @@ export default function DataImport({ onClose, onImportSuccess, currentUserId: ow
       request = reviewed.current;
     if (!token || !request || !confirmed) return;
     void execute('Сохраняю данные…', async () => {
-      const key = remember ? await templateKey(owner, sheets) : '';
+      const key = remember && canMap ? await templateKey(owner, sheets) : '';
       const batch = await api.excelImport.commit(owner, request, token);
       if (key) saveTemplate(key, sheets);
       setDone(batch);
@@ -1028,6 +1080,7 @@ export default function DataImport({ onClose, onImportSuccess, currentUserId: ow
             <ImportReview
               p={report}
               sheets={sheets}
+              history={options.mode === 'contracts'}
               onChange={preview}
               onPartial={() => preview(sheets, true)}
             />
@@ -1049,7 +1102,7 @@ export default function DataImport({ onClose, onImportSuccess, currentUserId: ow
                 Сменить файл
               </button>
             </div>
-            {agent?.allowedRole && agent.left > 0 && (
+            {canMap && agent?.allowedRole && agent.left > 0 && (
               <section className={box + ' space-y-2'}>
                 <button
                   className={
@@ -1088,7 +1141,7 @@ export default function DataImport({ onClose, onImportSuccess, currentUserId: ow
                 )}
               </section>
             )}
-            {agent?.allowedRole && agent.left <= 0 && !note && (
+            {canMap && agent?.allowedRole && agent.left <= 0 && !note && (
               <p className={muted}>Запросы к агенту закончились. Проверьте столбцы вручную.</p>
             )}
             {note && (
@@ -1109,6 +1162,13 @@ export default function DataImport({ onClose, onImportSuccess, currentUserId: ow
                 />
               </React.Fragment>
             ))}
+            {sheets.some((s) => s.role === 'sales' && s.calendar) && (
+              <ExcelCalendarReview
+                sheets={sheets}
+                history={options.mode === 'contracts'}
+                onChange={updateSheets}
+              />
+            )}
             {info ? (
               <ImportSettings
                 sheets={sheets}
@@ -1121,15 +1181,17 @@ export default function DataImport({ onClose, onImportSuccess, currentUserId: ow
                 Повторить подключение
               </button>
             )}
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                className={check}
-                checked={remember}
-                onChange={(e) => rememberMapping(e.target.checked)}
-              />
-              Запомнить столбцы на этом устройстве
-            </label>
+            {canMap && (
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  className={check}
+                  checked={remember}
+                  onChange={(e) => rememberMapping(e.target.checked)}
+                />
+                Запомнить столбцы на этом устройстве
+              </label>
+            )}
             <p className={muted}>
               Для сверки выбранные данные передаются на сервер FinUchet. Запись только после подтверждения.
               Существующие карточки клиентов не изменятся.

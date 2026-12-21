@@ -205,6 +205,37 @@ test('Excel · локальная БД', { skip: !local }, async (t) => {
       await assert.rejects(service.commit('owner', data, p.token), { status: 409 });
       assert.equal(await count(), 1);
     });
+    await t.test('помесячная ведомость, ручная дата, проверка перед записью и отмена', async () => {
+      const contract = {
+        ...sale(2, { monthlyDue: 5000, term: 2, paid: 7000, debt: 5000 }),
+        calendar: [
+          { month: 2, due: '2024-02-29', amount: 5000, actual: '2024-02-12' },
+          { month: 3, due: '2024-03-31', amount: '', actual: '' },
+        ],
+      };
+      const data = input([contract], { monthly: true });
+      for (const invalid of [{ userId: 'other' }, { month: 13 }, { amount: {} }, { actual: 123 }]) {
+        const bad = structuredClone(data);
+        Object.assign(bad.rows[0].calendar[0], invalid);
+        await assert.rejects(service.preview('owner', bad), { status: 400 });
+      }
+      assert.equal((await service.preview('owner', input([contract]))).token, undefined);
+      const p = await service.preview('owner', data);
+      assert.ok(p.token);
+      const other = structuredClone(data);
+      other.rows[0].calendar[0].actual = '2024-02-13';
+      await assert.rejects(service.commit('owner', other, p.token), { status: 409 });
+      const saved = await service.commit('owner', data, p.token);
+      const { rows } = await pool.query("SELECT data FROM data_items WHERE type='sales'");
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].data.remainingAmount, 5000);
+      assert.equal(
+        rows[0].data.paymentPlan.find((p) => p.isRealPayment).actualDate.slice(0, 10),
+        '2024-02-12'
+      );
+      await service.undo('owner', saved.id);
+      assert.equal(await count(), 1);
+    });
     await t.test('500 клиентов и 3000 оплат, два подтверждения одновременно и отмена', async () => {
       const rows = [];
       for (let i = 2; i <= 501; i++) {
@@ -233,7 +264,7 @@ test('Excel · локальная БД', { skip: !local }, async (t) => {
         const line = Number(sale.importInfo.ref.slice(1));
         assert.equal(sale.startDate.slice(0, 10), '2024-01-' + String(1 + (line % 31)).padStart(2, '0'));
       }
-      const copy = (await pool.query('SELECT backup FROM excel_imports')).rows[0].backup;
+      const copy = (await pool.query('SELECT backup FROM excel_imports WHERE id=$1', [a.id])).rows[0].backup;
       assert.ok(copy.length > 28 && !copy.includes('Другой'));
       const crypto = require('node:crypto');
       const cipher = crypto.createDecipheriv(

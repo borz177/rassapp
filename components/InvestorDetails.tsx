@@ -1,5 +1,6 @@
 import {inPoolProfitPeriod,monthlyPoolApplies} from '../shared/profit.js';
 import { investorPalette } from '../src/investorPalette';
+import { isInvestorDeposit, isInvestorPayout } from '../src/investorHistory';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import Sheet from './Sheet';
 import PoolOwnerPage, {type OwnerActions} from './PoolOwnerPage';
@@ -94,14 +95,6 @@ interface InvestorDetailsProps extends Partial<OwnerActions> {
 }
 
 
-// Категории выплат инвестору. Форма расхода сохраняет «Выплата инвестора» (NewExpense.tsx),
-// в старых записях встречается «Investment Return», а здесь раньше искали только
-// «Выплата инвестору» — из-за расхождения в одной букве выплаты не попадали ни в историю
-// операций, ни в расчёт «выплачено за период».
-const PAYOUT_CATEGORIES = ['Выплата инвестора', 'Выплата инвестору', 'Investment Return'];
-const isPayoutExpense = (e: Expense) =>
-  PAYOUT_CATEGORIES.includes(e.category) || (!!e.investorId && !!e.payoutType);
-
 type HistoryFilter = 'ALL' | 'DEPOSIT' | 'PAYOUT' | 'PROFIT';
 type PeriodMode = 'TODAY' | 'WEEK' | 'MONTH' | 'CUSTOM';
 
@@ -111,6 +104,7 @@ type HistoryOp = {
   title: string;
   productName?: string; customerId?: string; customerName?: string;
   paymentAmount?: number; payoutType?: string; expenseTitle?: string;
+  poolMonth?: string;
   /** Начисление с первого взноса — его и называем взносом, остальное платежами */
   isDownPayment?: boolean;
 };
@@ -371,7 +365,9 @@ const InvestorProfile: React.FC<InvestorDetailsProps> = ({
       source: a.poolMonth ? `${a.sale.productName}${a.preliminary?' · По данным на сегодня':''}` : `Платеж по '${a.sale.productName}'`,
       productName: a.sale.productName,
       customerId: a.sale.customerId,
-      paymentAmount: a.paymentAmount,
+      // У месячного начисления paymentAmount содержит доход всего пула.
+      poolMonth: a.poolMonth,
+      paymentAmount: a.poolMonth ? undefined : a.paymentAmount,
       // Первый взнос называем взносом, остальное — платежами: раньше
       // «взнос» стоял под каждым начислением и путал.
       isDownPayment: a.isDownPayment,
@@ -402,6 +398,7 @@ const InvestorProfile: React.FC<InvestorDetailsProps> = ({
   };
 
   const { periodProfit, periodPaidOut } = useMemo(() => {
+    if (!account) return { periodProfit: 0, periodPaidOut: 0 };
     const startDate = new Date(period.start);
     const endDate = new Date(period.end);
     endDate.setHours(23, 59, 59, 999);
@@ -413,8 +410,7 @@ const InvestorProfile: React.FC<InvestorDetailsProps> = ({
     const inPeriod = (e: Expense) => { if(monthlyPoolApplies(account,e.date))return inPoolProfitPeriod(e.date,period);const d = new Date(e.date); return d >= startDate && d <= endDate; };
 
     const paidOut = expenses
-      .filter(e => e.accountId === account?.id && (!e.investorId || e.investorId === investor.id) &&
-        isPayoutExpense(e))
+      .filter(e => isInvestorPayout(e, account, investor.id))
       .filter(inPeriod)
       .reduce((sum, e) => sum + e.amount, 0)
       // Доля инвестора в общих расходах, списанных из прибыли за тот же период
@@ -490,20 +486,14 @@ const InvestorProfile: React.FC<InvestorDetailsProps> = ({
     const ops: HistoryOp[] = [];
 
     sales
-      // Депозиты помечены служебным customerId — по нему и отбираем.
-      // Раньше сверяли название целиком, и мимо проходили «Начальный депозит (активация)»
-      // и пополнения при повторном входе в пул.
-      .filter(s => s.accountId === account.id
-        && (String(s.customerId || '').startsWith('system_deposit')
-          || s.productName === 'Начальный депозит' || s.productName === 'Депозит инвестора'))
+      .filter(s => isInvestorDeposit(s, account, investor.id))
       .forEach(s => ops.push({
         id: s.id, date: s.startDate, amount: s.totalAmount,
         opType: 'DEPOSIT', title: s.productName,
       }));
 
     expenses
-      .filter(e => e.accountId === account.id && (!e.investorId || e.investorId === investor.id) &&
-        isPayoutExpense(e))
+      .filter(e => isInvestorPayout(e, account, investor.id))
       .forEach(e => ops.push({
         id: e.id, date: e.date, amount: e.amount,
         opType: 'PAYOUT',
@@ -516,7 +506,7 @@ const InvestorProfile: React.FC<InvestorDetailsProps> = ({
       const customerName = customers.find(c => c.id === p.customerId)?.name || '';
       ops.push({
         id: `profit_${p.id}`, date: p.date, amount: p.amount,
-        opType: 'PROFIT', title: p.productName,
+        opType: 'PROFIT', title: p.poolMonth ? p.source : p.productName, poolMonth: p.poolMonth,
         productName: p.productName, customerId: p.customerId,
         customerName, paymentAmount: p.paymentAmount,
         // Чтобы в ленте операций взнос назывался взносом, а платёж — платежом
@@ -1031,12 +1021,12 @@ const InvestorProfile: React.FC<InvestorDetailsProps> = ({
             const isProfit = op.opType === 'PROFIT';
             const isDeposit = op.opType === 'DEPOSIT';
             const isPayout = op.opType === 'PAYOUT';
-            const isExpanded = expandedOpId === op.id;
+            const isExpanded = !op.poolMonth && expandedOpId === op.id;
 
             return (
               <div key={op.id} className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
-                <div className="p-4 flex items-center justify-between cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700"
-                  onClick={() => setExpandedOpId(isExpanded ? null : op.id)}>
+                <div className={`p-4 flex items-center justify-between ${op.poolMonth ? '' : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700'}`}
+                  onClick={op.poolMonth ? undefined : () => setExpandedOpId(isExpanded ? null : op.id)}>
                   <div className="flex items-center gap-3 min-w-0">
                     <div className={`p-2 rounded-full shrink-0 ${
                       isProfit ? 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400' :
@@ -1062,9 +1052,9 @@ const InvestorProfile: React.FC<InvestorDetailsProps> = ({
                         </p>
                       )}
                     </div>
-                    <span className={`text-slate-300 transition-transform ${isExpanded ? 'rotate-180' : ''}`}>
+                    {!op.poolMonth && <span className={`text-slate-300 transition-transform ${isExpanded ? 'rotate-180' : ''}`}>
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="6 9 12 15 18 9" /></svg>
-                    </span>
+                    </span>}
                   </div>
                 </div>
                 {isExpanded && (
