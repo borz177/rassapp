@@ -1,3 +1,4 @@
+import {canEmployee} from '../shared/employeeAccess';
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { useModeOrder } from '../src/modeOrder';
 import SwapModesButton from './SwapModesButton';
@@ -1096,9 +1097,10 @@ const Dashboard: React.FC<DashboardProps> = ({
   // Кнопки под балансом гаснут по тем же правилам, что и меню «+»: инвестору
   // движения денег недоступны, сотруднику — только с правом на создание.
   // Иначе получилась бы кнопка, ведущая к отказу сервера.
+  const showAccountBalance=canEmployee(user,'balance') && (user?.role!=='employee' || accounts.filter(a=>!selectedAccountId||a.id===selectedAccountId).every(a=>a.employeeBalance!==undefined));
   const canMoveMoney =
     user?.role !== 'investor' &&
-    !(user?.role === 'employee' && !user?.permissions?.canCreate);
+    (canEmployee(user,'collect')||canEmployee(user,'expense'));
 
   // Архивные счета на главном экране не участвуют ни в суммах, ни в списках, ни
   // в календаре платежей: счёт убрали из работы — его цифры не должны подмешиваться
@@ -1651,8 +1653,8 @@ const getPaymentsByDate = useMemo(() => {
             accountBalances={accountBalances}
             selectedAccountId={selectedAccountId}
             onSelectAccount={setSelectedAccountId}
-            hideBalance={hideBalance}
-            onToggleHideBalance={toggleHideBalance}
+            hideBalance={hideBalance || !showAccountBalance}
+            onToggleHideBalance={showAccountBalance?toggleHideBalance:()=>{}}
             canMoveMoney={canMoveMoney}
             onSelectCustomer={onSelectCustomer}
             onAction={onAction}
@@ -1669,15 +1671,16 @@ const getPaymentsByDate = useMemo(() => {
                   accountBalances={accountBalances}
                   selectedAccountId={selectedAccountId}
                   onSelectAccount={setSelectedAccountId}
-                  hideBalance={hideBalance}
-                  onToggleHideBalance={toggleHideBalance}
+                  hideBalance={hideBalance || !showAccountBalance}
+                  onToggleHideBalance={showAccountBalance?toggleHideBalance:()=>{}}
                   canMoveMoney={canMoveMoney}
+                  allowedActions={user?.role==='employee'?[...(canEmployee(user,'collect')?['INCOME']:[]),...(canEmployee(user,'expense')?['EXPENSE']:[])]:undefined}
                   onAction={onAction}
                   showCents={appSettings.showCents}
                   trailing={modeSegment}
                 />
 
-                {macShell && (
+                {macShell && canEmployee(user,'seeCost') && (
                   <MacDashboardHero
                     part="chart"
                     hideBalance={hideBalance}
@@ -1722,7 +1725,7 @@ const getPaymentsByDate = useMemo(() => {
   </div>
 
   {/* 3. Оборотные средства (оставлен на 3 месте). Нажатие — из чего состоит сумма */}
-  <div role="button" tabIndex={0} onClick={() => setShowTurnover(true)}
+{canEmployee(user,'balance')&&canEmployee(user,'seeCost')&&<>  <div role="button" tabIndex={0} onClick={() => setShowTurnover(true)}
        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setShowTurnover(true); } }}
        className="dashboard-card dash-stat group bg-white dark:bg-slate-800 p-4 sm:p-5 rounded-2xl shadow-[0_2px_10px_-3px_rgba(6,81,237,0.1)] hover:shadow-xl transition-all duration-300 border border-slate-100 dark:border-slate-700 hover:border-blue-200 flex flex-col relative overflow-hidden cursor-pointer active:scale-[0.99]">
     <CardChevron />
@@ -1736,7 +1739,7 @@ const getPaymentsByDate = useMemo(() => {
         {!hideBalance && <span className="text-xs sm:text-sm text-slate-400 ml-1 font-bold">₽</span>}
       </p>
     </div>
-  </div>
+  </div></>}
 
   {showTurnover && turnover && (
     <ModalParkContext.Provider value={parked}>
@@ -1784,7 +1787,7 @@ const getPaymentsByDate = useMemo(() => {
   </div>
 
   {/* 5. Закуп (НОВАЯ) */}
-  <div className="dashboard-card dash-stat group bg-white dark:bg-slate-800 p-4 sm:p-5 rounded-2xl shadow-[0_2px_10px_-3px_rgba(100,116,139,0.1)] hover:shadow-xl transition-all duration-300 border border-slate-100 dark:border-slate-700 hover:border-slate-200 flex flex-col relative overflow-hidden cursor-default">
+{canEmployee(user,'seeCost')&&<>  <div className="dashboard-card dash-stat group bg-white dark:bg-slate-800 p-4 sm:p-5 rounded-2xl shadow-[0_2px_10px_-3px_rgba(100,116,139,0.1)] hover:shadow-xl transition-all duration-300 border border-slate-100 dark:border-slate-700 hover:border-slate-200 flex flex-col relative overflow-hidden cursor-default">
     <div className="dash-stat-icon w-10 h-10 sm:w-12 sm:h-12 bg-slate-100 dark:bg-slate-700 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 mb-4 z-10 relative group-hover:bg-slate-500 group-hover:text-white transition-colors duration-300 shadow-sm">
       <Package className="w-5 h-5 sm:w-6 sm:h-6" strokeWidth={1.75} aria-hidden="true" />
     </div>
@@ -1796,7 +1799,7 @@ const getPaymentsByDate = useMemo(() => {
       </p>
 
     </div>
-  </div>
+  </div></>}
 
   {/* 6. Продажи в рассрочку (перенесён на 6 место) */}
   <div className="dashboard-card dash-stat group bg-white dark:bg-slate-800 p-4 sm:p-5 rounded-2xl shadow-[0_2px_10px_-3px_rgba(6,81,237,0.1)] hover:shadow-xl transition-all duration-300 border border-slate-100 dark:border-slate-700 hover:border-indigo-200 flex flex-col relative overflow-hidden cursor-default">
@@ -1853,7 +1856,7 @@ const getPaymentsByDate = useMemo(() => {
 {/* ═══════════════════════════════════════════════════════════════ */}
 {/* 📊 СЕКЦИЯ ПРИБЫЛИ */}
 {/* ═══════════════════════════════════════════════════════════════ */}
-<div className="relative pt-6">
+{canEmployee(user,'seeCost')&&<><div className="relative pt-6">
     {/* Декоративная линия */}
     <div className="absolute left-0 right-0 top-0 h-px bg-gradient-to-r from-transparent via-indigo-300 to-transparent"></div>
     
@@ -1930,7 +1933,7 @@ const getPaymentsByDate = useMemo(() => {
     <CardChevron />
         </div>
     </div>
-</div>
+</div></>}
 
 
 
@@ -2010,24 +2013,24 @@ const getPaymentsByDate = useMemo(() => {
                         Быстрые действия
                       </h3>
                        <div className="space-y-4">
-                          <button
+{canEmployee(user,'createContract')&&<>                          <button
                             type="button"
                             onClick={() => onAction('CREATE_SALE')}
                             className="w-full flex items-center justify-center gap-2 bg-gradient-to-r from-indigo-600 to-indigo-500 text-white py-4 rounded-xl font-semibold hover:shadow-xl hover:from-indigo-700 hover:to-indigo-600 transition-all hover:-translate-y-0.5"
                           >
                             <span className="text-lg">+</span> Новая рассрочка
-                          </button>
+                          </button></>}
                           <div className="hidden md:grid grid-cols-2 gap-3">
-                            <button type="button" onClick={() => onAction('INCOME')}
+{canEmployee(user,'collect')&&<>                            <button type="button" onClick={() => onAction('INCOME')}
                               className="flex min-h-14 items-center justify-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50 px-4 py-3.5 text-sm font-semibold text-indigo-700 transition-colors hover:border-indigo-200 hover:bg-indigo-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-2 dark:border-slate-600 dark:bg-slate-700/50 dark:text-slate-200 dark:hover:border-slate-500 dark:hover:bg-slate-700 dark:focus-visible:ring-offset-slate-800">
                               <ArrowDownLeft size={19} className="shrink-0 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
                               Приход
-                            </button>
-                            <button type="button" onClick={() => onAction('EXPENSE')}
+                            </button></>}
+{canEmployee(user,'expense')&&<>                            <button type="button" onClick={() => onAction('EXPENSE')}
                               className="flex min-h-14 items-center justify-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50 px-4 py-3.5 text-sm font-semibold text-indigo-700 transition-colors hover:border-indigo-200 hover:bg-indigo-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-2 dark:border-slate-600 dark:bg-slate-700/50 dark:text-slate-200 dark:hover:border-slate-500 dark:hover:bg-slate-700 dark:focus-visible:ring-offset-slate-800">
                               <ArrowUpRight size={19} className="shrink-0 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
                               Расход
-                            </button>
+                            </button></>}
                           </div>
                        </div>
                   </div>

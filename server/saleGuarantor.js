@@ -16,7 +16,7 @@ function createGuarantorHandler({pool, getTargetUserId, canAccessUserData, getSu
         await client.query('ROLLBACK');
         return res.status(404).json({msg:'Договор не найден.'});
       }
-      const access = await checkEmployeeWriteAccess({user:req.user,type:'sales',itemId:req.params.id,accountId:current.accountId,isDelete:false,item:current});
+      const access = await checkEmployeeWriteAccess({user:req.user,type:'sales',itemId:req.params.id,accountId:current.accountId,isDelete:false,item:current,purpose:'guarantor'});
       if (!access.ok) {
         await client.query('ROLLBACK');
         return res.status(access.status).json(access.body);
@@ -25,8 +25,12 @@ function createGuarantorHandler({pool, getTargetUserId, canAccessUserData, getSu
       // с устройства не могут заменить актуальные платежи на сервере.
       const saved = (await client.query("UPDATE data_items SET data=data || $3::jsonb, updated_at=NOW() WHERE id=$1 AND user_id=$2 AND type='sales' RETURNING data",[req.params.id,owner,JSON.stringify(patch)])).rows[0]?.data;
       if (!saved) throw new Error('Договор не сохранён.');
+      if(req.user.role==='employee') {
+        const actions=require('./employeeActions');
+        await actions.log(client,req.user,'edit',actions.details('sales',current,saved));
+      }
       await client.query('COMMIT');
-      return res.json(saved);
+      return res.json(req.user.role==='employee'?require('./employeePolicy').employeeView('sales',saved,access.permissions):saved);
     } catch (error) {
       if (client) await client.query('ROLLBACK').catch(()=>{});
       console.error('Guarantor update failed:',error.message);

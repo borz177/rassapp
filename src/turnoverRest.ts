@@ -56,8 +56,14 @@ export const turnoverRestDetails = ({ accounts, accountIds, accountBalances, sal
     amount:Number(a.initialBalance) || 0, accountId:a.id, sourceId:a.id, sourceType:'account', review:false,
   });
   for (const a of accounts.filter(a => ids.has(a.id))) for (const r of a.cashEntries || []) {
+    if (r.kind === 'PROFIT_TRANSFER') continue;
     add({ id:'entry:' + a.id + ':' + r.id, kind:'capital', title:r.kind === 'REINVEST' ? 'Из прибыли в капитал' : 'Перевод между счетами',
       description:a.name, amount:r.kind === 'OUT' ? -r.amount : r.amount, date:r.date, accountId:a.id, review:false });
+  }
+  for (const a of accounts.filter(a => ids.has(a.id))) for (const r of a.poolAccounting?.reinvestments || []) {
+    if (r.fromManager) add({ id:'entry:' + a.id + ':' + r.id, kind:'capital',
+      title:r.reversalOf ? 'Отмена перевода во вложение' : 'Из прибыли во вложение инвестора',
+      description:a.name, amount:r.amount, date:r.date, accountId:a.id, review:false });
   }
   for (const sale of sales) {
     if (!ids.has(sale.accountId)) continue;

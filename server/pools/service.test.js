@@ -1270,3 +1270,115 @@ test('Исправление через агента не меняет плат�
         assert.deepEqual((await client.query('SELECT data FROM data_items WHERE user_id=$1 AND id=$2',[f.owner,sale.id])).rows[0].data,latest);
     }finally{await client.query('ROLLBACK');client.release();}
 });
+
+test('разовый перевод из прибыли управляющего сохраняет кассу, условия и закрытые месяцы', async () => {
+    const f = await fixture();
+    const before = await f.svc.preview(f.owner,f.id);
+    const input = {requestId:req(), investorId:f.iid, confirmed:true, destination:"PROFIT", amount:10000.23,
+        revision:before.account.poolAccounting.revision || 0, managerBefore:50000, investorBefore:25000};
+    const transfer = (changes={}) => f.call('transferProfit',{...input,...changes});
+    for (const payload of [{confirmed:false},{amount:0},{amount:-1},{amount:1.123},{amount:50000.01},
+        {investorId:'outside'},{revision:777},{managerBefore:50001},{investorBefore:25001}])
+        await assert.rejects(transfer(payload),err=>[400,409].includes(err.status));
+    await Promise.all([transfer(),transfer(),transfer()]);
+    await assert.rejects(transfer({amount:100}),err=>err.status===409);
+    await assert.rejects(transfer({requestId:req()}),err=>err.status===409);
+    const after = await f.svc.preview(f.owner,f.id);
+    assert.equal(after.account.poolAccounting.profitTransfers.length,1);
+    assert.equal(after.balances.manager.available,39999.77);
+    assert.equal(after.balances.investors[f.iid].available,35000.23);
+    assert.deepEqual(after.balances.investors[f.bid],before.balances.investors[f.bid]);
+    assert.deepEqual(after.account.poolAccounting.closed,before.account.poolAccounting.closed);
+    assert.deepEqual(after.account.poolAccounting.terms,before.account.poolAccounting.terms);
+    assert.deepEqual(after.investors,before.investors);
+    assert.equal(after.cash,before.cash);
+    assert.equal(after.balances.manager.paid,0);
+    const {poolAccountForViewer} = require('./view');
+    assert.equal(poolAccountForViewer(after.account,{role:'investor',id:f.bid}).poolAccounting.profitTransfers.length,0);
+    assert.equal(poolAccountForViewer(after.account,{role:'investor',id:f.iid}).poolAccounting.profitTransfers.length,1);
+    await assert.rejects(f.svc.guardWrite(f.owner,'accounts',before.account,after.account),e=>e.status===409);
+    const e={id:'profit',accountId:f.id,category:'Моя выплата',managerPayoutSource:'PROFIT',amount:39999.78,date:'2026-12-01T09:00:00+03:00'};
+    await assert.rejects(f.svc.guardWrite(f.owner,'expenses',e),err=>err.status===409);
+    const next=await f.call('reinvest',{investorId:f.iid,amount:35000.23});
+    assert.equal(Math.abs(next.balances.investors[f.iid].available),0);
+    assert.equal(next.balances.manager.available,39999.77);
+});
+
+test('нельзя передать предварительную прибыль пула или назначить получателем самого владельца',async()=>{
+    const f=await fixture({now:'2026-11-25T10:00:00+03:00'});
+    const input={investorId:f.iid,amount:1,destination:"PROFIT",revision:0,confirmed:true,managerBefore:50000,investorBefore:25000};
+    await assert.rejects(f.call('transferProfit',input),err=>err.status===409 && /подтверждённой/.test(err.message));
+    await db.query('UPDATE data_items SET data=$1 WHERE id=$2',[{...f.ii[0],isOwner:true}, f.iid]);
+    await assert.rejects(f.call('transferProfit',input),err=>err.status===409 && /инвестора/.test(err.message));
+});
+
+test('во вложение из прибыли управляющего — одна запись, капитал с даты перевода, отмена возвращает управляющему',async()=>{
+    const f=await fixture(), before=await f.svc.preview(f.owner,f.id);
+    const input={requestId:req(), investorId:f.iid, confirmed:true, destination:'CAPITAL', amount:10000.23,
+        revision:before.account.poolAccounting.revision || 0, managerBefore:50000, investorBefore:25000, capitalBefore:1e6};
+    await assert.rejects(f.call('transferProfit',{...input,capitalBefore:0}),err=>err.status===409);
+    await Promise.all([f.call('transferProfit',input),f.call('transferProfit',input)]);
+    const after=await f.svc.preview(f.owner,f.id);
+    assert.equal(after.balances.manager.available,39999.77);
+    assert.equal(after.balances.investors[f.iid].available,25000);
+    assert.equal(after.balances.investors[f.iid].reinvested,0);
+    assert.equal(after.cash,before.cash);
+    assert.deepEqual(after.account.poolAccounting.closed,before.account.poolAccounting.closed);
+    const investor=after.investors.find(i=>i.id===f.iid);
+    assert.equal(investor.initialAmount,1010000.23);
+    assert.equal(P.getInvestorAmountAt(investor,Date.parse('2026-11-27')),1e6);
+    assert.equal(after.account.poolAccounting.reinvestments.length,1);
+    const entry=after.account.poolAccounting.reinvestments[0];
+    assert.equal(entry.managerAmount,input.amount);
+    const other=require('./view').poolAccountForViewer(after.account,{role:'investor',id:f.bid});
+    assert.equal(other.poolAccounting.reinvestments.length,0);
+    const cancel=await f.call('cancelReinvestment',{entryId:entry.id,revision:after.account.poolAccounting.revision,confirmed:true});
+    assert.equal(cancel.balances.manager.available,50000);
+    assert.equal(cancel.balances.investors[f.iid].available,25000);
+    assert.equal(cancel.investors.find(i=>i.id===f.iid).initialAmount,1e6);
+    assert.equal(cancel.cash,before.cash);
+});
+
+test('перевод во вклад не затрагивает другой счёт, параллельные переводы защищены ревизией',async()=>{
+    const f=await fixture(), before=await f.svc.preview(f.owner,f.id);
+    await save(f.owner,'accounts',{id:'other_'+f.id,ownerId:f.iid,type:'INVESTOR'});
+    const input={investorId:f.iid, confirmed:true, destination:'CAPITAL', amount:40000,
+        revision:before.account.poolAccounting.revision || 0, managerBefore:50000, investorBefore:25000, capitalBefore:1e6};
+    await assert.rejects(f.call('transferProfit',input),err=>err.status===409 && /другим счётом/.test(err.message));
+    const results=await Promise.allSettled([f.iid,f.bid].map(investorId=>
+        f.call('transferProfit',{...input,investorId,destination:'PROFIT'})));
+    assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+    assert.equal((await f.svc.preview(f.owner,f.id)).balances.manager.available,10000);
+});
+
+test('при следующем закрытии пула автореинвестирование сохраняет перевод в прибыль доступным к выплате',async()=>{
+    const f=await fixture({auto:true});
+    const before=await f.svc.preview(f.owner,f.id);
+    await f.call('transferProfit',{investorId:f.iid, confirmed:true, destination:'PROFIT', amount:1234.56,
+        revision:before.account.poolAccounting.revision, managerBefore:50000, investorBefore:0});
+    await save(f.owner,'sales',{...f.sale,id:'dec_'+f.sale.id,startDate:'2026-12-03',
+        paymentPlan:[{...f.sale.paymentPlan[0],date:'2026-12-20'}]});
+    const next=createPoolService({pool:db,now:()=>Date.parse('2027-01-02T09:00:00+03:00')});
+    const view=await next.preview(f.owner,f.id);
+    const earned=view.reports.find(r=>r.month==='2026-12').allocations.find(r=>r.id===f.iid).amount;
+    assert.ok(earned>0);
+    assert.equal(view.balances.investors[f.iid].available,1234.56);
+    assert.equal(view.account.poolAccounting.reinvestments.find(r=>r.month==='2026-12').amount,earned);
+    assert.equal(view.account.poolAccounting.profitTransfers.length,1);
+});
+
+test('увеличение вложения с даты перевода влияет на будущие начисления, прежние доли сохраняются', async()=>{
+    const f=await fixture(), before=await f.svc.preview(f.owner,f.id);
+    await f.call('transferProfit',{investorId:f.iid, confirmed:true, destination:'CAPITAL', amount:50000,
+        revision:before.account.poolAccounting.revision, managerBefore:50000, investorBefore:25000, capitalBefore:1e6});
+    await save(f.owner,'sales',{...f.sale,id:'dec_'+f.sale.id,startDate:'2026-12-03',
+        paymentPlan:[{...f.sale.paymentPlan[0],date:'2026-12-20'}]});
+    const next=createPoolService({pool:db,now:()=>Date.parse('2027-01-02T09:00:00+03:00')});
+    const view=await next.preview(f.owner,f.id);
+    const alloc=month=>view.reports.find(r=>r.month===month).allocations;
+    const profit=(month,id)=>alloc(month).find(r=>r.id===id).amount;
+    assert.equal(profit('2026-11',f.iid),profit('2026-11',f.bid));
+    assert.ok(profit('2026-12',f.iid)>profit('2026-12',f.bid));
+    assert.equal(Math.round(alloc('2026-12').reduce((n,r)=>n+r.amount,0)*100),10000000);
+    assert.equal(view.balances.manager.reinvested,50000);
+});

@@ -1,7 +1,8 @@
 import type { Account, AppSettings, Expense, Investor, Sale } from '../types';
 import { collectionPayments, isCustomerSale } from '../shared/collections.js';
 import { dateFromInput } from './saleMath';
-import { isMonthlyPoolReportIncome, monthlyPoolReportIncome } from './monthlyPoolReport';
+import { transfersInPeriod } from './cashProfitLedger';
+import { isMonthlyPoolReportIncome, monthlyPoolReportIncome, type ReportMonths } from './monthlyPoolReport';
 import { expenseProfitSplit, getEmployeeProfitAccrued, moneyInProfit, saleProfitMargin,
     paymentManagerPercent, expectedManagerPercent, saleMoneyIn } from './utils';
 
@@ -24,11 +25,14 @@ export function scopeReportItems<T extends { accountId: string }>(items: T[], ac
     return accountId === 'ALL' ? items : items.filter(item => item.accountId === accountId);
 }
 
-export function buildReportData({ filters, sales, accounts, investors, expenses, employees = [], appSettings }: {
+export interface ReportInput {
     filters: ReportFilters; sales: Sale[]; accounts: Account[]; investors: Investor[];
     expenses: Expense[]; employees?: (Parameters<typeof getEmployeeProfitAccrued>[0] & { profitReducesManager?: boolean })[];
-    appSettings: AppSettings;
-}): ReportData {
+    appSettings: Pick<AppSettings, 'profitFromPaymentsOnly' | 'collectedWithoutDownPayment'>;
+}
+
+export function buildReportData({ filters, sales, accounts, investors, expenses, employees = [], appSettings }: ReportInput,
+    months?: ReportMonths): ReportData {
     const { accountId, period } = filters;
     const profitFromPaymentsOnly = !!appSettings.profitFromPaymentsOnly;
     const startDate = dateFromInput(period.start);
@@ -38,6 +42,7 @@ export function buildReportData({ filters, sales, accounts, investors, expenses,
     const filteredSales = scopeReportItems(sales, accountId);
     const scopedExpenses = scopeReportItems(expenses, accountId);
 
+    const accountById = new Map(accounts.map(a => [a.id, a]));
     let customerPaymentsInPeriod = 0;
     const investorIds = new Set(investors.map(i => i.id));
     filteredSales.forEach(sale => {
@@ -58,7 +63,7 @@ export function buildReportData({ filters, sales, accounts, investors, expenses,
         .forEach(sale => {
             const saleProfit = sale.totalAmount - sale.buyPrice;
             if (saleProfit <= 0) return;
-            const account = accounts.find(a => a.id === sale.accountId);
+            const account = accountById.get(sale.accountId);
             // Полученное — по составу на момент платежа, остаток — по текущему составу
             const split = (profit: number, managerPct: number) => {
               expectedManagerProfit += profit * managerPct / 100;
@@ -74,7 +79,7 @@ export function buildReportData({ filters, sales, accounts, investors, expenses,
     let realizedInvestorProfit = 0;
     filteredSales.forEach(sale => {
         if (sale.buyPrice <= 0 || sale.totalAmount <= sale.buyPrice) return;
-        const account = accounts.find(a => a.id === sale.accountId);
+        const account = accountById.get(sale.accountId);
         const paymentsInPeriod = saleMoneyIn(sale)
             .filter(p => { const d = dateFromInput(p.date); return d >= startDate && d <= endDate; });
 
@@ -87,9 +92,16 @@ export function buildReportData({ filters, sales, accounts, investors, expenses,
         });
     });
 
-    const monthlyIncome=monthlyPoolReportIncome({accounts,investors,sales:filteredSales,expenses:scopedExpenses,period,accountId,profitFromPaymentsOnly});
+    const monthlyIncome=monthlyPoolReportIncome({accounts,investors,sales:filteredSales,expenses:scopedExpenses,period,accountId,profitFromPaymentsOnly,months});
     realizedManagerProfit+=monthlyIncome.manager;
     realizedInvestorProfit+=monthlyIncome.investor;
+    for (const account of accounts) {
+      if (accountId !== 'ALL' && accountId !== account.id) continue;
+      for (const r of transfersInPeriod(account,period)) {
+        realizedManagerProfit -= r.amount;
+        realizedInvestorProfit += r.amount;
+      }
+    }
 
     // Расходы, списанные из прибыли, уменьшают её у обеих сторон.
     // Общий расход с флагом fromProfit делится по долям счёта, а «Моя выплата»
@@ -97,7 +109,7 @@ export function buildReportData({ filters, sales, accounts, investors, expenses,
     scopedExpenses
       .filter(e => { const d = dateFromInput(e.date); return d >= startDate && d <= endDate; })
       .forEach(e => {
-        const account = accounts.find(a => a.id === e.accountId);
+        const account = accountById.get(e.accountId);
         // Единый расчёт для всех экранов: «Из моей прибыли» инвесторов не касается
         const split = expenseProfitSplit(e, account, investors);
         realizedManagerProfit -= split.manager;

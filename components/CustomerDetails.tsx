@@ -1,3 +1,4 @@
+import {canEmployee} from '../shared/employeeAccess';
 import {useAgentScreen} from '../src/agentScreen';
 import {customerPaymentSchedule} from '../shared/customerPortal.js';
 import {canManageCustomerPortal,customerPortalPlanAllowed} from '../shared/customerPortalAccess.js';
@@ -110,12 +111,12 @@ const CustomerDetails: React.FC<CustomerDetailsProps> = ({
     const communicationRecords=useMemo(()=>customerRecords.filter(r=>r.customerId===customer.id),[customerRecords,customer.id]);
     const [editingGuarantor, setEditingGuarantor] = useState<'first'|'second'|null>(null);
     const whatsappOpening = useRef(false);
-    const canEditGuarantor = !!onSaveGuarantor && user?.role !== 'investor' && (!isEmployee || !!user?.permissions?.canEdit);
+    const canEditGuarantor = !!onSaveGuarantor && user?.role !== 'investor' && (canEmployee(user,'editContract')&&canEmployee(user,'documents'));
     const [reminderBusy, setReminderBusy] = useState(false);
     const reminderLock = useRef(false), alive = useRef(true), latestCustomer = useRef(customer);
     latestCustomer.current = customer;
     useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-    const canChangeReminders = !!onChangeReminders && user?.role !== 'investor' && (!isEmployee || !!user?.permissions?.canEdit);
+    const canChangeReminders = !!onChangeReminders && user?.role !== 'investor' && canEmployee(user,'editCustomer');
     const reminderAccess = useRef(canChangeReminders);
     reminderAccess.current = canChangeReminders;
     const reminderSave = useRef(onChangeReminders);
@@ -483,10 +484,10 @@ ${customer.name}!
                             <span className="font-medium text-slate-800 dark:text-white">{formatDate(firstPaymentDate)}</span>
                         </div>
                     )}
-                    <div className="flex justify-between border-b border-slate-50 dark:border-slate-700 pb-2">
+{canEmployee(user,'seeCost')&&<>                    <div className="flex justify-between border-b border-slate-50 dark:border-slate-700 pb-2">
                         <span className="text-slate-500 dark:text-slate-400">Цена закупа</span>
                         <span className="font-medium text-slate-800 dark:text-white">{formatCurrency(selectedSale.buyPrice, appSettings.showCents)} ₽</span>
-                    </div>
+                    </div></>}
                     <div className="flex justify-between border-b border-slate-50 dark:border-slate-700 pb-2">
                         <span className="text-slate-500 dark:text-slate-400">Цена в рассрочку</span>
                         <span className="font-medium text-slate-800 dark:text-white">{formatCurrency(selectedSale.totalAmount, appSettings.showCents)} ₽</span>
@@ -531,7 +532,7 @@ ${customer.name}!
                       <span className="text-slate-500 dark:text-slate-400">Доп. телефон клиента</span>
                       <CopyablePhone phone={selectedSale.customerPhone2} className="font-medium text-slate-800 dark:text-white" />
                     </div>}
-                    <div className="pt-2 mt-2 border-t border-slate-100 dark:border-slate-700 grid grid-cols-2 gap-4">
+{canEmployee(user,'seeCost')&&<>                    <div className="pt-2 mt-2 border-t border-slate-100 dark:border-slate-700 grid grid-cols-2 gap-4">
                         <div className="bg-emerald-50 dark:bg-emerald-900/30 p-3 rounded-xl">
                             <p className="text-xs text-emerald-600 dark:text-emerald-400 mb-1">Прибыль (Общ)</p>
                             <p className="font-bold text-emerald-800 dark:text-emerald-300">{formatCurrency(profit, appSettings.showCents)} ₽</p>
@@ -540,7 +541,7 @@ ${customer.name}!
                             <p className="text-xs text-blue-600 dark:text-blue-400 mb-1">Прибыль / мес</p>
                             <p className="font-bold text-blue-800 dark:text-blue-300">~{formatCurrency(Math.round(monthlyProfit), appSettings.showCents)} ₽</p>
                         </div>
-                    </div>
+                    </div></>}
                 </div>
 
                 <SupplierPaymentCard
@@ -621,12 +622,12 @@ ${customer.name}!
                                             </td>
                                             <td className="px-4 py-3 text-right">
                                                 <div className="flex justify-end gap-2">
-                                                    {(!isEmployee || user?.permissions?.canEdit) && (
+                                                    {!isEmployee && (
                                                         <button onClick={() => handleEditClick(payment)} className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-700 rounded">
                                                             {ICONS.Edit}
                                                         </button>
                                                     )}
-                                                    {(!isEmployee || user?.permissions?.canDelete) && (
+                                                    {canEmployee(user,'reverse') && (
                                                         <button onClick={() => handleDeleteClick(payment.id)} className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-slate-100 dark:hover:bg-slate-700 rounded">
                                                             {ICONS.Delete}
                                                         </button>
@@ -668,7 +669,7 @@ ${customer.name}!
                                             {formatCurrency(payment.amountToPay, appSettings.showCents)} ₽
                                         </td>
                                         <td className="px-4 py-3">
-                                            <button
+{canEmployee(user,'collect')&&<>                                            <button
                                                 onClick={() => {
                                                     const roundedAmount = appSettings.showCents !== false
                                                         ? payment.amountToPay
@@ -678,7 +679,7 @@ ${customer.name}!
                                                 className="text-indigo-600 dark:text-indigo-400 font-bold text-xs border border-indigo-200 dark:border-indigo-800 px-3 py-1.5 rounded-lg hover:bg-indigo-600 hover:text-white transition-colors"
                                             >
                                                 Принять
-                                            </button>
+                                            </button></>}
                                         </td>
                                     </tr>
                                 ))}
@@ -768,7 +769,7 @@ ${customer.name}!
                                     <>
                                         <div className="fixed inset-0 z-10" onClick={() => setShowActionsMenu(false)}/>
                                         <div className="absolute right-0 mt-2 w-52 bg-white dark:bg-slate-800 rounded-xl shadow-lg border border-slate-100 dark:border-slate-700 py-1 z-20 animate-fade-in">
-                                            {onUpdateCustomer && (!isEmployee || user?.permissions?.canEdit) && (
+                                            {onUpdateCustomer && canEmployee(user,'editCustomer') && (
                                                 <button onClick={() => {
                                                     setShowActionsMenu(false);
                                                     setShowEditModal(true);
@@ -791,7 +792,7 @@ ${customer.name}!
                                                 </button>
                                             )}
                                             {/* 🔹 НОВОЕ: пункт "Документы" в меню действий */}
-                                            <button onClick={() => {
+{canEmployee(user,'documents')&&<>                                            <button onClick={() => {
                                                 setShowActionsMenu(false);
                                                 setShowDocumentsModal(true);
                                             }} className="w-full px-4 py-2.5 text-left text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center gap-2">
@@ -802,11 +803,11 @@ ${customer.name}!
                                                         {customer.documents.length}
                                                     </span>
                                                 )}
-                                            </button>
-                                            {onUpdateCustomer && onDeleteCustomer && (!isEmployee || (user?.permissions?.canEdit && user?.permissions?.canDelete)) && (
+                                            </button></>}
+                                            {onUpdateCustomer && onDeleteCustomer && !isEmployee && (
                                                 <div className="my-1 border-t border-slate-100 dark:border-slate-700"/>
                                             )}
-                                            {onDeleteCustomer && (!isEmployee || user?.permissions?.canDelete) && (
+                                            {onDeleteCustomer && canEmployee(user,'deleteCustomer') && (
                                                 <button onClick={() => {
                                                     setShowActionsMenu(false);
                                                     handleDeleteRequest();
@@ -890,7 +891,7 @@ ${customer.name}!
                     </section>}
 
                     {/* 🔹 Компактная ссылка на документы вместо полного списка */}
-                    <button
+{canEmployee(user,'documents')&&<>                    <button
                         onClick={() => setShowDocumentsModal(true)}
                         className="app-card customer-action-card w-full bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-100 dark:border-slate-700 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
                     >
@@ -906,7 +907,7 @@ ${customer.name}!
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-slate-400">
                             <polyline points="9 18 15 12 9 6"/>
                         </svg>
-                    </button>
+                    </button></>}
 
                     {!user?.blocked&&(user?.role==='manager'||user?.role==='admin')&&!customer.id.startsWith('system_')&&<button type="button" disabled={!portalAllowed&&(isIOSApp()||!onOpenTariffs)} onClick={()=>portalAllowed?setShowPortal(true):onOpenTariffs?.()} className="app-card customer-action-card flex min-h-16 w-full items-center gap-3 rounded-2xl border border-slate-100 bg-white p-4 text-left shadow-sm transition-colors hover:bg-slate-50 disabled:cursor-default dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300"><Link2 size={20} aria-hidden="true"/></span><span className="min-w-0 flex-1 text-sm font-semibold text-slate-800 dark:text-white">Кабинет клиента</span>{portalAllowed?<ChevronRight size={18} className="shrink-0 text-slate-400" aria-hidden="true"/>:<span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-primary-50 px-2 py-1 text-[10px] font-semibold text-primary-700 dark:bg-slate-700 dark:text-primary-300"><LockKeyhole size={12} aria-hidden="true"/>{portalLockedLabel}</span>}</button>}
 
@@ -1047,7 +1048,7 @@ ${customer.name}!
                 </div>
             )}
             {showEditModal && onUpdateCustomer && (
-                <CustomerFormSheet customer={customer} onClose={() => setShowEditModal(false)} onUpdate={onUpdateCustomer}/>
+                <CustomerFormSheet canSeeDocuments={canEmployee(user,'documents')} customer={customer} onClose={() => setShowEditModal(false)} onUpdate={onUpdateCustomer}/>
             )}
             {/* 🔹 НОВОЕ: модалка документов */}
             {showDocumentsModal && onUpdateCustomer && (

@@ -1,3 +1,4 @@
+import {canEmployee} from '../shared/employeeAccess';
 import React, { useState } from 'react';
 import Sheet from './Sheet';
 import { createPortal } from 'react-dom';
@@ -43,8 +44,8 @@ const SaleActionsMenu: React.FC<SaleActionsMenuProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const isEmployee = user?.role === 'employee';
-  const canDelete = !!onDeleteSale && user?.role !== 'investor' && (!isEmployee || !!user?.permissions?.canDelete);
-  const canEdit = !!onEditSale && user?.role !== 'investor' && (!isEmployee || !!user?.permissions?.canEdit);
+  const canDelete = !!onDeleteSale && user?.role !== 'investor' && (canEmployee(user,'deleteContract'));
+  const canEdit = !!onEditSale && user?.role !== 'investor' && (canEmployee(user,'editContract'));
   const canAddRecord = !!onAddCustomerRecord && user?.role !== 'investor' && (!isEmployee || !!user?.permissions?.canCreate);
 
   const print = () => {

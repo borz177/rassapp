@@ -268,6 +268,7 @@ export const loseSession = (message?: string) => {
   clearAgentCache();
   try {
     const u = JSON.parse(localStorage.getItem('user') || 'null');
+    if(u?.role==='employee') void withSnapshot(()=>offlineStorage.setCache('all_data',null));
     if (u?.id) localStorage.setItem(SESSION_USER_KEY, JSON.stringify({ id: u.id, email: u.email, name: u.name }));
   } catch { /* нет пользователя — e-mail просто не подставится */ }
   localStorage.removeItem('token');
@@ -325,12 +326,13 @@ const fetchWithAuth = async (
     // Сервер продлил токен (скользящий срок, см. auth в server/index.js).
     // Только если вход ещё есть: ответ мог прийти уже после выхода.
     const renewed = res.headers.get('x-renewed-token');
-    if (renewed && localStorage.getItem('token')) localStorage.setItem('token', renewed);
+    const sameSession = (baseHeaders['x-auth-token'] || null) === localStorage.getItem('token');
+    if (renewed && sameSession && baseHeaders['x-auth-token']) localStorage.setItem('token', renewed);
 
     if (res.status === 401) {
       // Вход, регистрация, сброс пароля: 401 там значит «неверный пароль» —
       // это строка в форме, а не конец сессии. Отдаём ответ как есть.
-      if (AUTH_ENDPOINT_RE.test(url)) return res;
+      if (AUTH_ENDPOINT_RE.test(url) || !sameSession) return res;
 
       let errorMessage = '';
       try {
@@ -505,13 +507,15 @@ export const api = {
       });
     },
     cashEntry: async (body: {requestId:string; accountId:string; destinationId?:string; amount:number; kind:'REINVEST'|'TRANSFER'; revision:number}
+      | {requestId:string;accountId:string;investorId:string;revision:number;planId:string;kind:'PROFIT_TRANSFER';amount:number;
+         destination:'PROFIT'|'CAPITAL';confirmed:true;managerBefore:number;investorBefore:number;capitalBefore?:number}
       | {requestId:string;accountId:string;entryId:string;revision:number;confirmed:true;kind:'CANCEL_REINVEST'}
       | {requestId:string;accountId:string;investorId:string;revision:number;planId:string;kind:'PLAN';manager:boolean;investor:boolean}
       | {requestId:string;accountId:string;investorId:string;revision:number;planId:string;kind:'MANUAL';source:'manager'|'investor';amount:number}) => {
       const owner = sessionOwnerId();
       await requireSyncedAccountingAudit();
       if (!owner || owner !== sessionOwnerId()) throw new Error('Обновите данные.');
-      const res = await fetchWithAuth(API_URL + (body.kind==='CANCEL_REINVEST'?'/cash/reinvestments/cancel':body.kind==='MANUAL'||body.kind==='PLAN' ? '/cash/investor' : '/cash/entries'), {
+      const res = await fetchWithAuth(API_URL + (body.kind==='CANCEL_REINVEST'?'/cash/reinvestments/cancel':body.kind==='MANUAL'||body.kind==='PLAN'||body.kind==='PROFIT_TRANSFER' ? '/cash/investor' : '/cash/entries'), {
         method: 'POST', timeout: 30000, body: JSON.stringify(body),
       });
       const changed = await res.json().catch(() => ({}));
@@ -979,6 +983,7 @@ export const api = {
 
     // Data Sync
      fetchAllData: async (): Promise<any> => {
+    const employeeSession=JSON.parse(localStorage.getItem('user')||'null')?.role==='employee';
     let data: any = null;
     const requestedAt = Date.now();
     try {
@@ -1005,6 +1010,13 @@ export const api = {
         }
       }
 
+      if(employeeSession && !data.employeeAccess) throw new Error('Не удалось проверить доступ сотрудника.');
+      if(data.employeeAccess){
+        if(!employeeSession || data.employeeId!==sessionOwnerId()) throw new Error('Аккаунт изменился.');
+        // Не смешиваем ответ с ранее разрешёнными полями и чужим снимком на общем устройстве.
+        await withSnapshot(()=>offlineStorage.setCache('all_data',null));
+        return data;
+      }
       // Сервер собирал ответ до записей, дошедших за время запроса, — накладываем их
       for(const a of data.accounts||[])if(a.poolAccounting?.revision)latestPoolRevisions.set(`${sessionOwnerId()}:${a.id}`,Math.max(latestPoolRevisions.get(`${sessionOwnerId()}:${a.id}`)||0,a.poolAccounting.revision));
       applyDelivered(data, requestedAt);
@@ -1013,6 +1025,7 @@ export const api = {
       // Серверные версии — до наложения очереди ниже: от них считается разница отложенных правок
       MERGED_COLLECTIONS.forEach(c => (data[c] || []).forEach((i: any) => rememberServer(c, i)));
     } catch (error: any) {
+      if(employeeSession) throw error;
       // 🔥 2. УМНАЯ ОБРАБОТКА ОШИБОК (не пугаем пользователя и консоль)
       const isNetworkError =
           error.message === 'TOKEN_EXPIRED' ||
@@ -1539,32 +1552,35 @@ export const api = {
         if (!res.ok) throw new Error('Failed to reset account');
     },
 
-    updateUser: async (user: User) => {
-      try {
-        const res = await fetchWithAuth(`${API_URL}/users/manage`, {
-          method: 'POST',
-          body: JSON.stringify({ action: 'update', userData: user })
-        });
-        if (!res.ok) throw new Error('Failed to update user');
+    teamAccess: async () => {
+        const res=await fetchWithAuth(API_URL+'/team/access',{cache:'no-store'});
+        if(!res.ok) throw new Error('Не удалось проверить доступ.');
         return res.json();
-      } catch (error: any) {
-        if (error.message === 'TOKEN_EXPIRED') throw error;
-        console.warn("Offline mode: updateUser not queued (users managed separately)");
-        return { success: true, user };
-      }
+    },
+    teamActions: async (action?: Record<string,unknown>, employeeId?:string) => {
+        const res=await fetchWithAuth(API_URL+'/team/actions'+(employeeId?'?employeeId='+encodeURIComponent(employeeId):''),{
+          method:action?'POST':'GET',body:action?JSON.stringify(action):undefined,
+        });
+        const data=await res.json();
+        if(!res.ok) throw new Error(data.msg||'Операция не выполнена.');
+        return data;
+    },
+
+    updateUser: async (user: User) => {
+        const res = await fetchWithAuth(API_URL+'/users/manage', {
+          method: 'POST', body: JSON.stringify({ action:'update', userData:user })
+        });
+        const data=await res.json();
+        if(!res.ok || !data.success) throw new Error(data.msg||'Изменения не сохранены.');
+        return data;
     },
 
     deleteUser: async (userId: string) => {
-        const response = await fetchWithAuth(`${API_URL}/users/manage`, {
-            method: 'POST',
-            body: JSON.stringify({ action: 'delete', userData: { id: userId } })
+        const response = await fetchWithAuth(API_URL+'/users/manage', {
+            method: 'POST', body: JSON.stringify({ action:'delete', userData:{ id:userId } })
         });
-        if (response.status === 409) {
-            const error = await response.json().catch(() => ({}));
-            if (error.code === 'POOL_MEMBER_DELETE_BLOCKED') {
-                throw Object.assign(new Error(error.msg), { code: error.code });
-            }
-        }
+        const data=await response.json();
+        if(!response.ok || !data.success) throw Object.assign(new Error(data.msg||'Удаление не выполнено.'),{code:data.code});
     },
 
     updateProfile: async (userId: string, profileData: { name?: string; phone?: string; email?: string }): Promise<User> => {

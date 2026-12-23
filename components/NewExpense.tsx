@@ -55,7 +55,8 @@ interface NewExpenseProps {
     description?: string;
   } | null;
   onClose: () => void;
-  onSubmit: (data: any) => void | Promise<void>;
+  employee?:boolean;
+  onSubmit: (data: any) => void | Promise<void|{pending:boolean}>;
   /** Свои категории из настроек — те же, что заводят в приходе */
   categories?: string[];
 }
@@ -88,7 +89,7 @@ const checkDuplicateExpense = (
 };
 
 const NewExpense: React.FC<NewExpenseProps> = ({
-  investors, accounts, expenses, employees, suppliers, sales, movements = [], products = [], showSupplierCategory, initialData, onClose, onSubmit
+  employee=false,investors, accounts, expenses, employees, suppliers, sales, movements = [], products = [], showSupplierCategory, initialData, onClose, onSubmit
 , categories = [], appSettings, retailSales = [], userId,onPoolChanged}) => {
   const employeeList: User[] = employees || [];
   const supplierList: Supplier[] = suppliers || [];
@@ -504,7 +505,13 @@ const NewExpense: React.FC<NewExpenseProps> = ({
           investorId, amount, managerAmount: ownerSplit.managerAmount, confirmed: true,
         });
         onPoolChanged?.(result.changed);
-      } else await onSubmit(pendingExpenseData);
+      } else {
+        const result=await onSubmit(pendingExpenseData);
+        if(result && result.pending){
+          setShowConfirmModal(false);setPendingExpenseData(null);onClose();
+          alert('Запрос отправлен владельцу. Деньги пока не списаны.');return;
+        }
+      }
       if(pendingExpenseData.fromProfit) {
         const key=expenseChoiceKey(userId,pendingExpenseData.accountId,pendingExpenseData.category);
         try{if(key)localStorage.setItem(key,pendingExpenseData.profitSource);}catch{}
@@ -682,9 +689,9 @@ const NewExpense: React.FC<NewExpenseProps> = ({
                         onChange={e => setCategory(e.target.value)}
                      >
                          <option value="General">Общее</option>
-                         <option value="Моя выплата">Моя выплата</option>
+                         {!employee&&<option value="Моя выплата">Моя выплата</option>}
                          <option value="Rent">Аренда</option>
-                         <option value="Salary">Зарплата</option>
+                         {!employee&&<option value="Salary">Зарплата</option>}
                          <option value="Marketing">Маркетинг</option>
                          <option value="Taxes">Налоги</option>
                          <option value="Закят">Закят</option>

@@ -1,8 +1,10 @@
+import {canEmployee} from '../shared/employeeAccess';
 import SmoothDisclosureBody from './SmoothDisclosureBody';
 import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { Sun, Moon, Monitor, LoaderCircle, WifiOff, CloudOff, CheckCircle2 } from 'lucide-react';
 import { AppSettings, ViewState, User, NotificationSettings, NotificationEventToggles } from '../types';
 import { ICONS, APP_VERSION, THEMES } from '../constants';
+import { DEFAULT_APP_SETTINGS } from '../src/appSettings';
 import { PrivacyPolicy, DataProcessingAgreement, ClientDataTerms, PublicOffer } from './LegalDocs';
 import { api, API_URL } from '../services/api';
 import GlassSheet from './GlassSheet';
@@ -383,7 +385,8 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
     alert("Настройки сохранены!");
   };
 
-  const handleThemeChange = (themeKey: 'PURPLE' | 'BLUE' | 'GREEN' | 'BLACK') => {
+  const selectedTheme = appSettings.theme ?? DEFAULT_APP_SETTINGS.theme;
+  const handleThemeChange = (themeKey: keyof typeof THEMES) => {
       onUpdateSettings({
           ...appSettings,
           theme: themeKey
@@ -620,13 +623,14 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
           <div className="flex items-center justify-between gap-3">
               <div>
                   <p className="font-medium text-slate-700 dark:text-slate-300">Показывать копейки</p>
-                  <p className="text-sm text-slate-500 dark:text-slate-400">Отображать дробную часть в суммах (например, 100.50 ₽)</p>
+                  <p className="text-sm text-slate-500 dark:text-slate-400">Например, 100,50 ₽</p>
               </div>
               <label className="relative inline-flex items-center cursor-pointer">
                   <input
                       type="checkbox"
+                      aria-label="Показывать копейки"
                       className="sr-only peer"
-                      checked={appSettings.showCents ?? false}
+                      checked={appSettings.showCents ?? DEFAULT_APP_SETTINGS.showCents}
                       onChange={(e) => onUpdateSettings({ ...appSettings, showCents: e.target.checked })}
                   />
                   <div className="w-11 h-6 bg-slate-200 dark:bg-slate-600 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-indigo-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600"></div>
@@ -910,9 +914,10 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
               {(Object.keys(THEMES) as Array<keyof typeof THEMES>).map((themeKey) => (
                   <button
                       key={themeKey}
+                      aria-pressed={selectedTheme === themeKey}
                       onClick={() => handleThemeChange(themeKey)}
                       className={`p-3 rounded-xl border-2 transition-all flex items-center gap-3 ${
-                          (appSettings.theme || 'PURPLE') === themeKey
+                          selectedTheme === themeKey
                               ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/40'
                               : 'border-slate-100 dark:border-slate-700 hover:border-indigo-200 dark:hover:border-indigo-800'
                       }`}
@@ -922,7 +927,7 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
                           style={{ backgroundColor: THEMES[themeKey].primary[600] }}
                       ></div>
                       <span className={`text-sm font-medium ${
-                          (appSettings.theme || 'PURPLE') === themeKey ? 'text-indigo-900 dark:text-indigo-300' : 'text-slate-600 dark:text-slate-300'
+                          selectedTheme === themeKey ? 'text-indigo-900 dark:text-indigo-300' : 'text-slate-600 dark:text-slate-300'
                       }`}>
                           {THEMES[themeKey].name}
                       </span>
@@ -957,8 +962,8 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
       {/* Данные и документы */}
       <SettingsGroup>
       {/* 👇 ОБЪЕДИНЁННЫЙ БЛОК: Работа с данными (Экспорт + Импорт) */}
-       {!isEmployee && (
-      <SettingsAccordion title="Работа с данными" icon={<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m7 10 5 5 5-5" /><path d="M12 15V3" /></svg>} tone="bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-300">
+       {canEmployee(user,'exportData') && (
+      <SettingsAccordion title="Работа с данными"  icon={<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m7 10 5 5 5-5" /><path d="M12 15V3" /></svg>} tone="bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-300">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {/* Кнопка ЭКСПОРТА */}
               <button
@@ -977,7 +982,7 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
               </button>
 
               {/* Кнопка ИМПОРТА */}
-              <button
+{!isEmployee&&<>              <button
                   onClick={() => setShowImportModal(true)}
                   className="py-4 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 font-bold rounded-xl hover:bg-indigo-100 dark:hover:bg-indigo-900/50 border border-indigo-100 dark:border-indigo-900/50 flex flex-col items-center justify-center gap-2 transition-colors group"
               >
@@ -990,7 +995,7 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
                   </div>
                   <span className="text-sm">Импорт из Excel</span>
                   <span className="text-[10px] font-normal text-indigo-600/70 dark:text-indigo-400/70">Сверка данных и помощь ИИ</span>
-              </button>
+              </button></>}
           </div>
 
       </SettingsAccordion>
@@ -1044,7 +1049,7 @@ const Settings: React.FC<SettingsProps> = ({ appSettings, shopAllowed = false, c
       </SettingsAccordion>
 
             {/* 🔥 СКРЫВАЕМ УПРАВЛЕНИЕ ДАННЫМИ ОТ СОТРУДНИКОВ */}
-      {!isEmployee && (
+      {canEmployee(user,'exportData') && (
           <SettingsAccordion title="Управление данными" subtitle="Сброс данных и удаление аккаунта" icon={<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M10 11v6M14 11v6" /></svg>} tone="bg-rose-50 dark:bg-rose-900/30 text-rose-600 dark:text-rose-300">
               <button
                   onClick={() => setShowClearModal(true)}

@@ -8,7 +8,8 @@ const validAmount = n => Number.isFinite(n) && n > 0 && Number.isSafeInteger(cen
 // Денежных поступлений и расходов здесь нет.
 function capitalize(account, investor, source, amount, date, id, month) {
   const entry = { id, date, amount, kind: 'REINVEST', ...(month ? { month } : {}) };
-  if (source === 'investor') {
+  if (source === 'transfer') entry.fromManager = true;
+  if (source === 'investor' || source === 'transfer') {
     entry.investorId = investor.id;
     const periods = investor.investmentPeriods?.length ? investor.investmentPeriods : [{
       id: 'legacy', joinedDate: investor.joinedDate, leftPoolDate: investor.leftPoolDate, initialAmount: investor.initialAmount,
@@ -26,9 +27,11 @@ function capitalize(account, investor, source, amount, date, id, month) {
 
 async function changeInvestorCash(deps, user, body, automatic = false) {
   const { accountId, investorId, kind, source, requestId, amount, revision, planId } = body || {};
+  const transfer = kind === 'PROFIT_TRANSFER';
   if (!['manager','admin'].includes(user.role)) fail(403, 'Доступно владельцу счёта.');
   if (!automatic && (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/i.test(requestId) ||
-    (kind === 'MANUAL' ? !validAmount(amount) || !['investor','manager'].includes(source)
+    (transfer ? !validAmount(amount) || amount > 1e11 || body.confirmed !== true || !['PROFIT','CAPITAL'].includes(body.destination)
+      : kind === 'MANUAL' ? !validAmount(amount) || !['investor','manager'].includes(source)
       : kind !== 'PLAN' || typeof body.investor !== 'boolean' || typeof body.manager !== 'boolean')))
     fail(400, 'Проверьте источник и сумму.');
   const owner = user.id;
@@ -62,7 +65,9 @@ async function changeInvestorCash(deps, user, body, automatic = false) {
     }
     const previous = !automatic && a.cashEntries?.find(r=>r.id===requestId);
     if (previous || (!automatic && plan?.id === requestId)) {
-      const same = previous ? kind === 'MANUAL' && previous.amount === amount && source === (previous.investorId ? 'investor' : 'manager')
+      const same = previous ? previous.amount === amount && (transfer
+        ? previous.investorId === investorId && (body.destination === 'CAPITAL' ? previous.fromManager : previous.kind === kind)
+        : previous.kind === 'REINVEST' && !previous.fromManager && kind === 'MANUAL' && source === (previous.investorId ? 'investor' : 'manager'))
         : kind === 'PLAN' && plan.manager === body.manager && plan.investor === body.investor;
       if (!same) fail(409,'Запрос уже исполнен с другими параметрами.');
     } else {
@@ -74,7 +79,14 @@ async function changeInvestorCash(deps, user, body, automatic = false) {
         if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(plan.month)) fail(409,'Проверьте настройки автоперевода.');
         while (plan.month < month) {
           const next = P.nextPoolMonth(plan.month), end = P.poolMonthStart(next) - 1;
-          const net = balance(end, P.poolMonthStart(plan.month)), available = balance(end), today = balance(now);
+          const start = P.poolMonthStart(plan.month);
+          const net = balance(end, start), available = balance(end), today = balance(now);
+          // Режим «В прибыль» оставляет перевод доступным к выплате. Автоматически
+          // капитализируем только остаток обычных начислений, как в общем пуле.
+          for (const r of P.profitTransfers(a)) {
+            if (P.poolTime(r.date) >= start && P.poolTime(r.date) <= end)
+              net.investor = (cents(net.investor) - cents(r.amount)) / 100;
+          }
           for (const side of ['manager','investor']) {
             if (!plan[side] || !P.isPoolMemberActiveAt(i,end) || (side === 'investor' && linked)) continue;
             const value = Math.min(net[side], available[side], today[side]);
@@ -85,8 +97,23 @@ async function changeInvestorCash(deps, user, body, automatic = false) {
         }
       }
       if (!automatic) {
-        if (linked && (source === 'investor' || body.investor)) fail(409,'Вклад связан с другим счётом или пулом.');
-        if (kind === 'PLAN') {
+        if (!transfer && linked && (source === 'investor' || body.investor)) fail(409,'Вклад связан с другим счётом или пулом.');
+        if (transfer) {
+          if (!P.canReceiveProfit(a,i,now)) fail(409,'Выберите действующего инвестора счёта.');
+          const totals = balance(now);
+          if (!Number.isFinite(totals.manager) || amount > totals.manager) fail(409,'Недостаточно прибыли.');
+          if (body.managerBefore !== totals.manager || body.investorBefore !== totals.investor)
+            fail(409,'Остатки изменились. Обновите данные и откройте перевод заново.');
+          const date=new Date(now).toISOString();
+          if (body.destination === 'CAPITAL') {
+            if (P.capitalLinkedElsewhere(accounts,a.id,i.id)) fail(409,'Вклад связан с другим счётом. Выберите перевод в прибыль.');
+            if (!Number.isFinite(i.initialAmount) || body.capitalBefore !== i.initialAmount)
+              fail(409,'Вклад изменился. Откройте перевод заново.');
+            capitalize(a,i,'transfer',amount,date,requestId);
+          } else {
+            (a.cashEntries ??= []).push({id:requestId, date, investorId:i.id, kind, amount});
+          }
+        } else if (kind === 'PLAN') {
           if ((body.investor || body.manager) && !P.isPoolMemberActiveAt(i,now))
             fail(409,'Нет действующего вклада.');
           a.reinvestPlan = { id:requestId, month, manager:body.manager, investor:body.investor };
@@ -103,7 +130,7 @@ async function changeInvestorCash(deps, user, body, automatic = false) {
         if (result.rowCount !== 1) fail(409,'Данные изменились. Обновите данные.');
       };
       await save('accounts',a);
-      if (a.cashEntries?.slice(initialCount).some(r=>r.investorId)) await save('investors',i);
+      if (a.cashEntries?.slice(initialCount).some(r=>r.kind==='REINVEST' && r.investorId)) await save('investors',i);
     }
     await db.query('COMMIT');
     return { accounts:[a], investors:[i] };

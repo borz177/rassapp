@@ -26,6 +26,7 @@ interface AccountHeadProps {
   onToggleHideBalance: () => void;
   /** Кнопки «Приход/Расход/Операции». У сотрудника без права на деньги их нет */
   canMoveMoney?: boolean;
+  allowedActions?:string[];
   onAction: (action: string, payload?: any) => void;
   showCents?: boolean;
   /** Справа в ленте счетов на компьютере — переключатель «Рассрочка / Наличные» */
@@ -59,7 +60,7 @@ const ACTIONS = [
 
 const AccountHead: React.FC<AccountHeadProps> = ({
   accounts, accountBalances, selectedAccountId, onSelectAccount,
-  hideBalance, onToggleHideBalance, canMoveMoney = true, onAction, showCents = false, trailing,
+  hideBalance, onToggleHideBalance, canMoveMoney = true, allowedActions, onAction, showCents = false, trailing,
 }) => {
   const [pickerOpen, setPickerOpen] = useState(false);
 
@@ -152,7 +153,7 @@ const AccountHead: React.FC<AccountHeadProps> = ({
 
         {canMoveMoney && (
           <div className="flex items-stretch gap-2 mt-4 w-full max-w-xs">
-            {ACTIONS.map(a => (
+            {ACTIONS.filter(a=>!allowedActions||allowedActions.includes(a.id)).map(a => (
               <button
                 key={a.id}
                 onClick={() => onAction(a.id, { accountId: current ? current.id : null })}

@@ -12,6 +12,7 @@ interface TasksProps {
   userId: string;
   employees?: User[];
   isEmployee?: boolean;
+  canComplete?:boolean;
   // Заготовка задачи из договора или карточки клиента — окно откроется сразу заполненным
   draft?: Partial<Task> | null;
   onDraftConsumed?: () => void;
@@ -317,11 +318,12 @@ const TaskModal: React.FC<{
 // ─────────────────────────────────────────────────────────────────────────────
 const TaskRow: React.FC<{
   task: Task;
+  canComplete:boolean;
   onToggleDone: (task: Task) => void;
-  onToggleFavorite: (task: Task) => void;
-  onEdit: (task: Task) => void;
+  onToggleFavorite?: (task: Task) => void;
+  onEdit?: (task: Task) => void;
   onOpenCustomer?: (customerId: string) => void;
-}> = ({ task, onToggleDone, onToggleFavorite, onEdit, onOpenCustomer }) => {
+}> = ({ task, canComplete, onToggleDone, onToggleFavorite, onEdit, onOpenCustomer }) => {
   const overdue = isOverdue(task);
   // Даём анимации доиграть до того, как список пересортируется и строка уедет
   // в «Выполненные»: без этой паузы галочку просто не успеваешь увидеть.
@@ -344,9 +346,10 @@ const TaskRow: React.FC<{
       className={`group flex items-start gap-3 p-3.5 bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 hover:border-indigo-200 dark:hover:border-slate-600 transition-all cursor-pointer ${
         settling ? 'animate-task-settle' : ''
       }`}
-      onClick={() => onEdit(task)}
+      onClick={onEdit?() => onEdit(task):undefined}
     >
       <button
+        disabled={!canComplete}
         onClick={handleToggle}
         className={`shrink-0 mt-0.5 w-5 h-5 rounded-full border-2 flex items-center justify-center transition-all duration-200 ${
           task.isDone || settling
@@ -404,7 +407,7 @@ const TaskRow: React.FC<{
         </div>
       </div>
 
-      <button
+      {onToggleFavorite&&<button
         onClick={e => { e.stopPropagation(); onToggleFavorite(task); }}
         className={`shrink-0 p-1 rounded-lg transition-all ${
           task.isFavorite
@@ -414,7 +417,7 @@ const TaskRow: React.FC<{
         aria-label={task.isFavorite ? 'Убрать из избранного' : 'В избранное'}
       >
         {task.isFavorite ? ICONS.StarFilled : ICONS.Star}
-      </button>
+      </button>}
     </div>
   );
 };
@@ -422,7 +425,7 @@ const TaskRow: React.FC<{
 // ─────────────────────────────────────────────────────────────────────────────
 const Tasks: React.FC<TasksProps> = ({
   tasks, onSaveTask, onDeleteTask, userId,
-  employees = [], isEmployee = false, draft, onDraftConsumed, onOpenCustomer,
+  employees = [], isEmployee = false, canComplete=true, draft, onDraftConsumed, onOpenCustomer,
 }) => {
   const [activeTab, setActiveTab] = useState<TabKey>('ACTIVE');
   const [modalTask, setModalTask] = useState<Task | null>(null);
@@ -483,9 +486,9 @@ const Tasks: React.FC<TasksProps> = ({
   const list = activeTab === 'FAVORITES' ? favorites : activeTab === 'DONE' ? done : active;
 
   const emptyText =
-    activeTab === 'FAVORITES' ? { title: 'Нет избранных', hint: 'Отмечайте звёздочкой то, что важно не упустить' }
+    activeTab === 'FAVORITES' ? { title: 'Нет избранных', hint: isEmployee?'':'Отмечайте звёздочкой то, что важно не упустить' }
     : activeTab === 'DONE'    ? { title: 'Пока ничего не выполнено', hint: 'Отмеченные задачи появятся здесь' }
-                              : { title: 'Задач нет', hint: 'Добавьте первую — кнопкой в правом верхнем углу' };
+                              : { title: 'Задач нет', hint: isEmployee?'':'Добавьте первую — кнопкой в правом верхнем углу' };
 
   return (
     <div className="space-y-5 animate-fade-in pb-24 w-full max-w-3xl mx-auto px-4">
@@ -507,14 +510,14 @@ const Tasks: React.FC<TasksProps> = ({
           </div>
         </div>
 
-        <button
+        {!isEmployee&&<button
           onClick={openNew}
           className="w-11 h-11 rounded-2xl bg-gradient-to-r from-indigo-600 to-indigo-700 text-white flex items-center justify-center shadow-lg shadow-indigo-200 dark:shadow-none hover:from-indigo-700 hover:to-indigo-800 active:scale-95 transition-all"
           aria-label="Новая задача"
           title="Новая задача"
         >
           {ICONS.Add}
-        </button>
+        </button>}
       </div>
 
       {/* Вкладки */}
@@ -565,9 +568,9 @@ const Tasks: React.FC<TasksProps> = ({
             <TaskRow
               key={task.id}
               task={task}
-              onToggleDone={handleToggleDone}
-              onToggleFavorite={handleToggleFavorite}
-              onEdit={openEdit}
+              canComplete={canComplete} onToggleDone={handleToggleDone}
+              onToggleFavorite={isEmployee?undefined:handleToggleFavorite}
+              onEdit={isEmployee?undefined:openEdit}
               onOpenCustomer={onOpenCustomer}
             />
           ))}

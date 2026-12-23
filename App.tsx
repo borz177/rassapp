@@ -1,3 +1,5 @@
+import EmployeeCash, {ReasonSheet, type ReasonRequest} from './components/EmployeeCash';
+import { canEmployee, employeeRights, employeeScope } from './shared/employeeAccess';
 import {currentAgentScreen,type AgentScreen} from './src/agentScreen';
 import {clearAgentCache} from './src/agentPrivacy';
 import {isContractSigningEnabled} from './shared/contractSigning.js';
@@ -8,7 +10,6 @@ import {customerRecordContent,filterCustomerRecords} from './shared/customerReco
 import {toast} from './src/toast';
 import {passportPatchForDraft} from './src/assistantPassport';
 import {poolCapitalRequest,type MoneyActionContext} from './src/poolMoneyForms';
-import { buildReportData } from './src/reportData';
 
 import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react';
 const CustomerRecordSheet=lazy(()=>import('./components/CustomerRecordSheet'));
@@ -81,6 +82,7 @@ import { regeneratePaymentPlan, parseInputDate, toInputDate } from './src/saleMa
 import { cleanExtraPhones } from './src/customerPhones';
 import { Customer, CustomerPhone, CustomContractTemplate, Product, Sale, ViewState, Expense, User, Account, Investor, Payment, AppSettings, InvestorPermissions, Partnership, SubscriptionPlan, Supplier, Task, LossEvent, StockMovement, SaleStockItem, RetailSale as RetailSaleType, StockLocation, DEFAULT_WAREHOUSE_ID} from './types';
 import { getAppSettings, saveAppSettings } from './services/storage';
+import { withAppSettingsDefaults } from './src/appSettings';
 import { warmProductImages } from './src/productImageCache';
 import { watchWindowFocus } from './src/windowFocus';
 import { investorRelinkPlan } from './src/investorRelink';
@@ -167,6 +169,8 @@ const isApiDocs = path === "/api" || path === "/api/"
   const { resolvedTheme } = useTheme();
   // Auth State
   const [user, setUser] = useState<User | null>(null);
+  const [reasonRequest,setReasonRequest]=useState<ReasonRequest|null>(null);
+  const askReason=(title:string,approval:boolean)=>new Promise<string>(resolve=>setReasonRequest({title,approval,resolve}));
   const watchlistStatus = useWatchlistStatus(user);
   const showWatchlist = watchlistUiVisible(user);
   const watchlistCheck = user && watchlistStatus && watchlistCanSearch(watchlistStatus)
@@ -227,7 +231,7 @@ const isApiDocs = path === "/api" || path === "/api/"
   const [warehouses, setWarehouses] = useState<StockLocation[]>([]);
   // Заготовка задачи, переданная со страницы договоров или карточки клиента
   const [taskDraft, setTaskDraft] = useState<Partial<Task> | null>(null);
-  const [appSettings, setAppSettings] = useState<AppSettings>({ companyName: 'FinUchet' });
+  const [appSettings, setAppSettings] = useState<AppSettings>(() => withAppSettingsDefaults());
   // До отрисовки экранов: formatCurrency без второго аргумента берёт копейки отсюда
   setShowCentsDefault(appSettings.showCents === true);
 
@@ -602,20 +606,63 @@ useEffect(() => {
     return () => { cancelled = true; document.removeEventListener('visibilitychange', onVisible); };
   }, [user?.id, user?.role]);
 
- useEffect(() => {
+const clearEmployeeView=()=>{
+  setAccounts([]); setCustomers([]); setSales([]); setExpenses([]); setInvestors([]);
+  setProducts([]); setStockMovements([]); setWarehouses([]); setRetailSales([]);
+  setTasks([]); setCustomerRecords([]); setEditingSale(null); setSelectedCustomerId(null);
+  setDraftSaleData({}); setDraftExpenseData(null); setCustomerRecordDraft(null);
+  setCurrentView('DASHBOARD');
+};
+useEffect(() => {
   (window as any).__onSessionLost = () => {
+    if(user?.role==='employee') clearEmployeeView();
     setLostSession(lostSessionUser() || {});
     setUser(null);
   };
-  return () => {
-    delete (window as any).__onSessionLost;
+  return () => { delete (window as any).__onSessionLost; };
+}, [user?.id,user?.role]);
+
+// Сверяем только права. Полный набор данных нужен лишь при смене доступа.
+useEffect(()=>{
+  if(user?.role!=='employee') return;
+  let cancelled=false, checking=false;
+  const check=async()=>{
+    if(cancelled || checking || !navigator.onLine || document.hidden) return;
+    checking=true;
+    try {
+      const result=await api.teamAccess();
+      const current=JSON.parse(localStorage.getItem('user')||'null');
+      if(cancelled || result.employeeId!==user.id || current?.id!==user.id) return;
+      if(employeeAccessChanged(user,result.employeeAccess)){
+        clearEmployeeView();
+        await loadData();
+      }
+    } catch { /* Повтор при восстановлении связи. 401 обрабатывается в fetchWithAuth. */ }
+    finally {checking=false;}
   };
-}, []);
-
-
-
-
-
+  const timer=window.setInterval(check,45000);
+  document.addEventListener('visibilitychange',check);
+  window.addEventListener('online',check);
+  const onStorage=(event: StorageEvent)=>{
+    if(cancelled || event.key!=='user') return;
+    const saved=JSON.parse(event.newValue||'null');
+    if(saved?.id!==user.id){
+      clearEmployeeView();
+      setUser(null);
+    } else if(employeeAccessChanged(user,saved)){
+      clearEmployeeView();
+      void check();
+    }
+  };
+  window.addEventListener('storage',onStorage);
+  return ()=>{
+    cancelled=true;
+    window.clearInterval(timer);
+    document.removeEventListener('visibilitychange',check);
+    window.removeEventListener('online',check);
+    window.removeEventListener('storage',onStorage);
+  };
+},[user?.id,user?.role,user?.permissions,user?.allowedInvestorIds,user?.fullAccessInvestorIds]);
 
 // 🔹 В App.tsx — исправленная часть handleSync
   const refreshSyncStatus = React.useCallback(async () => {
@@ -637,6 +684,30 @@ useEffect(() => {
     const t = window.setInterval(refreshSyncStatus, 15000);
     return () => window.clearInterval(t);
   }, [refreshSyncStatus]);
+
+// Для сотрудника пустой список от сервера означает в том числе отзыв доступа.
+const employeeAccessChanged=(current:any,access:any)=>['permissions','allowedInvestorIds','fullAccessInvestorIds'].some(key=>JSON.stringify(current[key])!==JSON.stringify(access[key]));
+const applyEmployeeData=(data:any)=>{
+  if(!data?.employeeAccess) return false;
+  const current=JSON.parse(localStorage.getItem('user')||'null');
+  if(!current || current.role!=='employee' || current.id!==data.employeeId) return true;
+  const access=data.employeeAccess;
+  const updated={...current,...access};
+  const changed=employeeAccessChanged(current,access);
+  localStorage.setItem('user',JSON.stringify(updated));
+  setUser(updated);
+  setAccounts(data.accounts||[]);setCustomers(data.customers||[]);setProducts(data.products||[]);
+  setSales(data.sales||[]);setExpenses(data.expenses||[]);setInvestors(data.investors||[]);
+  setEmployees([]);setSuppliers([]);setPartnerships([]);setTasks(data.tasks||[]);
+  setRetailSales(data.retailSales||[]);setStockMovements(data.stockMovements||[]);setWarehouses(data.warehouses||[]);
+  setCustomerRecords(data.customerRecords||[]);setLockedInvestorIds(data.lockedInvestorIds||[]);setLockedAccountIds(data.lockedAccountIds||[]);
+  setAppSettings(withAppSettingsDefaults(data.settings));
+  if(changed){
+    setEditingSale(null);setDraftSaleData({});setDraftExpenseData(null);setSelectedCustomerId(null);
+    setCustomerRecordDraft(null);setCurrentView('DASHBOARD');
+  }
+  return true;
+};
 
 const handleSync = async () => {
   if (!navigator.onLine) return;
@@ -663,7 +734,7 @@ const handleSync = async () => {
     // 🔹 ВСЕГДА пытаемся получить свежие данные
     try {
       const freshData = await api.fetchAllData();
-      if (freshData) {
+      if (freshData && !applyEmployeeData(freshData)) {
         if (freshData.customers) setCustomers(prev => mergeServerData(prev, freshData.customers, 'customers', !!freshData.__fromCache));
         if (freshData.sales) setSales(prev => mergeServerData(prev, freshData.sales, 'sales', !!freshData.__fromCache));
         if (freshData.expenses) setExpenses(prev => mergeServerData(prev, freshData.expenses, 'expenses', !!freshData.__fromCache));
@@ -686,7 +757,7 @@ const handleSync = async () => {
               user ? `settings_${user.id}` : '',
               recentLocalWritesRef.current,
               getUnsyncedIds())) {
-          setAppSettings(freshData.settings);
+          setAppSettings(withAppSettingsDefaults(freshData.settings));
           saveAppSettings(freshData.settings);
         }
        
@@ -903,7 +974,8 @@ useEffect(() => {
 
     // 3. 🔥 ВСЕГДА загружаем данные из кэша IndexedDB мгновенно
         
-    if (hasLocalData) {
+    if (hasLocalData && localUser?.role!=='employee') {
+        setAppSettings(getAppSettings());
         try {
             // 🔥 ОБЕРТЫВАЕМ IndexedDB В ТАЙМАУТ (3 секунды)
             const cachedData = await withTimeout(offlineStorage.getCache('all_data'), 3000);
@@ -970,7 +1042,7 @@ useEffect(() => {
                 if (cachedData.retailSales) setRetailSales(cachedData.retailSales);
                 if (cachedData.warehouses) setWarehouses(cachedData.warehouses);
                 if (cachedData.employees) setEmployees(cachedData.employees);
-                if (cachedData.settings) setAppSettings(cachedData.settings);
+                if (cachedData.settings) setAppSettings(withAppSettingsDefaults(cachedData.settings));
             }
         } catch (e) {
             console.warn('⚠️ Не удалось загрузить кэш (таймаут или ошибка):', e);
@@ -1005,7 +1077,7 @@ useEffect(() => {
 
             // Получаем свежие данные и умно мёржим их с локальными
             const freshData = await api.fetchAllData();
-            if (freshData) {
+            if (freshData && !applyEmployeeData(freshData)) {
               if (freshData.customers) setCustomers(prev => mergeServerData(prev, freshData.customers, 'customers', !!freshData.__fromCache));
               if (freshData.sales) setSales(prev => mergeServerData(prev, freshData.sales, 'sales', !!freshData.__fromCache));
               if (freshData.expenses) setExpenses(prev => mergeServerData(prev, freshData.expenses, 'expenses', !!freshData.__fromCache));
@@ -1025,7 +1097,7 @@ useEffect(() => {
                     `settings_${localUser.id}`,
                     recentLocalWritesRef.current,
                     getUnsyncedIds())) {
-                setAppSettings(freshData.settings);
+                setAppSettings(withAppSettingsDefaults(freshData.settings));
                 saveAppSettings(freshData.settings);
               }
              
@@ -1043,8 +1115,6 @@ useEffect(() => {
       hideSplash();
     }
 
-    // 7. Настройки (на всякий случай, если кэш пуст)
-    setAppSettings(getAppSettings());
   };
 
   initApp();
@@ -1244,61 +1314,18 @@ const replaceIfIdsChanged = <T extends { id: string }>(setter: React.Dispatch<Re
 
 useEffect(() => {
     if (user?.role === 'employee') {
-        const allowedIds = user.allowedInvestorIds || [];
-        const hasMainAccess = allowedIds.includes('MAIN_ACCOUNT');
-        const investorIds = allowedIds.filter(id => id !== 'MAIN_ACCOUNT');
-
-        const safeFullAccessIds = (user.fullAccessInvestorIds || []).filter(id => allowedIds.includes(id));
-        const hasFullMainAccess = safeFullAccessIds.includes('MAIN_ACCOUNT');
-        const fullAccessInvestorIdSet = new Set(safeFullAccessIds.filter(id => id !== 'MAIN_ACCOUNT'));
-
-        // 1. Инвесторы
-        const filteredInvestors: Investor[] = investors.filter((inv: Investor) => investorIds.includes(inv.id));
-        replaceIfIdsChanged(setInvestors, filteredInvestors);
-
-        // 2. Счета
-        const filteredAccounts: Account[] = accounts.filter((acc: Account) => {
-            const isMainAccount = !acc.ownerId || acc.type === 'MAIN';
-            if (isMainAccount && hasMainAccess) return true;
-            if (acc.ownerId && investorIds.includes(acc.ownerId)) return true;
-            return false;
-        });
-        replaceIfIdsChanged(setAccounts, filteredAccounts);
-
-        const allowedAccountIds = new Set(filteredAccounts.map(acc => acc.id));
-        const fullAccessAccountIds = new Set(
-            filteredAccounts
-                .filter(acc => {
-                    const isMainAccount = !acc.ownerId || acc.type === 'MAIN';
-                    if (isMainAccount && hasFullMainAccess) return true;
-                    if (acc.ownerId && fullAccessInvestorIdSet.has(acc.ownerId)) return true;
-                    return false;
-                })
-                .map(acc => acc.id)
-        );
-        // Совместный договор относится ко всем своим счетам (Sale.funding)
-        const recordAccounts = (record: { accountId?: string; funding?: { accountId: string }[] }) =>
-            [record.accountId, ...(record.funding || []).map(f => f.accountId)].filter(Boolean) as string[];
-        const canSeeRecord = (record: { accountId?: string; createdByUserId?: string; funding?: { accountId: string }[] }) => {
-            const ids = recordAccounts(record);
-            if (!ids.some(id => allowedAccountIds.has(id))) return false;
-            if (ids.some(id => fullAccessAccountIds.has(id))) return true;
-            return record.createdByUserId === user.id;
-        };
-
-        // 3. Продажи и расходы
-        const filteredSales: Sale[] = sales.filter(canSeeRecord);
-        replaceIfIdsChanged(setSales, filteredSales);
-        const filteredExpenses: Expense[] = expenses.filter(canSeeRecord);
-        replaceIfIdsChanged(setExpenses, filteredExpenses);
-
-        // 4. 🔥 КЛИЕНТЫ: те, кто есть в отфильтрованных продажах, + клиенты, которых сотрудник
-        // сам добавил (иначе только что созданный клиент без договора «пропадает» из списка).
-        const allowedCustomerIds = new Set(filteredSales.map((s: Sale) => s.customerId));
-        const filteredCustomers: Customer[] = customers.filter((c: Customer) => allowedCustomerIds.has(c.id) || c.createdByUserId === user.id);
-        replaceIfIdsChanged(setCustomers, filteredCustomers);
+        const ids=user.allowedInvestorIds||[];
+        const scope=employeeScope(accounts,ids,user.fullAccessInvestorIds,user.id,user.permissions);
+        const shownAccounts=accounts.filter(a=>scope.levels.get(a.id));
+        const shownSales=sales.filter(scope.visible);
+        const contacts=new Set(shownSales.map(s=>s.customerId));
+        replaceIfIdsChanged(setAccounts,shownAccounts);
+        replaceIfIdsChanged(setSales,shownSales);
+        replaceIfIdsChanged(setExpenses,expenses.filter(scope.visible));
+        replaceIfIdsChanged(setInvestors,investors.filter(i=>ids.includes(i.id)));
+        replaceIfIdsChanged(setCustomers,customers.filter(c=>contacts.has(c.id)||!!shownAccounts.length&&c.createdByUserId===user.id));
     }
-}, [user, accounts, sales]);
+}, [user, accounts, sales, customers, expenses, investors]);
 
 
 
@@ -1421,6 +1448,7 @@ const loadData = async (currentUser?: User, skipLoadingState = true) => {
   // 🔥 Мы больше НЕ трогаем setIsLoading здесь, чтобы не мерцал экран
   try {
     const data = await api.fetchAllData();
+    if(applyEmployeeData(data)) return;
 
     if (!data) {
       console.warn('⚠️ loadData: получены пустые данные, сохраняем текущее состояние');
@@ -1444,9 +1472,10 @@ const loadData = async (currentUser?: User, skipLoadingState = true) => {
     if (data.suppliers) setSuppliers(prev => mergeServerData(prev, data.suppliers, 'suppliers', !!data.__fromCache));
     if (data.tasks) setTasks(prev => mergeServerData(prev, data.tasks, 'tasks', !!data.__fromCache));
     if (data.customerRecords) setCustomerRecords(prev => mergeServerData(prev, data.customerRecords, 'customerRecords', !!data.__fromCache));
-    if (data.employees?.length > 0 || employees.length === 0) setEmployees(data.employees || []);
+    if (Array.isArray(data.employees) && !data.__fromCache) setEmployees(data.employees || []);
 
-    let loadedSettings = data.settings || getAppSettings();
+    // У нового аккаунта нет настроек. Не подставляем выбор предыдущего пользователя устройства.
+    let loadedSettings = withAppSettingsDefaults(data.settings ?? (currentUser ? null : getAppSettings()));
     const activeUser = currentUser || user;
 
     if (activeUser?.whatsapp_settings) {
@@ -1502,11 +1531,10 @@ const loadData = async (currentUser?: User, skipLoadingState = true) => {
 };
 
   // ... (Access checks and calculation logic remain the same)
-  // Поле «Поставщик» в договоре — только тариф «Бизнес Pro». checkAccess открывает
-  // всё сотрудникам, а им нужен тариф менеджера (он приходит в user.subscription).
+  // Поле «Поставщик» доступно владельцу на тарифе «Бизнес Pro».
   // Уже выбранный в договоре поставщик виден всегда (см. NewSale).
   const supplierFieldAllowed = (() => {
-    if (!user || isInvestor) return false;
+    if (!user || isInvestor || isEmployee) return false;
     if (user.role === 'admin') return true;
     const s = user.subscription;
     return !!s && s.plan === 'BUSINESS_PRO' && new Date() <= new Date(s.expiresAt);
@@ -1536,7 +1564,12 @@ const loadData = async (currentUser?: User, skipLoadingState = true) => {
       return aiSub.plan === 'BUSINESS' || aiSub.plan === 'BUSINESS_PRO';
     }
 
-    if (isEmployee || isInvestor || user.role === 'admin') return true;
+    if (isEmployee) {
+      if (['INVESTORS','EMPLOYEES','SUPPLIERS','INVESTOR_POOLS','API','WHATSAPP_GREEN'].includes(feature)) return false;
+      if (feature==='WHATSAPP' && !canEmployee(user,'whatsapp')) return false;
+      if (feature==='SHOP' && !canEmployee(user,'canUseShop')) return false;
+    }
+    if (isInvestor || user.role === 'admin') return true;
 
     const sub = user.subscription || { plan: 'TRIAL', expiresAt: new Date(0).toISOString() };
     const isExpired = new Date() > new Date(sub.expiresAt);
@@ -1710,9 +1743,6 @@ const dashboardStats = useMemo(() => {
     });
     return periodProfit;
   }, [moneySales, accounts, investors, myProfitPeriod, isManager, profitFromPaymentsOnly]);
-  const reportData = useMemo(() => isManager ? buildReportData({
-    filters: reportFilters, sales: moneySales, accounts, investors, expenses, employees, appSettings,
-  }) : null, [reportFilters, moneySales, accounts, investors, expenses, employees, isManager, profitFromPaymentsOnly, appSettings.collectedWithoutDownPayment]);
 
   // 📱 Выход из аккаунта на iPhone: сначала отвязать телефон от его уведомлений —
   // пока жив токен входа, без него сервер запрос не примет. Без сети выход не ждёт
@@ -1727,6 +1757,7 @@ const dashboardStats = useMemo(() => {
   const handleAuthSuccess = async (loggedInUser: User) => {
       localStorage.removeItem(SESSION_USER_KEY);
       setLostSession(null);
+      setAppSettings(withAppSettingsDefaults());
       setUser(loggedInUser);
       await loadData(loggedInUser);
       // Записи, отложенные, пока входа не было, — отправляем сразу
@@ -1809,6 +1840,8 @@ const dashboardStats = useMemo(() => {
   };
 
   const handleAction = (action: string, ctx?: MoneyActionContext) => {
+      const required:Record<string,string>={CREATE_SALE:'createContract',INCOME:'collect',EXPENSE:'expense'};
+      if(required[action]&&!canEmployee(user,required[action])) return alert('Нет доступа к этой операции.');
       switch (action) {
         case 'VIEW_CONTRACTS':
             setActiveContractTab('ALL');
@@ -1830,7 +1863,7 @@ const dashboardStats = useMemo(() => {
           case 'WAREHOUSE': if (!shopAvailable) break; setPreviousView(currentView); setCurrentView('WAREHOUSE'); break;
           case 'JOURNAL': if (!shopAvailable) break; setJournalDocId(null); setPreviousView(currentView); setCurrentView('JOURNAL'); break;
           case 'SUPPLIERS': setPreviousView(currentView); setCurrentView('SUPPLIERS'); break;
-          case 'RETAIL_SALE': if (!shopAvailable) break; setPreviousView(currentView); setCurrentView('RETAIL_SALE'); break;
+          case 'RETAIL_SALE': if (!shopAvailable || !canEmployee(user,'shopWrite')) break; setPreviousView(currentView); setCurrentView('RETAIL_SALE'); break;
           case 'MANAGE_PRODUCTS': setCurrentView('MANAGE_PRODUCTS'); break;
           case 'TASKS': setPreviousView(currentView); setCurrentView('TASKS'); break;
           case 'ADD_CUSTOMER': setCurrentView('CUSTOMERS'); break;
@@ -1910,43 +1943,6 @@ const removeFromList = <T extends { id: string }>(setter: React.Dispatch<React.S
   // удаления, могла бы "воскресить" только что удалённую запись (см. mergeServerData).
   recentLocalWritesRef.current.set(id, Date.now());
   setter(prev => prev.filter(i => i.id !== id));
-};
-
-// 🔹 Фильтрация данных для сотрудника по разрешённым инвесторам
-const filterDataForEmployeeClient = (data: any, allowedIds: string[]) => {
-    // Если массив пустой, сотрудник не видит ничего (кроме своих настроек)
-    if (!allowedIds || allowedIds.length === 0) {
-        return { ...data, investors: [], accounts: [], sales: [], expenses: [] };
-    }
-
-    const hasMainAccess = allowedIds.includes('MAIN_ACCOUNT');
-    const investorIds = allowedIds.filter((id: string) => id !== 'MAIN_ACCOUNT');
-
-    // 1. Инвесторы
-    const filteredInvestors = (data.investors || []).filter((inv: Investor) => investorIds.includes(inv.id));
-
-    // 2. Счета: разрешенные инвесторы ИЛИ основной счет
-    const filteredAccounts = (data.accounts || []).filter((acc: Account) => {
-        const isMainAccount = !acc.ownerId || acc.type === 'MAIN';
-        if (isMainAccount && hasMainAccess) return true; // Разрешаем основной счет
-        if (acc.ownerId && investorIds.includes(acc.ownerId)) return true; // Разрешаем счет инвестора
-        return false;
-    });
-
-    const allowedAccountIds = new Set(filteredAccounts.map((acc: Account) => acc.id));
-
-    // 3. Продажи и расходы только по разрешенным счетам
-    const filteredSales = (data.sales || []).filter((s: Sale) =>
-        [s.accountId, ...(s.funding || []).map(f => f.accountId)].some(id => id && allowedAccountIds.has(id)));
-    const filteredExpenses = (data.expenses || []).filter((e: Expense) => e.accountId && allowedAccountIds.has(e.accountId));
-
-    return {
-        ...data,
-        investors: filteredInvestors,
-        accounts: filteredAccounts,
-        sales: filteredSales,
-        expenses: filteredExpenses
-    };
 };
 
 // ✅ ОБНОВЛЁННЫЙ handleSaveSale — проверка лимита + правильная обработка ошибок
@@ -2325,7 +2321,7 @@ const handleSaveSale = async (data: any): Promise<any> => {
   }
 };
 const handleStartEditSale = (sale: Sale) => { 
-  if (isEmployee && !user?.permissions?.canEdit) {
+  if (!canEmployee(user,'editContract')) {
         alert("⛔ У вас нет прав на редактирование договоров.");
         return;
     }
@@ -2337,7 +2333,7 @@ const handleStartEditSale = (sale: Sale) => {
 // подтвердил удаление. Своего window.confirm здесь нет — модалка уже спросила,
 // второй системный вопрос поверх неё выглядел дублем.
 const handleDeleteSale = async (saleId: string) => {
-  if (isEmployee && !user?.permissions?.canDelete) {
+  if (!canEmployee(user,'deleteContract')) {
     throw new Error('У вас нет прав на удаление договоров.');
   }
 
@@ -2346,6 +2342,14 @@ const handleDeleteSale = async (saleId: string) => {
     throw new Error('Договор не найден.');
   }
 
+  if(isEmployee){
+    const reason=await askReason('Удаление договора',!!user?.permissions?.approveDelete);
+    if(!reason?.trim()) throw Object.assign(new Error('Удаление отменено.'),{code:'CANCELLED'});
+    const result=await api.teamActions({kind:'deleteContract',id:saleId,reason});
+    if(result.pending) {alert('Запрос отправлен владельцу. Договор пока сохранён.');throw Object.assign(new Error('Ожидает подтверждения.'),{code:'CANCELLED'});}
+    await loadData();
+    return;
+  }
   const monthlyPool = accounts.find(a => a.poolAccounting?.version === 1
     && (a.id === sale.accountId || sale.funding?.some(f => f.accountId === a.id)));
   if (monthlyPool && !isEmployee) {
@@ -2496,6 +2500,7 @@ const handleDeleteSale = async (saleId: string) => {
 const handleViewSaleSchedule = (sale: Sale) => { setSelectedCustomerId(sale.customerId); setInitialSaleIdForDetails(sale.id); setInitialSaleDirect(true); setPreviousView(currentView); setCurrentView('CUSTOMER_DETAILS'); };
 const handleIncomeSubmit = async (data: any, onSaved?: (result: { offline: boolean }) => Promise<void>) => {
     if (!user) return;
+    if (user.role==='employee' && (!canEmployee(user,'collect')||data.type!=='CUSTOMER_PAYMENT')) throw new Error('Можно принимать только разрешённые платежи клиентов.');
     const issue = moneyOperationIssue(data, accounts, investors);
     if (issue) throw new Error(issue);
     const poolCapital=poolCapitalRequest(data,accounts);
@@ -2587,6 +2592,7 @@ const handleIncomeSubmit = async (data: any, onSaved?: (result: { offline: boole
                 });
                 updateList(setSales, savedSale);
                 savedOffline = savedSale._isOffline === true;
+                if(user.role==='employee' && !savedOffline && canEmployee(user,'balance')) void loadData();
             } catch (err: any) {
                 // 🔒 Потерю входа api.saveItem обрабатывает сам: платёж в очереди,
                 // результат — как без связи. Ветка ниже — на случай старого поведения.
@@ -2657,58 +2663,28 @@ const handleIncomeSubmit = async (data: any, onSaved?: (result: { offline: boole
             }
         }
     }
-};  const handleExpenseSubmit = async (data: any) => { if (!user) return; const issue = moneyOperationIssue(data, accounts, investors); if (issue) throw new Error(issue); const poolCapital=poolCapitalRequest(data,accounts); if(poolCapital){const result=await api.poolRequest(poolCapital.accountId,'capital',poolCapital.body);handlePoolChanged(result.changed||{accounts:[result.account],investors:result.investors});return;} const ownerId = isEmployee && user.managerId ? user.managerId : user.id; const newExpense: Expense = { id: crypto.randomUUID(), userId: ownerId, createdByUserId: user.id, accountId: data.accountId, title: data.title, amount: data.amount, category: data.category, date: data.date, payoutType: data.payoutType, managerPayoutSource: data.managerPayoutSource, fromProfit: data.fromProfit, investorId: data.investorId, supplierId: data.supplierId, saleId: data.saleId, supplyDocId: data.supplyDocId, employeeId: data.employeeId, profitSource: data.profitSource, description: data.description || undefined }; const savedExpense = await api.saveItem('expenses', newExpense); updateList(setExpenses, savedExpense); if(data.payoutType === 'INVESTMENT' && data.investorId) { const inv = investors.find(i => i.id === data.investorId); if (inv) { const updatedInv = applyInvestmentDelta(inv, -Number(data.amount), data.date, newExpense.id); const savedInv = await api.saveItem('investors', updatedInv); updateList(setInvestors, savedInv); } } if (data.category === 'Оплата партнёру' && data.saleId) { const sale = sales.find(s => s.id === data.saleId); if (sale) { const newPaid = (sale.partnerDebtPaidAmount || 0) + Number(data.amount); const updatedSale = { ...sale, partnerDebtPaidAmount: newPaid, isPartnerDebtPaid: newPaid >= sale.buyPrice }; const savedSale = await api.saveItem('sales', updatedSale); updateList(setSales, savedSale); } } setDraftExpenseData(null); setCurrentView('OPERATIONS'); };
+};  const handleExpenseSubmit = async (data: any) => { if (!user) return;
+    if(isEmployee && (!canEmployee(user,'expense')||data.investorId||data.payoutType||data.employeeId||data.supplierId||data.managerPayoutSource||data.ownerSplit)) throw new Error('Доступны только обычные расходы.');
+    const issue = moneyOperationIssue(data, accounts, investors); if (issue) throw new Error(issue); const poolCapital=poolCapitalRequest(data,accounts); if(poolCapital){const result=await api.poolRequest(poolCapital.accountId,'capital',poolCapital.body);handlePoolChanged(result.changed||{accounts:[result.account],investors:result.investors});return;} const ownerId = isEmployee && user.managerId ? user.managerId : user.id; const newExpense: Expense = { id: crypto.randomUUID(), userId: ownerId, createdByUserId: user.id, accountId: data.accountId, title: data.title, amount: data.amount, category: data.category, date: data.date, payoutType: data.payoutType, managerPayoutSource: data.managerPayoutSource, fromProfit: data.fromProfit, investorId: data.investorId, supplierId: data.supplierId, saleId: data.saleId, supplyDocId: data.supplyDocId, employeeId: data.employeeId, profitSource: data.profitSource, description: data.description || undefined }; const limit=employeeRights(user.permissions).expenseLimit;
+    if(isEmployee && limit>0 && newExpense.amount>=limit){
+      const result=await api.teamActions({...newExpense,kind:'expense'});
+      if(result.pending) return {pending:true};
+    }
+    const savedExpense = await api.saveItem('expenses', newExpense); updateList(setExpenses, savedExpense);
+    if(isEmployee && !savedExpense._isOffline && canEmployee(user,'balance')) void loadData();
+    if(data.payoutType === 'INVESTMENT' && data.investorId) { const inv = investors.find(i => i.id === data.investorId); if (inv) { const updatedInv = applyInvestmentDelta(inv, -Number(data.amount), data.date, newExpense.id); const savedInv = await api.saveItem('investors', updatedInv); updateList(setInvestors, savedInv); } } if (data.category === 'Оплата партнёру' && data.saleId) { const sale = sales.find(s => s.id === data.saleId); if (sale) { const newPaid = (sale.partnerDebtPaidAmount || 0) + Number(data.amount); const updatedSale = { ...sale, partnerDebtPaidAmount: newPaid, isPartnerDebtPaid: newPaid >= sale.buyPrice }; const savedSale = await api.saveItem('sales', updatedSale); updateList(setSales, savedSale); } } setDraftExpenseData(null); setCurrentView('OPERATIONS'); };
  const handleAddEmployee = async (data: any) => {
-  if (!user || !isManager) return;
-
-  // 1️⃣ Проверка доступа (теперь работает только для BUSINESS)
-  if (!checkAccess('EMPLOYEES')) {
-    showUpgradeAlert("Сотрудники доступны только в тарифе Бизнес.");
-    return;
-  }
-
-  try {
-    // 2️⃣ Отправка на сервер
-    const newEmp = await api.createSubUser({ ...data, role: 'employee' });
-
-    // 3️⃣ Безопасное добавление в стейт
-    if (newEmp && newEmp.id) {
-      setEmployees(prev => [...prev, newEmp]);
-      showNotificationModal(
-        '✅ Сотрудник создан', 
-        `${newEmp.name} успешно добавлен в систему.`, 
-        'success'
-      );
-    } else {
-      throw new Error('Некорректный ответ сервера');
-    }
-
-  } catch (e: any) {
-    console.error("❌ Ошибка создания сотрудника:", e);
-
-    // 4️⃣ Умная обработка ошибок (как во всём приложении)
-    if (e.message?.includes('Email уже занят') || e.message?.includes('already exists')) {
-      showNotificationModal('⚠️ Email уже занят', 'Пользователь с таким email уже существует.', 'warning');
-    } 
-    else if (e.message?.includes('лимит') || e.message?.includes('Превышен')) {
-      showNotificationModal(
-        '🚫 Лимит сотрудников превышен', 
-        e.message, 
-        'error', 
-        isIOSApp() ? undefined : 'Перейти к тарифам',
-        isIOSApp() ? undefined : () => setCurrentView('TARIFFS')
-      );
-    } 
-    else {
-      showNotificationModal(
-        '❌ Ошибка', 
-        e.message || 'Не удалось создать сотрудника. Проверьте подключение.', 
-        'error'
-      );
-    }
-  }
-};
-  const handleUpdateEmployee = async (updatedData: User) => { if (isManager) { await api.updateUser(updatedData); updateList(setEmployees, updatedData); } };
+    if(!isManager || !checkAccess('EMPLOYEES')) throw new Error('Проверьте доступ по тарифу.');
+    const created=await api.createSubUser({...data,role:'employee'});
+    if(!created?.id) throw new Error('Сотрудник не создан.');
+    setEmployees(prev=>[...prev,created]);
+    await loadData();
+  };
+  const handleUpdateEmployee = async (updatedData:User) => {
+    if(!isManager) throw new Error('Только для владельца.');
+    const result=await api.updateUser(updatedData);
+    updateList(setEmployees,{...updatedData,...result.user,password:undefined});
+  };
   const handleDeleteEmployee = async (id: string) => { if (isManager) { await api.deleteUser(id); removeFromList(setEmployees, id); } };
 const handlePoolChanged = (changed: any) => {
   for(const item of changed.accounts || []) updateList(setAccounts,item,undefined,'accounts');
@@ -3279,6 +3255,7 @@ const handleUpdateInvestor = async (updated: Investor, password?: string) => {
 
 
 const handleDeleteCustomer = async (customerId: string) => {
+  if(!canEmployee(user,'deleteCustomer')) return alert('Нет доступа к удалению клиентов.');
   // 🔹 1. ГЛАВНАЯ ПРОВЕРКА: есть ли привязанные договоры?
   const customerSales = sales.filter(s => s.customerId === customerId);
 
@@ -3336,6 +3313,7 @@ const confirmDeleteCustomer = async () => {
   // 🛒 Склад. Товар сохраняется целиком, а не по полям: карточка большая, и
   // точечные обновления пришлось бы держать в синхроне с каждым новым полем.
   const handleSaveProduct = async (product: Product) => {
+    if(!canEmployee(user,'shopWrite')) throw new Error('Склад доступен только для просмотра.');
     if (!checkAccess('WRITE')) { showUpgradeAlert('Срок подписки истек.'); return; }
     if (!user) return;
     const ownerId = isEmployee && user.managerId ? user.managerId : user.id;
@@ -3345,6 +3323,7 @@ const confirmDeleteCustomer = async () => {
 
   const handleDeleteProductFull = async (id: string) => {
     if (!checkAccess('WRITE')) { showUpgradeAlert('Срок подписки истек.'); return; }
+    if (isEmployee && user?.permissions?.version===2) throw new Error('Товар может удалить только владелец.');
     await api.deleteItem('products', id);
     removeFromList(setProducts, id);
   };
@@ -3617,7 +3596,7 @@ const confirmDeleteCustomer = async () => {
   const handleDeleteStockDoc = async (movements: StockMovement[]): Promise<boolean> => {
     if (!user || movements.length === 0) return false;
     if (!checkAccess('WRITE')) { showUpgradeAlert('Срок подписки истек.'); return false; }
-    if (isEmployee && !user.permissions?.canDelete) return false;
+    if (isEmployee && (user.permissions?.version===2 || !user.permissions?.canDelete)) return false;
 
     const { products: reverted, shortages } = stockDocReversal(movements, products);
     // Окно подтверждения это уже не пускает, но проверяем и здесь: запрет
@@ -3798,7 +3777,7 @@ ${e?.message || ''}`);
     const saleWarehouseId = saleWarehouse?.id || DEFAULT_WAREHOUSE_ID;
 
     const savedSale = await api.saveItem('retailSales', {
-      ...sale, userId: ownerId, createdByUserId: user.id,
+      ...sale, warehouseId:saleWarehouseId, userId: ownerId, createdByUserId: user.id,
     }, {
       intent: {
         kind: 'retailSale',
@@ -3893,9 +3872,9 @@ ${e?.message || ''}`);
   };
 
   const handleAddProduct = async (name: string, price: number, stock: number) => { if (!checkAccess('WRITE')) { showUpgradeAlert("Срок подписки истек."); return; } if (user) { const ownerId = isEmployee && user.managerId ? user.managerId : user.id; const newProd = { id: crypto.randomUUID(), userId: ownerId, name, price, category: 'Общее', stock }; const saved = await api.saveItem('products', newProd); updateList(setProducts, saved); } };
-  const handleUpdateProduct = async (updated: Product) => { if (isEmployee && !user?.permissions?.canEdit) return; const saved = await api.saveItem('products', updated); updateList(setProducts, saved); };
+  const handleUpdateProduct = async (updated: Product) => { if (!canEmployee(user,'shopWrite')) return; const saved = await api.saveItem('products', updated); updateList(setProducts, saved); };
  const handleDeleteProduct = async (id: string) => {
-  if (isEmployee && !user?.permissions?.canDelete) return;
+  if (isEmployee && (user?.permissions?.version===2 || !user?.permissions?.canDelete)) return;
   
   // 🔹 🔑 ОПТИМИСТИЧНОЕ УДАЛЕНИЕ
   removeFromList(setProducts, id);
@@ -3910,6 +3889,7 @@ ${e?.message || ''}`);
   }
 };
 const handleAddCustomer = async (data: NewCustomerData) => {
+  if(!canEmployee(user,'createCustomer')) throw new Error('Нет доступа к созданию клиентов.');
   // 🔹 Проверка доступа
   if (!checkAccess('WRITE')) {
     showUpgradeAlert("Срок подписки истек.");
@@ -3961,7 +3941,7 @@ const handleAddCustomer = async (data: NewCustomerData) => {
   return saved;
 };
 const handleSaveSaleGuarantor = async (saleId: string, fields: import('./src/saleGuarantor').SaleGuarantorData) => {
-    if (!user || !checkAccess('WRITE') || isInvestor || (isEmployee && !user.permissions?.canEdit)) throw new Error('Нет доступа к изменению договора.');
+    if (!user || !checkAccess('WRITE') || isInvestor || (!canEmployee(user,'editContract')||!canEmployee(user,'documents'))) throw new Error('Нет доступа к изменению договора.');
     const session = sessionOwnerId();
     if (!session || !sales.some(sale => sale.id === saleId)) throw new Error('Откройте договор заново.');
     const saved = await api.updateSaleGuarantor(saleId, fields);
@@ -3998,7 +3978,7 @@ const handleDeleteCustomerRecord=async(id:string)=>{
     removeFromList(setCustomerRecords,id);
 };
 const handleChangeCustomerReminders = async (customerId: string, enabled: boolean) => {
-    if (!user || !checkAccess('WRITE') || isInvestor || (isEmployee && !user.permissions?.canEdit)) {
+    if (!user || !checkAccess('WRITE') || isInvestor || !canEmployee(user,'editCustomer')) {
         throw new Error('Нет доступа к изменению клиента.');
     }
     const current = customers.find(c => c.id === customerId);
@@ -4012,6 +3992,12 @@ const handleChangeCustomerReminders = async (customerId: string, enabled: boolea
     updateList(setCustomers, saved?.id === updated.id ? saved : updated, undefined, 'customers');
 };
 const handleUpdateCustomer = async (updated: Customer) => {
+    if(isEmployee){
+        if(!canEmployee(user,'editCustomer')) throw new Error('Нет доступа к изменению клиентов.');
+        const saved=await api.saveItem('customers',updated);
+        updateList(setCustomers,saved,undefined,'customers');
+        return;
+    }
     try {
         // 🔹 1. Оптимистичное обновление локального стейта (сразу видим изменения)
         updateList(setCustomers, updated, undefined, 'customers');
@@ -4080,6 +4066,12 @@ const handleAddAccount = async (name:string,type:Account['type']='CUSTOM',partne
   // а сохранение уходит следом — иначе галочка «выполнено» ставилась бы с задержкой сети.
   const handleSaveTask = async (task: Task) => {
     if (!user) return;
+    if(isEmployee){
+      if(!canEmployee(user,'canEdit')) return;
+      try { updateList(setTasks,await api.saveItem('tasks',task)); }
+      catch { alert('Не удалось изменить поручение.'); }
+      return;
+    }
     // Через updateList: он же отмечает запись как «только что изменена», и
     // фоновое обновление, начатое до правки, не откатит её на экране.
     updateList(setTasks, task);
@@ -4107,7 +4099,7 @@ const handleAddAccount = async (name:string,type:Account['type']='CUSTOM',partne
     }
   };
   const handleUndoPayment = async (saleId: string, paymentId: string) => {
-    if (isEmployee && !user?.permissions?.canDelete) {
+    if (!canEmployee(user,'reverse')) {
         alert("Нет прав на удаление");
         return;
     }
@@ -4120,6 +4112,16 @@ const handleAddAccount = async (name:string,type:Account['type']='CUSTOM',partne
             const discountAmount = (payment as any).discountAmount || 0;
             const amountToRestore = payment.amount + discountAmount;
 
+            if(isEmployee){
+                const reason=await askReason('Отмена платежа',!!user?.permissions?.approveReverse);
+                if(!reason?.trim()) return;
+                try {
+                  const result=await api.teamActions({kind:'reverse',id:saleId,paymentId,reason});
+                  if(result.pending) alert('Запрос отправлен владельцу. Платёж пока учтён.');
+                  else await loadData();
+                }catch(e){alert(e instanceof Error?e.message:'Платёж не отменён.');}
+                return;
+            }
             const monthlyPool = accounts.find(a => a.poolAccounting?.version === 1
                 && (a.id === sale.accountId || sale.funding?.some(f => f.accountId === a.id)));
             if (monthlyPool && !isEmployee) {
@@ -4166,7 +4168,7 @@ const handleAddAccount = async (name:string,type:Account['type']='CUSTOM',partne
     }
 };
   const handleEditPayment = async (saleId: string, paymentId: string, newDate: string) => {
-    if (isEmployee && !user?.permissions?.canEdit) { alert("Нет прав на редактирование"); return; }
+    if (isEmployee) { alert("Дату платежа может изменить владелец."); return; }
     const sale = sales.find((s: Sale) => s.id === saleId);
     if (sale) {
         const updatedSale = reconcileSalePaymentPlan({ ...sale, paymentPlan: sale.paymentPlan.map((p: Payment) => p.id === paymentId ? { ...p, date: newDate } : p) });
@@ -4181,8 +4183,8 @@ const handleAddAccount = async (name:string,type:Account['type']='CUSTOM',partne
         }
     }
   };
-  const handleInitiateDashboardPayment = (sale: Sale, amount: number) => { if (!checkAccess('WRITE')) { showUpgradeAlert("Срок подписки истек."); return; } setDraftSaleData({ type: 'CUSTOMER_PAYMENT', customerId: sale.customerId, saleId: sale.id, amount }); rememberFormReturn(); setCurrentView('CREATE_INCOME'); };
-  const handleInitiateCustomerPayment = (sale: Sale, payment: Payment) => { if (!checkAccess('WRITE')) { showUpgradeAlert("Срок подписки истек."); return; } setDraftSaleData({ type: 'CUSTOMER_PAYMENT', customerId: sale.customerId, saleId: sale.id, amount: payment.amount }); rememberFormReturn(); setCurrentView('CREATE_INCOME'); };
+  const handleInitiateDashboardPayment = (sale: Sale, amount: number) => { if(!canEmployee(user,'collect'))return alert('Нет права принимать платежи.'); if (!checkAccess('WRITE')) { showUpgradeAlert("Срок подписки истек."); return; } setDraftSaleData({ type: 'CUSTOMER_PAYMENT', customerId: sale.customerId, saleId: sale.id, amount }); rememberFormReturn(); setCurrentView('CREATE_INCOME'); };
+  const handleInitiateCustomerPayment = (sale: Sale, payment: Payment) => { if(!canEmployee(user,'collect'))return alert('Нет права принимать платежи.'); if (!checkAccess('WRITE')) { showUpgradeAlert("Срок подписки истек."); return; } setDraftSaleData({ type: 'CUSTOMER_PAYMENT', customerId: sale.customerId, saleId: sale.id, amount: payment.amount }); rememberFormReturn(); setCurrentView('CREATE_INCOME'); };
   // 🔒 При открытии выбора (клиента и т.п.) форма <NewSale> размонтируется, а её initialData —
   // editingSale || draftSaleData. Если не синхронизировать editingSale тоже, все несохранённые
   // правки (и сам выбор) при возврате в форму терялись бы, т.к. editingSale имеет приоритет.
@@ -4197,6 +4199,7 @@ const handleAddAccount = async (name:string,type:Account['type']='CUSTOM',partne
  * позвал, тот и решает, куда идти дальше.
  */
 const createCustomerQuick = async (data: NewCustomerData & {segment?: 'INSTALLMENT' | 'RETAIL'}) => {
+  if(!canEmployee(user,'createCustomer')) throw new Error('Нет доступа к созданию клиентов.');
   if (!user) throw new Error('Войдите в аккаунт заново.');
   if (!checkAccess('WRITE')) {
     showUpgradeAlert("Срок подписки истек.");
@@ -4741,6 +4744,12 @@ const handleUpdateProfile = async (data: { name: string; phone: string }) => {
     setUser(updatedUser);
     localStorage.setItem('user', JSON.stringify(updatedUser));
 };
+const contractSales = useMemo(() => {
+  if (!isInvestor) return sales;
+  const accountId = accounts.find(a => a.ownerId === user?.id)?.id || '';
+  return sales.filter(s => saleTouchesAccount(s, accountId));
+}, [sales, accounts, isInvestor, user?.id]);
+
 const contractCounts = useMemo(() => {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
@@ -4766,7 +4775,9 @@ const contractCounts = useMemo(() => {
 
   const handleDeleteOperation = async (op: any) => {
       if (!user) return;
-      if (isEmployee && !user.permissions?.canDelete) {
+      if(isEmployee){
+          if(op.type==='INCOME' && canEmployee(user,'reverse') && op.raw?.paymentPlan?.some((p:Payment)=>p.id===op.id && p.isPaid && p.isRealPayment!==false))
+            return handleUndoPayment(op.raw.id,op.id);
           alert("Нет прав на удаление");
           return;
       }
@@ -4918,6 +4929,7 @@ const handleSellerSignatureSaved = (result: {signature: AppSettings['sellerSigna
 };
 
 const handleUpdateSettings = async (newSettings: AppSettings, persistFirst = false) => {
+    if(isEmployee){setAppSettings(newSettings);return;}
     // Редактор шаблона закрывается только после успешного сохранения или постановки в офлайн-очередь.
     if (persistFirst) {
         if (!user) throw new Error('Войдите в аккаунт, чтобы сохранить шаблон.');
@@ -5195,7 +5207,8 @@ if (!user && !showSplash) {
 )}
               {/* Под журналом, открытым со страницы счёта, касса остаётся смонтированной:
                   иначе «назад» из чека вернул бы к списку счетов, а не на сам счёт. */}
-              {inViewChain('CASH_REGISTER') && (
+              {isEmployee && currentView==='CASH_REGISTER' && <EmployeeCash user={user} accounts={accounts} onAction={handleAction} history={handleSelectAccountForOperations}/>}
+              {!isEmployee && inViewChain('CASH_REGISTER') && (
   <ModalParkContext.Provider value={currentView !== 'CASH_REGISTER'}>
   <CashRegister
     partnershipAccountIds={partnerships.map(p => p.accountId)}
@@ -5265,7 +5278,7 @@ if (!user && !showSplash) {
                   <ModalParkContext.Provider value={currentView !== 'CONTRACTS'}>
                   <PagePush onClose={() => setCurrentView(backOf('CONTRACTS'))} showBackButton scrollKey="CONTRACTS">
                   <Contracts
-                      sales={isInvestor ? sales.filter(s => saleTouchesAccount(s, accounts.find(a => a.ownerId === user.id)?.id || '')) : sales}
+                      sales={contractSales}
                       customers={customers}
                       accounts={accounts}
                       activeTab={activeContractTab}
@@ -5280,7 +5293,7 @@ if (!user && !showSplash) {
                       watchlistStatus={watchlistStatus}
                       employees={employees}
                       appSettings={appSettings}
-                      onCreateTask={checkAccess("TASKS") ? handleCreateTaskFor : undefined}
+                      onCreateTask={!isEmployee&&checkAccess("TASKS") ? handleCreateTaskFor : undefined}
                    contractTemplatesAllowed={checkAccess('CONTRACT_TEMPLATES')}
                              />
                   </PagePush>
@@ -5351,7 +5364,8 @@ if (!user && !showSplash) {
                       userId={user.id}
                       employees={employees}
                       isEmployee={isEmployee}
-                      draft={taskDraft}
+                      canComplete={canEmployee(user,'canEdit')}
+                      draft={isEmployee?null:taskDraft}
                       onDraftConsumed={() => setTaskDraft(null)}
                       onOpenCustomer={handleSelectCustomer}
                   />
@@ -5397,14 +5411,15 @@ if (!user && !showSplash) {
                       customers={customers}
                       sales={sales}
                       segmentOf={shopAvailable ? customerSegments.of : undefined}
-                      canScanPassport={checkAccess('PASSPORT_SCAN')}
+                      canScanPassport={checkAccess('PASSPORT_SCAN')&&canEmployee(user,'documents')}
+                      canCreateCustomer={canEmployee(user,'createCustomer')} canSeeDocuments={canEmployee(user,'documents')}
                       onAddCustomer={handleAddCustomer}
                       onAddCustomerRecord={canAddCustomerRecord?handleAddCustomerRecord:undefined}
                       onSelectCustomer={handleSelectCustomer}
                       isActive={currentView === 'CUSTOMERS'}
                   />
               )}
-              {(currentView === 'CUSTOMER_DETAILS'||currentView==='TARIFFS'&&customerTariffsOpen.current) && selectedCustomerId &&
+              {(currentView === 'CUSTOMER_DETAILS'||currentView==='TARIFFS'&&customerTariffsOpen.current) && selectedCustomerId && customers.some(c=>c.id===selectedCustomerId) &&
                   <ModalParkContext.Provider value={currentView!=='CUSTOMER_DETAILS'}><PagePush onClose={() => setCurrentView(previousView)} scrollKey={`CUSTOMER_DETAILS:${selectedCustomerId}`}>
                     {(requestClose: () => void) => (
                       <CustomerDetails customer={customers.find((c: Customer) => c.id === selectedCustomerId)!} customers={customers} sales={sales}
@@ -5421,7 +5436,7 @@ if (!user && !showSplash) {
                                        contractTemplatesAllowed={checkAccess('CONTRACT_TEMPLATES')}
                                        onOpenTariffs={isIOSApp()?undefined:()=>{customerTariffsOpen.current=true;setCurrentView('TARIFFS');}}
                                        retailSales={retailSales} onInitiateRetailPayment={handleInitiateRetailPayment}
-                                       onCreateTask={checkAccess("TASKS") ? handleCreateTaskFor : undefined}/>
+                                       onCreateTask={!isEmployee&&checkAccess("TASKS") ? handleCreateTaskFor : undefined}/>
                     )}
                   </PagePush></ModalParkContext.Provider>}
               {currentView === 'MANAGE_PRODUCTS' &&
@@ -5439,8 +5454,8 @@ if (!user && !showSplash) {
                     initialAccountId: operationsAccountId,
                     focusOperationId: operationsFocusId,
                     onFocusHandled: () => setOperationsFocusId(null),
-                    onDelete: handleDeleteOperation,
-                    canCancelIncome: !isInvestor && (!isEmployee || !!user?.permissions?.canDelete),
+                    onDelete: isEmployee ? undefined : handleDeleteOperation,
+                    canCancelIncome: !isInvestor && canEmployee(user,'reverse'),
                     investors,
                     employees: isInvestor ? [] : employees,
                     canFilterByEmployee: isManager && !isEmployee && !isInvestor,
@@ -5487,10 +5502,10 @@ if (!user && !showSplash) {
                   </ModalParkContext.Provider>
                   );
               })()}
-              {currentView === 'REPORTS' && reportData && (
+              {currentView === 'REPORTS' && (isManager || isEmployee&&canEmployee(user,'reports')) && (
                   <PagePush onClose={() => setCurrentView(previousView)} showBackButton>
-                    <Reports investors={investors} filters={reportFilters} onFiltersChange={setReportFilters}
-                           data={reportData} appSettings={appSettings} sales={moneySales} expenses={expenses} accounts={accounts} customers={customers}
+                    <Reports canExport={canEmployee(user,'exportData')} investors={investors} filters={reportFilters} onFiltersChange={setReportFilters}
+                           employees={employees} appSettings={appSettings} sales={moneySales} expenses={expenses} accounts={accounts} customers={customers}
                            retailSales={scopedRetailSales} products={products} stockMovements={scopedMovements} showShop={shopAvailable}/>
                   </PagePush>
               )}
@@ -5509,9 +5524,9 @@ if (!user && !showSplash) {
               {currentView === 'CREATE_EXPENSE' && (
                   <PagePush onClose={() => { setCurrentView(formReturnView); setDraftExpenseData(null); }}>
                     {(requestClose: () => void) => (
-                      <NewExpense investors={investors} accounts={accounts} expenses={expenses} suppliers={suppliers} sales={moneySales} retailSales={retailSales} userId={user?.id}
+                      <NewExpense employee={isEmployee} investors={isEmployee?[]:investors} accounts={accounts} expenses={expenses} suppliers={suppliers} sales={moneySales} retailSales={retailSales} userId={user?.id}
                               movements={stockMovements} products={products}
-                              showSupplierCategory={checkAccess('SUPPLIERS')} categories={appSettings.customCategories || []} initialData={draftExpenseData} onClose={requestClose}
+                              showSupplierCategory={!isEmployee&&checkAccess('SUPPLIERS')} categories={appSettings.customCategories || []} initialData={draftExpenseData} onClose={requestClose}
                               onSubmit={handleExpenseSubmit} onPoolChanged={handlePoolChanged} appSettings={appSettings} employees={employees} />
                     )}
                   </PagePush>
@@ -5522,7 +5537,7 @@ if (!user && !showSplash) {
                       <NewSale watchlistCheck={watchlistCheck} initialData={editingSale || draftSaleData} customers={customers} products={products}
                            accounts={accounts} suppliers={suppliers} showSupplierField={supplierFieldAllowed || !!(editingSale || draftSaleData)?.supplierId} onClose={requestClose}
                            onSelectCustomer={(data: any) => openSelection('SELECT_CUSTOMER', data)} onSubmit={handleSaveSale} onShowNotification={showNotificationModal}
-                           onOpenRetail={shopAvailable ? () => { setPreviousView('DASHBOARD'); setCurrentView('RETAIL_SALE'); } : undefined}
+                           onOpenRetail={shopAvailable && canEmployee(user,'shopWrite') ? () => { setPreviousView('DASHBOARD'); setCurrentView('RETAIL_SALE'); } : undefined}
                            showShop={shopAvailable} warehouseId={saleWarehouse?.id || DEFAULT_WAREHOUSE_ID}
                            warehouses={scopedWarehouses}
                            sales={sales} user={user} contractTemplatesAllowed={checkAccess('CONTRACT_TEMPLATES')}
@@ -5532,18 +5547,18 @@ if (!user && !showSplash) {
                     )}
                   </PagePush>
               )}
-              {currentView === 'SELECT_CUSTOMER' && <SelectionList title="Выберите клиента" watchlistCheck={watchlistCheck} items={customers.map(c => ({
+              {currentView === 'SELECT_CUSTOMER' && <SelectionList title="Выберите клиента"  canCreateCustomer={canEmployee(user,'createCustomer')} canSeeDocuments={canEmployee(user,'documents')} watchlistCheck={watchlistCheck} items={customers.map(c => ({
                   id: c.id,
                   title: c.name,
                   subtitle: c.phone,
                   phone: c.phone
-              }))} canScanPassport={checkAccess('PASSPORT_SCAN')} onSelect={(id) => handleSelection('customerId', id)}
+              }))} canScanPassport={checkAccess('PASSPORT_SCAN')&&canEmployee(user,'documents')} onSelect={(id) => handleSelection('customerId', id)}
                                                                    secondaryIds={notInstallmentIds} secondaryLabel="Покупатели розницы"
                                                                    onCancel={() => setCurrentView(previousView === 'CREATE_INCOME' ? 'CREATE_INCOME' : 'CREATE_SALE')}
                                                                    onAddNew={handleQuickAddCustomer}/>}
               {(currentView === 'EMPLOYEES' || currentView === 'EMPLOYEE_ACTIVITY') && (
                   <PagePush onClose={() => setCurrentView(previousView)} showBackButton={currentView !== 'EMPLOYEE_ACTIVITY'} scrollKey="EMPLOYEES">
-                    <Employees employees={employees} investors={investors} onAddEmployee={handleAddEmployee}
+                    <Employees accounts={accounts} customers={customers} sales={sales} onRefresh={()=>loadData()} employees={employees} investors={investors} onAddEmployee={handleAddEmployee}
                              onUpdateEmployee={handleUpdateEmployee} onDeleteEmployee={handleDeleteEmployee}
                              onSelectActivity={handleSelectEmployeeActivity}
                              showShop={checkAccess('SHOP') && !!appSettings.shopEnabled}
@@ -5556,7 +5571,7 @@ if (!user && !showSplash) {
                   return emp ? (
                       <PagePush onClose={() => setCurrentView('EMPLOYEES')} scrollKey={`EMPLOYEE_ACTIVITY:${selectedEmployeeId}`}>
                         {(requestClose: () => void) => (
-                          <EmployeeActivity employee={emp} sales={sales} expenses={expenses} customers={customers} accounts={accounts} investors={investors} onBack={requestClose}/>
+                          <EmployeeActivity profitFromPaymentsOnly={profitFromPaymentsOnly} employee={emp} sales={sales} expenses={expenses} customers={customers} accounts={accounts} investors={investors} onBack={requestClose}/>
                         )}
                       </PagePush>
                   ) : null;
@@ -5661,6 +5676,7 @@ if (!user && !showSplash) {
                 <PagePush onClose={() => setCurrentView(previousView)} scrollKey="RETAIL_SALE">
                   {(requestClose: () => void) => (
                     <RetailSale
+                      canCreateCustomer={canEmployee(user,'createCustomer')} canSeeDocuments={canEmployee(user,'documents')}
                       products={products}
                       customers={customers}
                       accounts={accounts}
@@ -5672,7 +5688,7 @@ if (!user && !showSplash) {
                       receipt={{ company: appSettings.companyName || 'Магазин', phone: appSettings.sellerPhone, cashier: user?.name }}
                       onSubmit={handleRetailSale}
                       allowNegativeStock={!!appSettings.shopAllowNegativeStock}
-                      canScanPassport={checkAccess('PASSPORT_SCAN')}
+                      canScanPassport={checkAccess('PASSPORT_SCAN')&&canEmployee(user,'documents')}
                       // Заведённый в кассе — покупатель розницы, пока у него нет договоров
                       onQuickAddCustomer={data => createCustomerQuick({ ...data, segment: 'RETAIL' })}
                       customerSecondaryIds={notRetailIds}
@@ -6098,7 +6114,7 @@ if (!user && !showSplash) {
           </button>
 
           {/* Отчеты */}
-          <button onClick={() => { setPreviousView('MORE'); setCurrentView('REPORTS'); }}
+          {canEmployee(user,'reports')&&<button onClick={() => { setPreviousView('MORE'); setCurrentView('REPORTS'); }}
                   className="w-full bg-white dark:bg-slate-800 rounded-xl border border-slate-100 dark:border-slate-700 p-4 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-700">
             <div className="flex items-center gap-3">
               <div className="bg-sky-100 dark:bg-sky-900/30 text-sky-600 dark:text-sky-400 p-2 rounded-lg">{ICONS.Dashboard}</div>
@@ -6109,7 +6125,7 @@ if (!user && !showSplash) {
                 <polyline points="9 18 15 12 9 6"/>
               </svg>
             </span>
-          </button>
+          </button>}
 
 
           {showWatchlist && <button onClick={() => { setPreviousView('MORE'); setCurrentView('CLIENT_WATCHLIST'); }}
@@ -6575,6 +6591,7 @@ if (!user && !showSplash) {
 
 
 
+    {reasonRequest&&<ReasonSheet request={reasonRequest} onClose={()=>setReasonRequest(null)}/>}
     {customerRecordDraft&&customerRecordDraft.session===sessionOwnerId()&&customers.some(c=>c.id===customerRecordDraft.customerId)&&<Suspense fallback={null}><CustomerRecordSheet contracts={sales.filter(s=>s.customerId===customerRecordDraft.customerId&&s.type==='INSTALLMENT'&&s.status==='ACTIVE'&&s.remainingAmount>0)} key={customerRecordDraft.id} customer={customers.find(c=>c.id===customerRecordDraft.customerId)!} sale={sales.find(s=>s.id===customerRecordDraft.saleId)} onClose={()=>setCustomerRecordDraft(null)} onSave={handleSaveCustomerRecord}/></Suspense>}
   </Layout>
 );

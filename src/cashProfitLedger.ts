@@ -1,3 +1,5 @@
+import type { ReportMonths } from './monthlyPoolReport';
+import { profitTransfers } from '../shared/profit.js';
 import { isInvestorCash, isMonthlyPool, monthlyPoolApplies, poolMonthlyReports, inPoolProfitPeriod, paymentManagerOriginShares, monthlyManagerOriginShares, allocatePoolMoney, roundPoolProfitRows, poolAllocationDetails, poolTime } from '../shared/profit.js';
 import type { Account, Customer, Expense, Investor, Sale } from '../types';
 import { dateFromInput } from './saleMath';
@@ -6,7 +8,7 @@ import {
   isDownPaymentOf, moneyInProfit, paymentManagerPercent, paymentProfitShares, saleMoneyIn, saleProfitMargin,
 } from './utils';
 
-export type CashProfitKind = 'payout' | 'discount' | 'other' | 'reinvestment';
+export type CashProfitKind = 'payout' | 'discount' | 'other' | 'reinvestment' | 'transfer';
 export interface CashProfitDetail {
   id: string; date: string; amount: number; title: string;
   kind: 'income' | 'cost' | 'carry' | 'rounding';
@@ -39,6 +41,11 @@ export function inProfitPeriod(date: string, period: { start: string; end: strin
   return Number.isFinite(value) && value >= start && value <= (end?.getTime() ?? Infinity);
 }
 
+export function transfersInPeriod(account: Account, period: {start:string;end:string}) {
+  const inside = isMonthlyPool(account) ? inPoolProfitPeriod : inProfitPeriod;
+  return profitTransfers(account).filter(r => inside(r.date,period));
+}
+
 /** Отчёт строится из тех же строк, что карточки. Встроенные скидки — пояснение к
  * moneyInProfit, отдельного списания в available они не создают. */
 export function combineCashProfitLedgers(ledgers: CashProfitLedger[]): CashProfitLedger {
@@ -54,9 +61,11 @@ export function combineCashProfitLedgers(ledgers: CashProfitLedger[]): CashProfi
 }
 const empty = (): CashProfitLedger => ({accruals:[],expenses:[],received:0,paid:0,other:0,discountsDeducted:0,embeddedDiscounts:0,deducted:0,available:0});
 
-export function cashProfitLedgers({sales,expenses,accounts,investors,customers,period,accountId,profitFromPaymentsOnly=false}: {
+export function cashProfitLedgers({sales,expenses,accounts,investors,customers,period,accountId,profitFromPaymentsOnly=false,reportMonths}: {
   sales: Sale[]; expenses: Expense[]; accounts: Account[]; investors: Investor[]; customers: Customer[];
   period: {start:string;end:string}; accountId?: string; profitFromPaymentsOnly?: boolean;
+  /** На странице отчётов нужны только суммы уже рассчитанных месяцев, без расшифровки каждой оплаты. */
+  reportMonths?: ReportMonths;
 }): {manager:CashProfitLedger; investors:Map<string,CashProfitLedger>; managerAccrualsByInvestor:Map<string,CashProfitLedger>} {
   const manager=empty(), per=new Map<string,CashProfitLedger>();
   // Только начисления от капитала участника. Общие выплаты себе сюда не попадают.
@@ -97,9 +106,9 @@ export function cashProfitLedgers({sales,expenses,accounts,investors,customers,p
     }
   }
   for(const account of accounts.filter(a=>scoped(a.id)&&isMonthlyPool(a))){
-    for(const report of poolMonthlyReports(account,investors,sales,expenses,Date.now(),profitFromPaymentsOnly)){
+    for(const report of reportMonths?.get(account.id) ?? poolMonthlyReports(account,investors,sales,expenses,Date.now(),profitFromPaymentsOnly)){
       if(!inPoolProfitPeriod(report.date,period))continue;
-      const details=(id:string,amount?:number,percentage?:number,originId?:string):CashProfitDetail[]=>poolAllocationDetails(report,id,amount,percentage,originId).map(r=>{
+      const details=(id:string,amount?:number,percentage?:number,originId?:string):CashProfitDetail[]=>reportMonths ? [] : poolAllocationDetails(report,id,amount,percentage,originId).map(r=>{
         const sale=r.saleId?saleOf.get(r.saleId):undefined;
         const customerName=r.customerId?customerOf.get(r.customerId)?.name:undefined;
         return {...r,saleId:sale?.id,customerName,title:customerName||r.title||r.productName||'Поступление'};
@@ -129,13 +138,20 @@ export function cashProfitLedgers({sales,expenses,accounts,investors,customers,p
       const entry={date:r.date,kind:'reinvestment' as const,accountId:account.id,accountName:account.name,investorId:r.investorId};
       const investorAmount=round(r.amount-(r.managerAmount||0));
       if(investorAmount)investorLedger(r.investorId).expenses.push({...entry,id:r.id,amount:investorAmount,title:r.reversalOf?'Отмена реинвестиции':'Реинвестировано'});
-      if(r.managerAmount)manager.expenses.push({...entry,id:r.id+':manager',amount:r.managerAmount,title:r.reversalOf?'Отмена реинвестиции за управление':'В капитал владельца за управление'});
+      if(r.managerAmount)manager.expenses.push({...entry,id:r.id+':manager',amount:r.managerAmount,
+        investorName:investors.find(i=>i.id===r.investorId)?.name,
+        title:r.fromManager ? (r.reversalOf?'Отмена перевода во вложение':'Во вложение инвестора')
+          : r.reversalOf?'Отмена реинвестиции за управление':'В капитал владельца за управление'});
     }
   }
   for (const a of accounts) if (scoped(a.id)) for (const r of a.cashEntries || []) {
     if (r.kind === 'REINVEST' && (r.month ? inPoolProfitPeriod(r.date,period) : inProfitPeriod(r.date,period)))
-      (r.investorId ? investorLedger(r.investorId) : manager).expenses.push({
-      id:r.id, investorId:r.investorId, date:r.date, kind:'reinvestment', title:r.reversalOf?'Отмена реинвестиции':'Из прибыли в капитал', amount:r.amount, accountId:a.id, accountName:a.name,
+      (r.investorId && !r.fromManager ? investorLedger(r.investorId) : manager).expenses.push({
+      id:r.id, investorId:r.investorId, date:r.date, kind:'reinvestment',
+      title:r.fromManager ? (r.reversalOf?'Отмена перевода во вложение':'Во вложение инвестора')
+        : r.reversalOf?'Отмена реинвестиции':'Из прибыли в капитал',
+      investorName:r.fromManager?investors.find(i=>i.id===r.investorId)?.name:undefined,
+      amount:r.amount, accountId:a.id, accountName:a.name,
     });
   }
   for(const e of expenses){
@@ -190,6 +206,14 @@ export function cashProfitLedgers({sales,expenses,accounts,investors,customers,p
     };
     distribute(members);
     distribute(own,ownCents);
+  }
+  // Перевод уже в целых копейках. Он перераспределяет полученную прибыль,
+  // не меняя базу начисления, выплаты и округление долей по платежам.
+  for (const a of accounts) if (scoped(a.id)) for (const r of transfersInPeriod(a,period)) {
+    const row = { ...r, accountId:a.id, accountName:a.name, kind:'transfer' as const,
+      investorName:investors.find(i=>i.id===r.investorId)?.name };
+    manager.accruals.push({...row,id:r.id+':manager',title:'Перевод инвестору',amount:-r.amount});
+    investorLedger(r.investorId).accruals.push({...row,title:'Перевод от управляющего'});
   }
   // Дробные копейки распределяем между источниками вместе, включая сторно.
   // Иначе два источника по 0,005 ₽ показывали бы по копейке при общей 0,01 ₽.

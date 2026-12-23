@@ -44,14 +44,14 @@ const ReinvestmentHistorySheet:React.FC<Props>=({account,investors,showCents,onC
         <div className="rounded-2xl bg-slate-100 p-4 dark:bg-slate-800">
           <p className="text-xs text-slate-500 dark:text-slate-400">Отменить реинвестицию от {formatDate(chosen.date)}</p>
           <p className="mt-2 text-2xl font-bold tabular-nums">{money(chosen.amount)}</p>
-          <p className="mt-3 text-sm">Прибыль вернётся из капитала в доступную к выплате. Баланс кассы не изменится.</p>
+          <p className="mt-3 text-sm">{chosen.fromManager ? 'Вложение инвестора уменьшится, сумма вернётся в вашу прибыль.' : 'Прибыль вернётся из капитала в доступную к выплате.'} Баланс кассы не изменится.</p>
           {chosen.month&&<p className="mt-2 text-xs text-slate-500 dark:text-slate-400">Настройки автоматического реинвестирования сохранятся.</p>}
         </div>
         {error&&<p role="alert" className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
         <button type="button" disabled={busy} onClick={()=>void cancel()} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-rose-600 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50"><RotateCcw size={17}/>{busy?'Отменяем…':'Отменить реинвестицию'}</button>
       </>:rows.map(row=><button type="button" key={row.id} disabled={cancelled.has(row.id)} onClick={()=>{setSelected(row.id);setError('');}}
         className="flex min-h-16 w-full items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-left dark:border-slate-700 dark:bg-slate-800 disabled:cursor-default disabled:opacity-60">
-        <span className="min-w-0 flex-1"><strong className="block text-sm">{row.investorId?investors.find(i=>i.id===row.investorId)?.name||'Инвестор':'Моя прибыль'}</strong><span className="mt-1 block text-xs text-slate-500 dark:text-slate-400">{formatDate(row.date)}{row.month?' · Автоматически':''}{cancelled.has(row.id)?' · Отменено':''}</span></span>
+        <span className="min-w-0 flex-1"><strong className="block text-sm">{row.investorId?investors.find(i=>i.id===row.investorId)?.name||'Инвестор':'Моя прибыль'}</strong><span className="mt-1 block text-xs text-slate-500 dark:text-slate-400">{formatDate(row.date)}{row.fromManager?' · Из моей прибыли':''}{row.month?' · Автоматически':''}{cancelled.has(row.id)?' · Отменено':''}</span></span>
         <strong className="shrink-0 text-sm tabular-nums">{money(row.amount)}</strong>{!cancelled.has(row.id)&&<ChevronRight size={16} className="shrink-0 text-slate-400"/>}
       </button>)}
       {!rows.length&&<p className="py-6 text-center text-sm text-slate-500 dark:text-slate-400">Реинвестирований пока нет</p>}

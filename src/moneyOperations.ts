@@ -178,7 +178,7 @@ export const buildMoneyOperations = ({ sales, expenses, accounts, customers, inv
   });
 
   for (const a of accounts) for (const r of a.cashEntries || []) {
-    if (r.kind === 'REINVEST') continue;
+    if (r.kind !== 'IN' && r.kind !== 'OUT') continue;
     const peer = accounts.find(other => other.id === r.peerId);
     incomeOps.push({id:r.id + ':' + a.id, date:r.date, amount:r.amount,
       title:peer ? (r.kind === 'IN' ? 'Со счёта ' : 'На счёт ') + peer.name : 'Перевод',

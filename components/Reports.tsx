@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { Download, Printer, Building2 } from 'lucide-react';
 import { dateFromInput, toInputDate } from '../src/saleMath';
-import { scopeReportItems, type ReportFilters, type ReportData } from '../src/reportData';
-import { isMonthlyPoolReportIncome } from '../src/monthlyPoolReport';
+import { scopeReportItems, type ReportFilters, type ReportInput } from '../src/reportData';
+import { useReportSnapshot } from '../src/hooks/useReportSnapshot';
+import { useProgressiveList } from '../src/hooks/useProgressiveList';
 import Sheet from './Sheet';
 import GlassSheet from './GlassSheet';
 import { useModeOrder } from '../src/modeOrder';
@@ -10,12 +11,10 @@ import SwapModesButton from './SwapModesButton';
 import TabPill from './TabPill';
 import ShopReportBody from './ShopReportBody';
 import { collectionPayments, isCustomerSale } from '../shared/collections.js';
-import {isMonthlyPool} from '../shared/profit.js';
-import {cashProfitLedgers} from '../src/cashProfitLedger';
 import { POOL_PANEL_CLASS } from '../src/investorPalette';
 import { ICONS } from '../constants';
 import { Investor, AppSettings, Sale, Expense, Account, Customer, RetailSale as RetailSaleType, Product, StockMovement} from '../types';
-import { moneyInProfit, saleProfitMargin, formatCurrency, getAccountShares, getManagerSharePercent, escapeHtml, isAccountForInvestor, calculateSaleOverdue, addMonthsClamped, paymentProfitShares, paymentManagerPercent, expectedProfitShares, expectedManagerPercent, saleMoneyIn } from '../src/utils';
+import { formatCurrency, getAccountShares, escapeHtml, calculateSaleOverdue, addMonthsClamped } from '../src/utils';
 import { openPrintPreview } from './PrintPreview';
 import {
     PieChart, Pie, Cell, ResponsiveContainer, Tooltip,
@@ -24,10 +23,11 @@ import {
 } from 'recharts';
 
 interface ReportsProps {
+    canExport?:boolean;
     investors: Investor[];
     filters: ReportFilters;
     onFiltersChange: React.Dispatch<React.SetStateAction<ReportFilters>>;
-    data: ReportData;
+    employees: ReportInput['employees'];
     appSettings: AppSettings;
     sales: Sale[];
     expenses: Expense[];
@@ -125,26 +125,41 @@ const ProgressRow: React.FC<ProgressRowProps> = ({ label, realized, expected, sh
 };
 
 const Reports: React.FC<ReportsProps> = ({
-    investors, filters, onFiltersChange, data, appSettings,
+    canExport=true, investors, filters, onFiltersChange, employees, appSettings,
     sales: allSales = [], expenses: allExpenses = [], accounts = [], customers = [],
     retailSales = [], products = [], stockMovements = [], showShop = false
 }) => {
-  const sales = useMemo(() => scopeReportItems(allSales, filters.accountId), [allSales, filters.accountId]);
-  const expenses = useMemo(() => scopeReportItems(allExpenses, filters.accountId), [allExpenses, filters.accountId]);
-  const scopedRetailSales = useMemo(() => scopeReportItems(retailSales, filters.accountId), [retailSales, filters.accountId]);
-  // Прибыль только с платежей графика: первый взнос её не несёт (см. saleProfitMargin)
-  const profitFromPaymentsOnly = !!appSettings?.profitFromPaymentsOnly;
-  const collectionNote = appSettings.collectedWithoutDownPayment ? 'Без первых взносов' : undefined;
-  const customerSales = useMemo(() => {
-    const investorIds = new Set(investors.map(i => i.id));
-    return sales.filter(s => isCustomerSale(s, investorIds));
-  }, [sales, investors]);
     // Рассрочка и магазин считаются по разным данным: договоры с графиком против
     // розничных чеков. Смешивать их в одном отчёте нельзя — выручка сложилась бы,
     // а маржа и средний чек потеряли смысл. Поэтому вкладки, а не общий свод.
     const [modeOrder, swapModeOrder] = useModeOrder();
     // Отчёт открывается на той вкладке, что стоит первой
     const [reportTab, setReportTab] = useState<'installments' | 'shop'>(() => modeOrder[0] === 'cash' ? 'shop' : 'installments');
+    const isShopTab = showShop && reportTab === 'shop';
+    const sales = useMemo(() => isShopTab ? [] : scopeReportItems(allSales, filters.accountId), [allSales, filters.accountId, isShopTab]);
+    const expenses = useMemo(() => isShopTab ? [] : scopeReportItems(allExpenses, filters.accountId), [allExpenses, filters.accountId, isShopTab]);
+    const scopedRetailSales = useMemo(() => isShopTab ? scopeReportItems(retailSales, filters.accountId) : [], [retailSales, filters.accountId, isShopTab]);
+    // Прибыль только с платежей графика: первый взнос её не несёт (см. saleProfitMargin)
+    const profitFromPaymentsOnly = !!appSettings?.profitFromPaymentsOnly;
+    const collectionNote = appSettings.collectedWithoutDownPayment ? 'Без первых взносов' : undefined;
+    const customerSales = useMemo(() => {
+      const investorIds = new Set(investors.map(i => i.id));
+      return sales.filter(s => isCustomerSale(s, investorIds));
+    }, [sales, investors]);
+    const request = useMemo<ReportInput | null>(() => isShopTab ? null : ({
+        sales, expenses, accounts, investors, filters,
+        employees: employees?.map(({ id, profitPercentage, profitReducesManager, profitBase, profitSource, profitSince }) =>
+            ({ id, profitPercentage, profitReducesManager, profitBase, profitSource, profitSince })),
+        appSettings: { profitFromPaymentsOnly, collectedWithoutDownPayment: appSettings.collectedWithoutDownPayment },
+    }), [isShopTab, sales, expenses, accounts, investors, filters, employees, profitFromPaymentsOnly, appSettings.collectedWithoutDownPayment]);
+    const { snapshot, retry } = useReportSnapshot(request);
+    const data = snapshot?.data ?? {
+        customerPaymentsInPeriod: 0, expectedManagerProfit: 0, expectedInvestorProfit: 0,
+        realizedManagerProfit: 0, realizedInvestorProfit: 0,
+    };
+    const accurateInvestorBreakdown = snapshot?.investors ?? [];
+    const totalInvestment = useMemo(() => investors.reduce((sum, i) => sum + i.initialAmount, 0), [investors]);
+    const poolDistribution = snapshot?.pool;
     const selectedAccount = accounts.find(a => a.id === filters.accountId);
     const hasInvestors = filters.accountId === 'ALL' ? investors.length > 0
         : getAccountShares(selectedAccount, investors).length > 0 || data.expectedInvestorProfit !== 0 || data.realizedInvestorProfit !== 0;
@@ -166,25 +181,21 @@ const Reports: React.FC<ReportsProps> = ({
     // Наличие одних расходов тоже даёт полноценный отчёт, даже без поступлений.
 
     // Payment timeline (line chart data)
-    const paymentTimeline = useMemo(() => {
-        if (!sales.length) return [];
+    const { paymentTimeline, paymentCount } = useMemo(() => {
+        const paymentIds = new Set<string>();
         const startDate = dateFromInput(filters.period.start);
         const endDate = dateFromInput(filters.period.end);
         endDate.setHours(23, 59, 59, 999);
         const diffDays = Math.ceil((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24));
         const useMonthly = diffDays > 90;
 
-        let filteredSales = customerSales;
-        if (filters.accountId !== 'ALL') {
-            filteredSales = customerSales.filter(s => s.accountId === filters.accountId);
-        }
-
         const buckets: Record<string, number> = {};
-        filteredSales.forEach(sale => {
+        customerSales.forEach(sale => {
             const allPayments = collectionPayments(sale, appSettings.collectedWithoutDownPayment);
             allPayments.forEach(p => {
                 const pDate = dateFromInput(p.date);
                 if (pDate >= startDate && pDate <= endDate) {
+                    if (p.amount > 0) paymentIds.add(`${sale.id}:${p.id}`);
                     const key = useMonthly
                         ? `${pDate.getFullYear()}-${String(pDate.getMonth() + 1).padStart(2, '0')}`
                         : toInputDate(pDate);
@@ -193,7 +204,7 @@ const Reports: React.FC<ReportsProps> = ({
             });
         });
 
-        return Object.entries(buckets)
+        const paymentTimeline = Object.entries(buckets)
             .sort(([a], [b]) => a.localeCompare(b))
             .map(([key, amount]) => {
                 let label: string;
@@ -205,6 +216,7 @@ const Reports: React.FC<ReportsProps> = ({
                 }
                 return { label, amount, key };
             });
+        return { paymentTimeline, paymentCount: paymentIds.size };
     }, [customerSales, filters, appSettings.collectedWithoutDownPayment]);
 
     // Expense stats
@@ -222,80 +234,14 @@ const Reports: React.FC<ReportsProps> = ({
         });
         if (!periodExpenses.length) return null;
 
-        const investorPayouts = periodExpenses
-            .filter((e: Expense) => e.payoutType === 'PROFIT' || e.payoutType === 'INVESTMENT')
-            .reduce((sum: number, e: Expense) => sum + e.amount, 0);
-        const otherExpenses = periodExpenses
-            .filter((e: Expense) => e.payoutType !== 'PROFIT' && e.payoutType !== 'INVESTMENT')
-            .reduce((sum: number, e: Expense) => sum + e.amount, 0);
-        const total = periodExpenses.reduce((sum: number, e: Expense) => sum + e.amount, 0);
-
-        return { investorPayouts, otherExpenses, total, count: periodExpenses.length };
-    }, [expenses, accounts, filters]);
-
-    // Accurate per-investor breakdown from real sales
-    const totalInvestment = useMemo(() => investors.reduce((s, inv) => s + inv.initialAmount, 0), [investors]);
-    const monthlyIncome=useMemo(()=>{
-        const ids=new Set(accounts.filter(isMonthlyPool).map(a=>a.id));
-        if(!ids.size)return null;
-        return cashProfitLedgers({accounts,investors,customers,sales:sales.filter(s=>ids.has(s.accountId)),
-            expenses:expenses.filter(e=>ids.has(e.accountId)),period:filters.period,accountId:filters.accountId,profitFromPaymentsOnly});
-    },[accounts,investors,customers,sales,expenses,filters,profitFromPaymentsOnly]);
-
-    const accurateInvestorBreakdown = useMemo(() => {
-        if (!investors.length) return [];
-        const startDate = dateFromInput(filters.period.start);
-        const endDate = dateFromInput(filters.period.end);
-        endDate.setHours(23, 59, 59, 999);
-
-        return investors.map(inv => {
-            const investorSales = sales.filter(s => {
-                const acc = accounts.find(a => a.id === s.accountId);
-                return !!acc && (isAccountForInvestor(acc, inv.id) || (acc.partners || []).includes(inv.id));
-            }).filter(s => s.status === 'ACTIVE' || s.status === 'COMPLETED');
-
-            // 🔒 Доля инвестора в пуле считается по вложенной сумме и может зависеть от даты
-            // (см. getAccountShares) — для будущей/ожидаемой прибыли берём текущий состав пула,
-            // для уже полученных платежей — состав пула на дату конкретного платежа.
-            let expectedProfit = 0;
-            investorSales.forEach(sale => {
-                if (sale.buyPrice <= 0) return;
-                const saleProfit = sale.totalAmount - sale.buyPrice;
-                if (saleProfit <= 0) return;
-                const acc = accounts.find(a => a.id === sale.accountId);
-                const margin = saleProfitMargin(sale, profitFromPaymentsOnly);
-                const mine = (shares: { investor: Investor; percentage: number }[]) =>
-                    shares.find(m => m.investor.id === inv.id)?.percentage ?? 0;
-                // Полученное — по составу на момент платежа, остаток — по текущему составу
-                saleMoneyIn(sale).forEach(p => {
-                    if (p.amount > 0) expectedProfit += moneyInProfit(sale, p, profitFromPaymentsOnly) * mine(paymentProfitShares(acc, investors, sale, p)) / 100;
-                });
-                expectedProfit += (sale.remainingAmount || 0) * margin * mine(expectedProfitShares(acc, investors, sale)) / 100;
-            });
-
-            let realizedProfit = 0;
-            investorSales.forEach(sale => {
-                if (sale.buyPrice <= 0 || sale.totalAmount <= sale.buyPrice) return;
-                const acc = accounts.find(a => a.id === sale.accountId);
-                const paymentsInPeriod = saleMoneyIn(sale)
-                    .filter(p => { const d = dateFromInput(p.date); return d >= startDate && d <= endDate; });
-                paymentsInPeriod.forEach(p => {
-                    if (isMonthlyPoolReportIncome(acc, sale, p.date)) return;
-                    const myShare = paymentProfitShares(acc, investors, sale, p).find(m => m.investor.id === inv.id);
-                    if (myShare) realizedProfit += moneyInProfit(sale, p, profitFromPaymentsOnly) * (myShare.percentage / 100);
-                });
-            });
-
-            // Только месячные начисления: старые и исключённые договоры уже учтены выше.
-            realizedProfit += monthlyIncome?.investors.get(inv.id)?.accruals
-                .filter(row => !!row.month).reduce((sum, row) => sum + row.amount, 0) || 0;
-            const share = totalInvestment > 0 ? Math.round((inv.initialAmount / totalInvestment) * 100) : 0;
-            return {
-                inv, share, expectedProfit, realizedProfit,
-                salesCount: new Set(investorSales.map(s => s.id)).size,
-            };
-        });
-    }, [investors, accounts, sales, filters, totalInvestment, profitFromPaymentsOnly,monthlyIncome]);
+        const payouts: Expense[] = [], other: Expense[] = [];
+        for (const e of periodExpenses) {
+            (e.payoutType === 'PROFIT' || e.payoutType === 'INVESTMENT' ? payouts : other).push(e);
+        }
+        const sum = (rows: Expense[]) => rows.reduce((total, e) => total + e.amount, 0);
+        return { payouts, other, investorPayouts: sum(payouts), otherExpenses: sum(other),
+            total: sum(periodExpenses), count: periodExpenses.length };
+    }, [expenses, filters]);
 
     // Modal state
     const [activeModal, setActiveModal] = useState<'payments' | 'investor_payouts' | 'other_expenses' | null>(null);
@@ -318,17 +264,14 @@ const Reports: React.FC<ReportsProps> = ({
         setExportOptions((prev: typeof exportOptions) => ({ ...prev, [key]: !prev[key] }));
 
     // Payment detail items for modal
+    const needPayments = activeModal === 'payments' || (!!exportModal && exportOptions.customerBreakdown);
     const paymentsDetail = useMemo(() => {
-        if (!sales.length) return [] as { date: string; productName: string; customerId: string; amount: number; label: string }[];
+        if (!needPayments || !customerSales.length) return [] as { date: string; productName: string; customerId: string; amount: number; label: string }[];
         const startDate = dateFromInput(filters.period.start);
         const endDate = dateFromInput(filters.period.end);
         endDate.setHours(23, 59, 59, 999);
-        const typedSales = customerSales;
-        const filteredSales = filters.accountId !== 'ALL'
-            ? typedSales.filter((s: Sale) => s.accountId === filters.accountId)
-            : typedSales;
         const items = new Map<string, { date: string; productName: string; customerId: string; amount: number; label: string }>();
-        filteredSales.forEach((sale: Sale) => {
+        customerSales.forEach((sale: Sale) => {
             collectionPayments(sale, appSettings.collectedWithoutDownPayment).forEach(p => {
                 const pDate = dateFromInput(p.date);
                 if (p.amount > 0 && pDate >= startDate && pDate <= endDate) {
@@ -343,44 +286,32 @@ const Reports: React.FC<ReportsProps> = ({
             });
         });
         return Array.from(items.values()).sort((a, b) => b.date.localeCompare(a.date));
-    }, [customerSales, filters, appSettings.collectedWithoutDownPayment]);
+    }, [customerSales, filters, appSettings.collectedWithoutDownPayment, needPayments]);
 
-    // Investor payout detail items for modal
     const investorPayoutsDetail = useMemo(() => {
-        const typedExpenses = expenses as Expense[];
-        if (!typedExpenses.length) return [] as (Expense & { investorName?: string })[];
-        const startDate = dateFromInput(filters.period.start);
-        const endDate = dateFromInput(filters.period.end);
-        endDate.setHours(23, 59, 59, 999);
-        return typedExpenses.filter((e: Expense) => {
-            const eDate = dateFromInput(e.date);
-            if (!(eDate >= startDate && eDate <= endDate && !e.isRefund &&
-                (e.payoutType === 'PROFIT' || e.payoutType === 'INVESTMENT'))) return false;
-            if (filters.accountId !== 'ALL') return e.accountId === filters.accountId;
-            return true;
-        }).sort((a: Expense, b: Expense) => b.date.localeCompare(a.date))
-            .map((e: Expense) => ({ ...e, investorName: (investors as Investor[]).find((i: Investor) => i.id === e.investorId)?.name }));
-    }, [expenses, investors, filters]);
+        if (!expenseStats || activeModal !== 'investor_payouts') return [];
+        const names = new Map(investors.map(i => [i.id, i.name]));
+        return expenseStats.payouts.map(e => ({ ...e, investorName: names.get(e.investorId) }))
+            .sort((a, b) => b.date.localeCompare(a.date));
+    }, [expenseStats, investors, activeModal]);
 
-    // Other expense detail items for modal
     const otherExpensesDetail = useMemo(() => {
-        const typedExpenses = expenses as Expense[];
-        if (!typedExpenses.length) return [] as Expense[];
-        const startDate = dateFromInput(filters.period.start);
-        const endDate = dateFromInput(filters.period.end);
-        endDate.setHours(23, 59, 59, 999);
-        return typedExpenses.filter((e: Expense) => {
-            const eDate = dateFromInput(e.date);
-            if (!(eDate >= startDate && eDate <= endDate && !e.isRefund &&
-                e.payoutType !== 'PROFIT' && e.payoutType !== 'INVESTMENT')) return false;
-            if (filters.accountId !== 'ALL') return e.accountId === filters.accountId;
-            return true;
-        }).sort((a: Expense, b: Expense) => b.date.localeCompare(a.date));
-    }, [expenses, accounts, filters]);
+        if (!expenseStats || activeModal !== 'other_expenses') return [];
+        return [...expenseStats.other].sort((a, b) => b.date.localeCompare(a.date));
+    }, [expenseStats, activeModal]);
+
+    const detailItems: unknown[] = !snapshot ? [] : activeModal === 'payments' ? paymentsDetail
+        : activeModal === 'investor_payouts' ? investorPayoutsDetail
+        : activeModal === 'other_expenses' ? otherExpensesDetail : [];
+    const { visible: shownDetails, hasMore: moreDetails, sentinel: detailSentinel } = useProgressiveList(
+        detailItems, 'REPORT_DETAILS', JSON.stringify([activeModal, filters]), 50,
+    );
 
     // Overdue payments — same algorithm as calculateSaleOverdue in Contracts.tsx
     // Uses remainingAmount (not isPaid) to correctly account for partial/cash payments
+    const customerById = useMemo(() => exportModal ? new Map(customers.map(c => [c.id, c])) : null, [customers, exportModal]);
     const overduePayments = useMemo(() => {
+        if (!customerById) return [];
         const today = new Date();
         today.setHours(0, 0, 0, 0);
         const result: { saleId: string; productName: string; customerName: string; overdueAmount: number; missedCount: number; earliestMissedDate: string }[] = [];
@@ -411,7 +342,7 @@ const Reports: React.FC<ReportsProps> = ({
                     dateFromInput(p.date) < today && idx >= paidMonths
                 );
 
-                const customer = (customers as Customer[]).find((c: Customer) => c.id === sale.customerId);
+                const customer = customerById.get(sale.customerId);
                 result.push({
                     saleId: sale.id,
                     productName: sale.productName,
@@ -430,14 +361,15 @@ const Reports: React.FC<ReportsProps> = ({
             else combined.set(row.saleId, { ...row });
         });
         return Array.from(combined.values()).sort((a, b) => b.overdueAmount - a.overdueAmount);
-    }, [customerSales, customers, filters]);
+    }, [customerSales, customerById, filters]);
 
     // Customer breakdown — group paymentsDetail by customer
     const customerBreakdown = useMemo(() => {
+        if (!customerById || !exportOptions.customerBreakdown) return [];
         const map: Record<string, { customerName: string; total: number; count: number }> = {};
         paymentsDetail.forEach((item: { customerId: string; amount: number; productName: string; date: string; label: string }) => {
             if (!map[item.customerId]) {
-                const customer = (customers as Customer[]).find((c: Customer) => c.id === item.customerId);
+                const customer = customerById.get(item.customerId);
                 map[item.customerId] = { customerName: customer?.name || 'Клиент', total: 0, count: 0 };
             }
             map[item.customerId].total += item.amount;
@@ -446,7 +378,7 @@ const Reports: React.FC<ReportsProps> = ({
         return Object.entries(map)
             .map(([customerId, v]) => ({ customerId, ...v }))
             .sort((a, b) => b.total - a.total);
-    }, [paymentsDetail, customers]);
+    }, [paymentsDetail, customerById, exportOptions.customerBreakdown]);
 
     // Chart data
     const pieData = [
@@ -483,77 +415,7 @@ const Reports: React.FC<ReportsProps> = ({
         return { totalBuyPrice, totalSaleAmount, grossProfit, count: new Set(periodSales.map(s => s.id)).size };
     }, [sales, investors, filters]);
 
-    // Pool profit distribution — shown when a POOL account is selected
-    const poolDistribution = useMemo(() => {
-        if (filters.accountId === 'ALL') return null;
-        const account = (accounts as Account[]).find(a => a.id === filters.accountId);
-        if (!account || account.type !== 'POOL') return null;
-
-        const startDate = dateFromInput(filters.period.start);
-        const endDate = dateFromInput(filters.period.end);
-        endDate.setHours(23, 59, 59, 999);
-
-        type Row = { label: string; isManager: boolean; sharePercent: number; received: number; expected: number };
-        const rows = new Map<string, Row>();
-        const MGR = '__mgr__';
-
-        const ensure = (key: string, init: () => Row) => {
-            if (!rows.has(key)) rows.set(key, init());
-            return rows.get(key)!;
-        };
-
-        const accountSales = (sales as Sale[]).filter(s =>
-            s.accountId === account.id && s.buyPrice > 0 && s.totalAmount > s.buyPrice
-        );
-
-        accountSales.forEach(sale => {
-            const profitMargin = saleProfitMargin(sale, profitFromPaymentsOnly);
-            const allPayments = saleMoneyIn(sale);
-            allPayments.forEach(p => {
-                if (p.amount <= 0) return;
-                const pDate = dateFromInput(p.date);
-                if (pDate < startDate || pDate > endDate) return;
-                const profitFromPayment = moneyInProfit(sale, p, profitFromPaymentsOnly);
-                const mgrPct = paymentManagerPercent(account, investors as Investor[], sale, p) / 100;
-                ensure(MGR, () => ({ label: 'Управляющий', isManager: true, sharePercent: getManagerSharePercent(account, investors as Investor[]), received: 0, expected: 0 })).received += profitFromPayment * mgrPct;
-                paymentProfitShares(account, investors as Investor[], sale, p).forEach(({ investor, percentage }) => {
-                    ensure(investor.id, () => ({ label: investor.name, isManager: false, sharePercent: percentage, received: 0, expected: 0 })).received += profitFromPayment * (percentage / 100);
-                });
-            });
-            if ((sale.status === 'ACTIVE' || sale.status === 'DRAFT') && sale.remainingAmount > 0) {
-                const gross = sale.remainingAmount * profitMargin;
-                const mgrPct = expectedManagerPercent(account, investors as Investor[], sale) / 100;
-                ensure(MGR, () => ({ label: 'Управляющий', isManager: true, sharePercent: getManagerSharePercent(account, investors as Investor[]), received: 0, expected: 0 })).expected += gross * mgrPct;
-                expectedProfitShares(account, investors as Investor[], sale).forEach(({ investor, percentage }) => {
-                    ensure(investor.id, () => ({ label: investor.name, isManager: false, sharePercent: percentage, received: 0, expected: 0 })).expected += gross * (percentage / 100);
-                });
-            }
-        });
-
-        if(isMonthlyPool(account)&&monthlyIncome){
-            ensure(MGR,()=>({label:'Управляющий',isManager:true,sharePercent:getManagerSharePercent(account,investors),received:0,expected:0}));
-            for(const id of account.poolMemberIds||[]){const investor=investors.find(i=>i.id===id);if(investor)
-                ensure(id,()=>({label:investor.name,isManager:false,sharePercent:0,received:0,expected:0}));}
-            for(const [id,row]of rows)row.received=id===MGR?monthlyIncome.manager.received:monthlyIncome.investors.get(id)?.received||0;
-        }
-        if (rows.size === 0) return null;
-
-        // Обновляем sharePercent до актуальных (текущих) долей — ensure() мог записать
-        // историческое значение из первого попавшегося платежа, а не нынешнее.
-        const MGR_ROW = rows.get(MGR);
-        if (MGR_ROW) MGR_ROW.sharePercent = getManagerSharePercent(account, investors as Investor[]);
-        getAccountShares(account, investors as Investor[]).forEach(({ investor, percentage }) => {
-            const row = rows.get(investor.id);
-            if (row) row.sharePercent = percentage;
-        });
-
-        const list = Array.from(rows, ([id, row]) => ({ ...row, id })).sort((a, b) => Number(b.isManager) - Number(a.isManager));
-        const totalReceived = list.reduce((s, r) => s + r.received, 0);
-        const totalExpected = list.reduce((s, r) => s + r.expected, 0);
-        return { account, rows: list, totalReceived, totalExpected };
-    }, [filters.accountId, filters.period, accounts, sales, investors, profitFromPaymentsOnly,monthlyIncome]);
-
-    const hasData = data.customerPaymentsInPeriod !== 0 || totalExpected !== 0 || totalRealized !== 0 || salesStats.count > 0 || !!expenseStats;
+    const hasData = !!snapshot && (data.customerPaymentsInPeriod !== 0 || totalExpected !== 0 || totalRealized !== 0 || salesStats.count > 0 || !!expenseStats);
 
     // CSV Export
     const exportCSV = (opts: typeof exportOptions) => {
@@ -763,9 +625,6 @@ const Reports: React.FC<ReportsProps> = ({
         openPrintPreview(html, { title: `Финансовый отчёт · ${filters.period.start} — ${filters.period.end}` });
     };
 
-    // Вкладка «Наличные» живёт своей шапкой: у неё другой источник данных и свои итоги.
-    const isShopTab = showShop && reportTab === 'shop';
-
     return (
         <div className="reports-root min-h-screen bg-gradient-to-br from-slate-50 to-blue-50/30 dark:from-slate-900 dark:to-slate-900 pb-24 w-full">
             {/* На телефоне боковые поля уже заданы PagePush, как на странице клиентов. */}
@@ -794,18 +653,20 @@ const Reports: React.FC<ReportsProps> = ({
                                 Эффективность {efficiency}%
                             </button>
                         )}
-                        <button
+                        {canExport&&<>                        <button
+                            disabled={!snapshot}
                             onClick={() => setExportModal('csv')}
                             className="flex items-center gap-1.5 px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-xl text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 transition-all shadow-sm"
                         >
                             <Download size={15} aria-hidden="true" /> CSV
                         </button>
                         <button
+                            disabled={!snapshot}
                             onClick={() => setExportModal('pdf')}
                             className="flex items-center gap-1.5 px-3.5 py-2 bg-gradient-to-r from-blue-600 to-blue-500 text-white rounded-xl text-xs font-semibold hover:shadow-lg hover:shadow-blue-200 hover:-translate-y-0.5 transition-all shadow-sm"
                         >
                             <Printer size={15} aria-hidden="true" /> PDF
-                        </button>
+                        </button></>}
                     </div>
                 </header>
 
@@ -891,7 +752,19 @@ const Reports: React.FC<ReportsProps> = ({
                     showCents={appSettings.showCents} showInventory={filters.accountId === 'ALL'} />
                 )}
 
-                {!isShopTab && (<>
+                {!isShopTab && !snapshot && (
+                    <div className="rounded-2xl bg-white p-6 text-center text-sm text-slate-500 shadow-sm dark:bg-slate-800 dark:text-slate-300" role="status">
+                        {snapshot === null ? (
+                            <>Не удалось рассчитать отчёт. <button type="button" className="font-semibold text-blue-600 dark:text-blue-400" onClick={retry}>Повторить</button></>
+                        ) : (
+                            <span className="inline-flex items-center gap-2">
+                                <span aria-hidden="true" className="h-4 w-4 rounded-full border-2 border-slate-200 border-t-blue-500 motion-safe:animate-spin" />
+                                Считаем отчёт…
+                            </span>
+                        )}
+                    </div>
+                )}
+                {!isShopTab && snapshot && (<>
                 {!hasData ? (
                     <div className="bg-white/80 dark:bg-slate-800/80 backdrop-blur-sm rounded-2xl border border-dashed border-slate-200 dark:border-slate-700 p-16 text-center">
                         <div className="mx-auto mb-4 w-16 h-16 flex items-center justify-center rounded-2xl bg-slate-100 dark:bg-slate-700 text-slate-400">{ICONS.Stats}</div>
@@ -1176,7 +1049,7 @@ const Reports: React.FC<ReportsProps> = ({
                                             <span className="text-slate-400 text-xs opacity-0 group-hover:opacity-100 transition-opacity">Детали →</span>
                                         </div>
                                         <p className="text-xl font-bold text-slate-800 dark:text-white tabular-nums">{formatCurrency(data.customerPaymentsInPeriod, appSettings.showCents)} ₽</p>
-                                        <p className="text-xs text-slate-500 dark:text-slate-400/80 mt-1">{paymentsDetail.length} платежей от клиентов</p>
+                                        <p className="text-xs text-slate-500 dark:text-slate-400/80 mt-1">{paymentCount} платежей от клиентов</p>
                                     </button>
                                     <button
                                         onClick={() => setActiveModal('investor_payouts')}
@@ -1187,7 +1060,7 @@ const Reports: React.FC<ReportsProps> = ({
                                             <span className="text-blue-400 text-xs opacity-0 group-hover:opacity-100 transition-opacity">Детали →</span>
                                         </div>
                                         <p className="text-xl font-bold text-slate-800 dark:text-white tabular-nums">{formatCurrency(expenseStats.investorPayouts, appSettings.showCents)} ₽</p>
-                                        <p className="text-xs text-blue-500 dark:text-blue-400/80 mt-1">{investorPayoutsDetail.length} выплат</p>
+                                        <p className="text-xs text-blue-500 dark:text-blue-400/80 mt-1">{expenseStats.payouts.length} выплат</p>
                                     </button>
                                     <button
                                         onClick={() => setActiveModal('other_expenses')}
@@ -1198,7 +1071,7 @@ const Reports: React.FC<ReportsProps> = ({
                                             <span className="text-slate-400 text-xs opacity-0 group-hover:opacity-100 transition-opacity">Детали →</span>
                                         </div>
                                         <p className="text-xl font-bold text-slate-800 dark:text-white tabular-nums">{formatCurrency(expenseStats.otherExpenses, appSettings.showCents)} ₽</p>
-                                        <p className="text-xs text-slate-400 dark:text-slate-400/80 mt-1">{otherExpensesDetail.length} операций</p>
+                                        <p className="text-xs text-slate-400 dark:text-slate-400/80 mt-1">{expenseStats.other.length} операций</p>
                                     </button>
                                 </div>
                             </div>
@@ -1313,7 +1186,7 @@ const Reports: React.FC<ReportsProps> = ({
                 </>)}
             </div>
 
-            {showEfficiencyInfo&&<GlassSheet title="Эффективность" fit="content" onClose={()=>setShowEfficiencyInfo(false)} zIndex={240}>
+            {snapshot && showEfficiencyInfo&&<GlassSheet title="Эффективность" fit="content" onClose={()=>setShowEfficiencyInfo(false)} zIndex={240}>
                 <div className="space-y-4 pb-6">
                     <p className="px-4 text-sm leading-relaxed text-slate-600 dark:text-slate-300">Показывает, какая часть расчётной прибыли получена за выбранный период. Учитывается выбранный счёт.</p>
                     <div className="rounded-2xl bg-white p-4 dark:bg-slate-800">
@@ -1327,7 +1200,7 @@ const Reports: React.FC<ReportsProps> = ({
                 </div>
             </GlassSheet>}
             {/* Export Options Modal */}
-            {exportModal && (
+            {snapshot && exportModal && (
                 <Sheet onClose={() => setExportModal(null)} zIndex={200} className="sm:max-w-sm overflow-hidden">
                         {/* Header */}
                         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 dark:border-slate-700">
@@ -1415,7 +1288,7 @@ const Reports: React.FC<ReportsProps> = ({
             )}
 
             {/* Expense Detail Modal — Telegram style bottom sheet */}
-            {activeModal && (
+            {snapshot && activeModal && (
                 <Sheet onClose={() => setActiveModal(null)} zIndex={200} className="sm:max-w-lg max-h-[85vh] flex flex-col overflow-hidden">
                         {/* Drag handle (mobile) */}
                         <div className="flex justify-center pt-3 pb-1 sm:hidden">
@@ -1445,7 +1318,7 @@ const Reports: React.FC<ReportsProps> = ({
                             {activeModal === 'payments' && (
                                 paymentsDetail.length > 0 ? (
                                     <div className="divide-y divide-slate-50 dark:divide-slate-700">
-                                        {paymentsDetail.map((item, i) => (
+                                        {paymentsDetail.slice(0, shownDetails.length).map((item, i) => (
                                             <div key={i} className="flex items-center gap-3 px-5 py-3.5 hover:bg-slate-50/50 dark:hover:bg-slate-700/50 transition-colors">
                                                 <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-900/30 flex items-center justify-center flex-shrink-0 text-base">{ICONS.Sales}</div>
                                                 <div className="flex-1 min-w-0">
@@ -1467,7 +1340,7 @@ const Reports: React.FC<ReportsProps> = ({
                             {activeModal === 'investor_payouts' && (
                                 investorPayoutsDetail.length > 0 ? (
                                     <div className="divide-y divide-slate-50 dark:divide-slate-700">
-                                        {investorPayoutsDetail.map((item, i) => (
+                                        {investorPayoutsDetail.slice(0, shownDetails.length).map((item, i) => (
                                             <div key={i} className="flex items-center gap-3 px-5 py-3.5 hover:bg-slate-50/50 dark:hover:bg-slate-700/50 transition-colors">
                                                 <div className="w-9 h-9 rounded-xl bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center flex-shrink-0 text-base">{ICONS.Users}</div>
                                                 <div className="flex-1 min-w-0">
@@ -1496,7 +1369,7 @@ const Reports: React.FC<ReportsProps> = ({
                             {activeModal === 'other_expenses' && (
                                 otherExpensesDetail.length > 0 ? (
                                     <div className="divide-y divide-slate-50 dark:divide-slate-700">
-                                        {otherExpensesDetail.map((item, i) => (
+                                        {otherExpensesDetail.slice(0, shownDetails.length).map((item, i) => (
                                             <div key={i} className="flex items-center gap-3 px-5 py-3.5 hover:bg-slate-50/50 dark:hover:bg-slate-700/50 transition-colors">
                                                 <div className="w-9 h-9 rounded-xl bg-slate-50 dark:bg-slate-900/30 flex items-center justify-center flex-shrink-0 text-base">{ICONS.File}</div>
                                                 <div className="flex-1 min-w-0">
@@ -1519,6 +1392,7 @@ const Reports: React.FC<ReportsProps> = ({
                                     </div>
                                 )
                             )}
+                            {moreDetails && <div ref={detailSentinel} className="h-4" aria-hidden="true" />}
                         </div>
 
                         {/* Footer with total */}

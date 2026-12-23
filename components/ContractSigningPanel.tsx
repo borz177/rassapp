@@ -1,3 +1,4 @@
+import { canEmployee } from '../shared/employeeAccess';
 import React,{useEffect,useId,useRef,useState} from 'react';
 import { CheckCircle2, ChevronDown, Copy, Download, FileSignature, LoaderCircle, Send, XCircle } from 'lucide-react';
 import { contractSigningApi } from '../services/contractSigning';
@@ -17,9 +18,10 @@ export default function ContractSigningPanel({context,prepare,readOnly=false,aut
   const prepared=useRef<{blob:Blob;number:string;source:unknown;operationKey:string}|null>(null);
   const automaticAction=useRef<(()=>void)|null>(null),autoStarted=useRef(false),actionBusy=useRef(false);
   const sourceKey=stableSigningJson(signingSource(sale,customer,appSettings));
-  const status=useContractSigningStatus(sale.id,sourceKey,user?.id||'',user?.role!=='investor');
+  const status=useContractSigningStatus(sale.id,sourceKey,user?.id||'',user?.role!=='investor'&&canEmployee(user,'documents'));
   const items=status.items||[],loading=status.loading,loadError=status.error,setItems=status.setItems,refresh=status.refresh;
-  const latest=items[0],canWrite=!readOnly&&user?.role!=='investor';
+  const latest=items[0],canWrite=!readOnly&&user?.role!=='investor'&&canEmployee(user,'documents')&&canEmployee(user,'whatsapp')&&
+    (canEmployee(user,'createContract')||canEmployee(user,'editContract'));
   useEffect(()=>{
     const changed=(event:Event)=>{const id=(event as CustomEvent).detail?.requestId;if(user?.id===sessionOwnerId()&&items.some(item=>item.id===id)){
       setNotice('Доступна обновлённая подписанная версия. Откройте файл ещё раз, чтобы увидеть её.');void refresh();
@@ -39,7 +41,7 @@ export default function ContractSigningPanel({context,prepare,readOnly=false,aut
     if(automaticStart&&!loading&&!loadError&&!autoStarted.current&&automaticAction.current){autoStarted.current=true;automaticAction.current();}
   },[automaticStart,loading,loadError]);
   useEffect(()=>{prepared.current=null;},[sourceKey,sale.id]);
-  if(user?.role==='investor')return null;
+  if(user?.role==='investor'||!canEmployee(user,'documents'))return null;
   const action=async(fn:()=>Promise<void>)=>{if(actionBusy.current)return;actionBusy.current=true;setBusy(true);setError('');setNotice('');try{await fn();}catch(e:any){setError(e.message||'Не удалось выполнить действие.');}finally{actionBusy.current=false;setBusy(false);}};
   const createRequest=async(sendWhatsApp:boolean)=>{
     const session=sessionOwnerId();

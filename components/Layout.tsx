@@ -1,3 +1,4 @@
+import {canEmployee} from '../shared/employeeAccess';
 
 import { haptics } from '../src/haptics';
 import Sheet from './Sheet';
@@ -9,6 +10,7 @@ import PullToRefresh from './PullToRefresh';
 import SyncStatus, { type SyncStatusData } from './SyncStatus';
 import { ViewState, Sale, AppSettings, Customer, User, Investor, SubscriptionPlan } from '../types';
 import { ICONS, APP_NAME, THEMES } from '../constants';
+import { DEFAULT_APP_SETTINGS } from '../src/appSettings';
 import { calculateSaleOverdue } from '../src/utils';
 import { scrollFrontToTop } from '../src/scrollToTop';
 
@@ -497,7 +499,7 @@ const Layout: React.FC<LayoutProps> = ({
 
   // Apply Theme
   useEffect(() => {
-      const themeKey = appSettings.theme || 'PURPLE';
+      const themeKey = appSettings.theme ?? DEFAULT_APP_SETTINGS.theme;
       const theme = THEMES[themeKey];
 
       if (theme) {
@@ -571,7 +573,7 @@ const counts = useMemo(() => {
     // «Оформить» — не раздел, а действие, и самое частое из всех. Внутри
     // «Договоров», за раскрытием списка, до него было два клика — на то, ради
     // чего программу открывают.
-    { id: 'CREATE_SALE' as const, label: 'Оформить', icon: ICONS.AddSmall, action: 'CREATE_SALE', visible: !isInvestor },
+    { id: 'CREATE_SALE' as const, label: 'Оформить', icon: ICONS.AddSmall, action: 'CREATE_SALE', visible: !isInvestor&&canEmployee(user,'createContract') },
     { id: 'PARTNER' as const, label: 'Бизнес-партнёр', icon: ICONS.Star, visible: !!user?.partnerPercent },
     // Склад — одним пунктом. Его журнал документов теперь внутри общей
     // «Истории» (Касса → История): деньги и товар на одном экране.
@@ -583,8 +585,8 @@ const counts = useMemo(() => {
       visible: !isInvestor,
       subItems: [
         { label: 'Счета', action: 'GOTO_CASH_REGISTER', icon: ICONS.Wallet },
-        { label: 'Приход', action: 'INCOME', icon: ICONS.Income },
-        { label: 'Расход', action: 'EXPENSE', icon: ICONS.Expense },
+        { label: 'Приход', action: 'INCOME', icon: ICONS.Income, visible:canEmployee(user,'collect') },
+        { label: 'Расход', action: 'EXPENSE', icon: ICONS.Expense, visible:canEmployee(user,'expense') },
         // С магазином история — отдельный пункт «Журнал» (деньги и товар вместе), см. ниже
         { label: 'История', action: 'OPERATIONS', icon: ICONS.List, visible: !showShop },
       ]
@@ -608,7 +610,7 @@ const counts = useMemo(() => {
         icon: ICONS.List,
         visible: isInvestor && !!investorPermissions?.canViewHistory
     },
-    { id: 'REPORTS' as const, label: 'Отчеты', icon: ICONS.Dashboard, visible: !isInvestor && user?.role !== 'employee' },
+    { id: 'REPORTS' as const, label: 'Отчеты', icon: ICONS.Dashboard, visible: !isInvestor && canEmployee(user,'reports') },
     { id: 'CUSTOMERS' as const, label: 'Клиенты', icon: ICONS.Customers, visible: !isInvestor },
     { id: 'CLIENT_WATCHLIST' as const, label: 'Чёрный список', icon: ICONS.ShieldAlert, visible: showWatchlist },
     // Инвесторы — дело менеджера: сотруднику этот раздел не нужен
@@ -935,18 +937,18 @@ const counts = useMemo(() => {
                   <span className="font-semibold text-[15px]">Задачи</span>
                 </button>
               )}
-              <button onClick={() => handleActionClick('CREATE_SALE')} className="w-full flex items-center gap-3 p-3.5 active:bg-slate-100 dark:active:bg-slate-700 rounded-2xl text-slate-800 dark:text-slate-200 transition-colors">
+{canEmployee(user,'createContract')&&<>              <button onClick={() => handleActionClick('CREATE_SALE')} className="w-full flex items-center gap-3 p-3.5 active:bg-slate-100 dark:active:bg-slate-700 rounded-2xl text-slate-800 dark:text-slate-200 transition-colors">
                 <div className="bg-indigo-100 dark:bg-indigo-900/30 w-10 h-10 flex items-center justify-center rounded-xl text-indigo-600 dark:text-indigo-400">{ICONS.Sales}</div>
                 <span className="font-semibold text-[15px]">Оформить продажу</span>
-              </button>
-              <button onClick={() => handleActionClick('INCOME')} className="w-full flex items-center gap-3 p-3.5 active:bg-slate-100 dark:active:bg-slate-700 rounded-2xl text-slate-800 dark:text-slate-200 transition-colors">
+              </button></>}
+{canEmployee(user,'collect')&&<>              <button onClick={() => handleActionClick('INCOME')} className="w-full flex items-center gap-3 p-3.5 active:bg-slate-100 dark:active:bg-slate-700 rounded-2xl text-slate-800 dark:text-slate-200 transition-colors">
                 <div className="bg-emerald-100 dark:bg-emerald-900/30 w-10 h-10 flex items-center justify-center rounded-xl text-emerald-600 dark:text-emerald-400">{ICONS.Income}</div>
                 <span className="font-semibold text-[15px]">Приход (Внести)</span>
-              </button>
-              <button onClick={() => handleActionClick('EXPENSE')} className="w-full flex items-center gap-3 p-3.5 active:bg-slate-100 dark:active:bg-slate-700 rounded-2xl text-slate-800 dark:text-slate-200 transition-colors">
+              </button></>}
+{canEmployee(user,'expense')&&<>              <button onClick={() => handleActionClick('EXPENSE')} className="w-full flex items-center gap-3 p-3.5 active:bg-slate-100 dark:active:bg-slate-700 rounded-2xl text-slate-800 dark:text-slate-200 transition-colors">
                 <div className="bg-red-100 dark:bg-red-900/30 w-10 h-10 flex items-center justify-center rounded-xl text-red-600 dark:text-red-400">{ICONS.Expense}</div>
                 <span className="font-semibold text-[15px]">Расход (Изъять)</span>
-              </button>
+              </button></>}
               {/* Склад — одним переходом. Раньше пункт раскрывался в «Товары и
                   операции» плюс «Журнал», но склад и так открывается на товарах,
                   а журнал теперь живёт в истории операций — рядом с кассовой. */}

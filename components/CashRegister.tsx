@@ -18,10 +18,12 @@ import { isPersonalCashAccount, personalProfitLimit } from '../shared/personalCa
 import { buildMoneyOperations } from '../src/moneyOperations';
 import { cashAction, cashCard, cashBalanceCard, CapitalPanel, ProfitTiles, RecentCash } from './CashPanels';
 import CashEntrySheet from './CashEntrySheet';
+import ProfitTransferSheet from './ProfitTransferSheet';
 import ReinvestmentHistorySheet from './ReinvestmentHistorySheet';
 import { InvestorCapitalPanel } from './CashPanels';
 import { AutoSetting, InvestorReinvestment } from './InvestorReinvestment';
-import { investorCashProfit, isInvestorCash } from '../shared/profit.js';
+import { canReceiveProfit, investorCashProfit, isInvestorCash } from '../shared/profit.js';
+import { profitTransferHistory } from '../src/profitTransferHistory';
 import SelectSheet from './SelectSheet';
 import ModeSwitch from './ModeSwitch';
 import AccountCashTab from './AccountCashTab';
@@ -540,7 +542,7 @@ const CashRegister: React.FC<CashRegisterProps> = ({
   const [showProfitFilters, setShowProfitFilters] = useState(false);
   const [showInvestment, setShowInvestment] = useState(false);
   const [showReinvestments,setShowReinvestments]=useState(false);
-  const [cashMode, setCashMode] = useState<'TRANSFER'|'REINVEST'|'MANUAL'|'PLAN'>();
+  const [cashMode, setCashMode] = useState<'TRANSFER'|'REINVEST'|'MANUAL'|'PLAN'|'PROFIT_TRANSFER'>();
   const [receipt,setReceipt] = useState('');
   const [showPayoutChoice,setShowPayoutChoice] = useState(false);
 
@@ -878,6 +880,8 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
     ? investors.find(i=>i.id===detailsAccount.ownerId) : undefined;
   const linked = !!singleInvestor && accounts.some(a=>a.id!==detailsAccount?.id &&
     (a.ownerId===singleInvestor.id || a.poolMemberIds?.includes(singleInvestor.id)));
+  const recipients = detailsAccount && onPoolChanged && (canOpenMember || singleInvestor)
+    ? investors.filter(i => !lockedInvestorIds.includes(i.id) && canReceiveProfit(detailsAccount,i)) : [];
   const personalAccounts = visibleAccounts.filter(a => isPersonalCashAccount(a)
     && !lockedAccountIds.includes(a.id) && !partnershipAccountIds.includes(a.id));
   const personal = !!detailsAccount && personalAccounts.includes(detailsAccount);
@@ -899,8 +903,12 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
         id:r.id, date:r.date, title:r.manualIncome || r.title==='Системная операция' ? r.description : r.title || r.description,
         amount:r.type==='INCOME' ? r.amount : -r.amount, internal:false,
       }));
-    for (const r of detailsAccount.cashEntries || []) if (r.kind === 'REINVEST')
+    for (const r of detailsAccount.cashEntries || []) if (r.kind === 'REINVEST' && !r.fromManager)
       rows.push({id:r.id,date:r.date,title:r.reversalOf?'Отмена реинвестиции':detailsAccount.ownerId ? (r.investorId?'В капитал инвестора':'В капитал управляющего') : 'Из прибыли в капитал',amount:r.amount,internal:true});
+    for (const r of profitTransferHistory(detailsAccount).slice(0,5)) {
+      const name = investors.find(i=>i.id===r.investorId)?.name || 'Инвестор';
+      rows.push({id:r.id, date:r.date, title:r.label+' · '+name, amount:r.amount, internal:true});
+    }
     return rows.sort((a,b)=>Date.parse(b.date)-Date.parse(a.date)).slice(0,5);
   },[detailsAccount,isManager,accounts,customers,investors,retailSales,sales,expenses]);
   const total = visibleAccounts.reduce((sum,a)=>sum+(accountBalances[a.id] || 0),0);
@@ -935,6 +943,10 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
       </>}
       {showReinvestments&&detailsAccount&&onPoolChanged&&<ReinvestmentHistorySheet key={detailsAccount.id} account={detailsAccount} investors={investors} showCents={appSettings.showCents}
         onClose={()=>setShowReinvestments(false)} onSaved={changed=>{onPoolChanged(changed);setReceipt('Реинвестиция отменена');}}/>}
+      {cashMode==='PROFIT_TRANSFER' && detailsAccount && onPoolChanged && <ProfitTransferSheet
+        account={detailsAccount} accounts={accounts} recipients={recipients}
+        standalone={singleInvestor ? investorCashProfit(detailsAccount,singleInvestor,sales,expenses,profitFromPaymentsOnly,Date.now()) : undefined}
+        onChanged={onPoolChanged} onClose={()=>setCashMode(undefined)}/>}
       {(cashMode==='PLAN'||cashMode==='MANUAL') && singleInvestor && detailsAccount && onPoolChanged &&
         <InvestorReinvestment account={detailsAccount} investor={singleInvestor} linked={linked} auto={cashMode==='PLAN'}
           showCents={appSettings.showCents}
@@ -1471,6 +1483,7 @@ const [profitFilterInvestorId, setProfitFilterInvestorId] = useState<string>('AL
         </div>
         {!hideManagerProfit && (
           <ProfitTiles who="manager" origin={selectedManagerInvestor?.name}
+            onTransfer={recipients.length > 0 && !selectedManagerInvestor ? ()=>setCashMode('PROFIT_TRANSFER') : undefined}
             expected={managerExpectedInFilter} received={managerAccrualLedger.received}
             paid={totalManagerProfitWithdrawn} available={managerProfitBalance}
             showCents={appSettings.showCents} onOpen={view => setProfitDialog({who:'manager', view})}/>

@@ -20,6 +20,8 @@ interface CustomersProps {
   onAddCustomerRecord?:(customerId:string)=>void;
   /** Распознавание паспорта — только там, где его разрешает тариф */
   canScanPassport?: boolean;
+  canCreateCustomer?:boolean;
+  canSeeDocuments?:boolean;
   watchlistCheck?: WatchlistCheckAccess;
   /** true, когда эта страница видна поверх остальных — включая случай, когда карточка
       клиента (открытая поверх списка) только что закрылась и список снова на переднем плане. */
@@ -50,7 +52,7 @@ const Customers: React.FC<CustomersProps> = ({
   onAddCustomer,
   onSelectCustomer,
   onAddCustomerRecord,
-  canScanPassport = false, watchlistCheck,
+  canCreateCustomer=true, canSeeDocuments=true,canScanPassport = false, watchlistCheck,
   isActive = true,
   sales = [],
   segmentOf,
@@ -142,12 +144,12 @@ const Customers: React.FC<CustomersProps> = ({
           </div>
         )}
         {macShell && <ViewModeToggle value={viewMode} onChange={setViewMode} />}
-        <button
+        {canCreateCustomer&&<button
           onClick={() => setIsAdding(true)}
           className="bg-indigo-600 text-white px-4 py-2 rounded-xl text-sm font-medium shadow-lg shadow-indigo-200 dark:shadow-indigo-900/30 active:scale-95 transition-transform"
         >
           + Добавить
-        </button>
+        </button>}
         </div>
       </header>
 
@@ -169,7 +171,7 @@ const Customers: React.FC<CustomersProps> = ({
 
       {isAdding && (
         <CustomerFormSheet
-          canScanPassport={canScanPassport}
+          canScanPassport={canScanPassport} canSeeDocuments={canSeeDocuments}
           watchlistCheck={watchlistCheck}
           onClose={() => setIsAdding(false)}
           onCreate={async data => {

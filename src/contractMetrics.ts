@@ -38,7 +38,7 @@ export interface ContractMetrics {
 const DAY = 86400000;
 const startOfDay = (d: Date) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
 
-export const contractMetrics = (sale: Sale, now: Date = new Date()): ContractMetrics => {
+export const contractMetrics = (sale: Sale, now: Date = new Date(), knownOverdue?: number): ContractMetrics => {
   const today = startOfDay(now);
   const plan = sale.paymentPlan || [];
   const payments = plan
@@ -88,7 +88,7 @@ export const contractMetrics = (sale: Sale, now: Date = new Date()): ContractMet
     }
   }
 
-  const overdue = calculateSaleOverdue(sale, today);
+  const overdue = knownOverdue ?? calculateSaleOverdue(sale, today);
   const total = Number(sale.totalAmount) || 0;
   const remaining = Math.max(0, Number(sale.remainingAmount) || 0);
   return {
@@ -118,3 +118,33 @@ export const daysWord = (n: number) => {
   const m10 = n % 10, m100 = n % 100;
   return m10 === 1 && m100 !== 11 ? 'день' : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? 'дня' : 'дней';
 };
+
+/** Недорогая классификация для счётчиков и поиска. Подробный разбор графика
+ * нужен только в «Активных» и «Просроченных», иногда лишь видимым строкам. */
+export function indexContracts(sales: Sale[], customers: ReadonlyMap<string, unknown>, today: Date) {
+  const groups: Record<'ALL' | 'ACTIVE' | 'OVERDUE' | 'ARCHIVE', Sale[]> = {
+    ALL: [], ACTIVE: [], OVERDUE: [], ARCHIVE: [],
+  };
+  const starts = new Map<Sale, number>();
+  const overdue = new Map<Sale, number>();
+  const details = new Map<Sale, ContractMetrics>();
+  for (const sale of sales) {
+    if (!customers.has(sale.customerId)) continue;
+    groups.ALL.push(sale);
+    starts.set(sale, new Date(sale.startDate).getTime());
+    const amount = calculateSaleOverdue(sale, today);
+    overdue.set(sale, amount);
+    if (sale.status === 'COMPLETED' || sale.remainingAmount === 0) groups.ARCHIVE.push(sale);
+    else if (amount > 0) groups.OVERDUE.push(sale);
+    else groups.ACTIVE.push(sale);
+  }
+  const metrics = (sale: Sale) => {
+    let value = details.get(sale);
+    if (!value) {
+      value = contractMetrics(sale, today, overdue.get(sale));
+      details.set(sale, value);
+    }
+    return value;
+  };
+  return { groups, starts, overdue, metrics };
+}

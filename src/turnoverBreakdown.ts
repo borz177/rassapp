@@ -1,4 +1,4 @@
-import {isInvestorCash,isMonthlyPool,monthlyPoolApplies,poolMonthlyReports,poolReinvested} from '../shared/profit.js';
+import {isInvestorCash,isMonthlyPool,monthlyPoolApplies,poolMonthlyReports,poolReinvested,profitTransfers,poolTime} from '../shared/profit.js';
 import type { Account, Expense, Investor, RetailSale, Sale } from '../types';
 import { turnoverRestDetails, type TurnoverRestDetails } from './turnoverRest';
 import {
@@ -134,8 +134,14 @@ export const turnoverBreakdown = (args: {
   // Выплаты и расходы «из прибыли» — как в кассе
   let mgrOut = 0, invOut = 0;
   for (const a of accounts) if (ids.has(a.id)) {
+    for (const r of profitTransfers(a)) {
+      if (poolTime(r.date) > now || ownerIds.has(r.investorId)) continue;
+      mgrEarned -= r.amount;
+      invEarned += r.amount;
+      perOf(r.investorId).earned += r.amount;
+    }
     for (const r of a.cashEntries || []) if (r.kind === 'REINVEST') {
-      if (!r.investorId || ownerIds.has(r.investorId)) mgrOut += r.amount;
+      if (r.fromManager || !r.investorId || ownerIds.has(r.investorId)) mgrOut += r.amount;
       else { invOut += r.amount; perOf(r.investorId).out += r.amount; }
     }
   }

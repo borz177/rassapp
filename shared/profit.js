@@ -524,6 +524,12 @@ export const investorProfitAccruals = (account, investors, sales, investorId, pa
       sale: { id: `pool_month_${report.month}`, productName: `Прибыль за ${report.month}`, customerId: '', accountId: account.id },
       paymentAmount: report.gross, isDownPayment: false, poolMonth: report.month, preliminary: report.status !== 'CLOSED' });
   }
+  for (const r of profitTransfers(account)) {
+    if (r.investorId !== investorId || poolTime(r.date) > asOf) continue;
+    out.push({ id: r.id, date: r.date, amount: r.amount, profitTransfer: true,
+      sale: { id: '', productName: 'Перевод от управляющего', customerId: '', accountId: account.id },
+      isDownPayment: false });
+  }
   return out;
 };
 
@@ -997,6 +1003,27 @@ export function poolCapitalForecast(account, investors, balances, now = Date.now
 export const isInvestorCash = a => !!a?.ownerId && ['MAIN','CUSTOM','INVESTOR'].includes(a.type)
   && !a.poolAccounting && !a.poolMemberIds?.length && !a.partners?.length;
 
+// Один перевод даёт два встречных изменения прибыли. Денег, капитала
+// и исходного распределения по договорам эта запись не меняет.
+/** @returns {import('../types').ProfitTransfer[]} */
+export const profitTransfers = account => isMonthlyPool(account)
+  ? account.poolAccounting.profitTransfers || []
+  : isInvestorCash(account) ? (account.cashEntries || []).filter(r => r.kind === 'PROFIT_TRANSFER') : [];
+
+export const canReceiveProfit = (account, investor, at = Date.now()) =>
+  !!investor && !investor.isOwner && !investor.isArchived && !account?.isArchived &&
+  (isMonthlyPool(account) ? account.poolMemberIds?.includes(investor.id)
+    : isInvestorCash(account) && account.ownerId === investor.id) && isPoolMemberActiveAt(investor, at);
+
+// Вклад хранится на самом инвесторе. Если он участвует ещё где-то, изменение
+// капитала затронет и тот счёт, поэтому разрешён только перевод в прибыль.
+export const capitalLinkedElsewhere = (accounts, accountId, investorId) =>
+  accounts.some(a => a.id !== accountId && (a.ownerId === investorId ||
+    a.poolMemberIds?.includes(investorId) || a.partners?.includes(investorId)));
+
+export const managerCapitalTransfers = account =>
+  (account?.poolAccounting?.reinvestments || account?.cashEntries || []).filter(r => r.fromManager);
+
 export const investorCashProfit = (account, investor, sales, expenses, paymentsOnly, to = undefined, from = -Infinity) => {
   const current = to === undefined;
   const end = to ?? Date.now();
@@ -1028,17 +1055,20 @@ export const investorCashProfit = (account, investor, sales, expenses, paymentsO
       managerCosts += amount - part;
     }
   }
+  let transferred = 0;
   for (const r of account.cashEntries || []) {
     // Для формы берём все подтверждённые сервером записи, даже если часы устройства отстают.
-    if (r.kind !== 'REINVEST' || (!current && !inRange(r.date))) continue;
-    if (r.investorId === investor.id) investorPaid += r.amount;
-    else if (!r.investorId) managerPaid += r.amount;
+    if (!current && !inRange(r.date)) continue;
+    if (r.kind === 'PROFIT_TRANSFER' && r.investorId === investor.id) transferred += Math.round(r.amount * 100);
+    if (r.kind !== 'REINVEST') continue;
+    if (r.fromManager || !r.investorId) managerPaid += r.amount;
+    else if (r.investorId === investor.id) investorPaid += r.amount;
   }
   const cents = n => Math.round(n * 100);
   const earned = cents(investorEarned);
   const costs = cents(investorCosts);
   return {
-    investor: (earned - costs - cents(investorPaid)) / 100,
-    manager: (cents(gross) - earned - (cents(managerCosts + investorCosts) - costs) - cents(managerPaid)) / 100,
+    investor: (earned - costs - cents(investorPaid) + transferred) / 100,
+    manager: (cents(gross) - earned - (cents(managerCosts + investorCosts) - costs) - cents(managerPaid) - transferred) / 100,
   };
 };

@@ -26,6 +26,7 @@ function reverseReinvestment(P, account, investor, entryId, id, now) {
     investor.initialAmount=(cents(investor.initialAmount)-cents(original.amount))/100;
   }
   const reverse={id,date,amount:-original.amount,reversalOf:entryId,
+    ...(original.fromManager ? {fromManager:true} : {}),
     ...(pooled?{investorId:original.investorId,...(original.managerAmount?{managerAmount:-original.managerAmount}:{})}
       :{kind:'REINVEST',...(original.investorId?{investorId:original.investorId}:{})})};
   entries.push(reverse);

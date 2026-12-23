@@ -175,3 +175,60 @@ test('Автоматическое зачисление нечётной коп�
   assert.deepEqual(P.investorCashProfit(a,i,[sale],[],false,f.deps.now()),{manager:0,investor:0});
   await assert.rejects(svc.guardWrite(f.owner,'accounts',null,a,true),{status:409});
 });
+
+test('счёт инвестора — перевод прибыли не меняет деньги, вклад и процент, повтор безопасен',async()=>{
+  const f=await fixture();
+  const body={kind:'PROFIT_TRANSFER',destination:'PROFIT',confirmed:true,amount:1234.56,requestId:randomUUID(),
+    managerBefore:28000,investorBefore:42000,source:undefined};
+  for(const payload of [{amount:28000.01},{amount:0},{amount:1.003},{confirmed:false},{revision:4},
+      {investorId:'other'},{managerBefore:28001},{investorBefore:42001}])
+    await assert.rejects(f.call({...body,...payload}),e=>[400,403,409].includes(e.status));
+  await assert.rejects(f.call(body,{...f.user,role:'employee'}),e=>e.status===403);
+  await Promise.all([f.call(body),f.call(body)]);
+  await assert.rejects(f.call({...body,kind:'MANUAL',source:'investor'}),e=>e.status===409);
+  await assert.rejects(f.call({...body,requestId:randomUUID()}),e=>e.status===409);
+  const a=await f.get('a');
+  assert.equal(a.cashEntries.length,1);
+  assert.deepEqual(await f.get('i'),f.investor);
+  assert.deepEqual(domain.accountBalances([a],[f.sale],[]),domain.accountBalances([f.account],[f.sale],[]));
+  const profit=a=>P.investorCashProfit(a,f.investor,[f.sale],[],false,Date.parse('2026-12-22'));
+  assert.deepEqual(profit(a),{investor:43234.56,manager:26765.44});
+  await assert.rejects(f.call({revision:1,amount:26765.45,source:'manager'}),e=>e.status===409);
+  await f.call({revision:1,amount:43234.56});
+  assert.deepEqual(profit(await f.get('a')),{investor:0,manager:26765.44});
+});
+
+test('отдельный счёт — перевод во вклад, повтор, откат с возвратом в прибыль управляющего',async()=>{
+  const f=await fixture();
+  const body={kind:'PROFIT_TRANSFER',destination:'CAPITAL',confirmed:true,amount:28000,requestId:randomUUID(),
+    managerBefore:28000,investorBefore:42000,capitalBefore:500000,source:undefined};
+  await assert.rejects(f.call({...body,capitalBefore:2}),e=>e.status===409);
+  await f.call(body);
+  const a=(await f.call(body)).accounts[0];
+  const investor=await f.get('i');
+  assert.equal(investor.initialAmount,528000);
+  assert.equal(investor.profitPercentage,60);
+  assert.equal(P.getInvestorAmountAt(investor,Date.parse('2026-12-01')),500000);
+  assert.equal(a.cashEntries.length,1);
+  assert.deepEqual(domain.accountBalances([a],[f.sale],[]),domain.accountBalances([f.account],[f.sale],[]));
+  const profit=a=>P.investorCashProfit(a,investor,[f.sale],[],false,Date.parse('2026-12-22'));
+  assert.deepEqual(profit(a),{investor:42000,manager:0});
+  await assert.rejects(f.call({...body,destination:'PROFIT'}),e=>e.status===409);
+  await assert.rejects(f.call({...body,kind:'MANUAL',source:'investor'}),e=>e.status===409);
+  await require('./reinvestmentUndo').cancelCashReinvestment(f.deps,f.user,{
+    requestId:randomUUID(),accountId:'a',entryId:body.requestId,revision:1,confirmed:true});
+  assert.deepEqual(profit(await f.get('a')),{investor:42000,manager:28000});
+  assert.equal((await f.get('i')).initialAmount,500000);
+});
+
+test('разовый перевод в прибыль остаётся доступен при плановом реинвестировании обычных начислений',async()=>{
+  const f=await fixture();
+  const {accounts:[plan]}=await f.plan();
+  await f.call({kind:'PROFIT_TRANSFER',destination:'PROFIT',confirmed:true,amount:1234.56,requestId:randomUUID(),
+    managerBefore:28000,investorBefore:42000,planId:plan.reinvestPlan.id,source:undefined});
+  await f.close('2026-12-31T21:00:00Z');
+  const account=await f.get('a'), i=await f.get('i');
+  assert.equal(i.initialAmount,530000);
+  assert.deepEqual(account.cashEntries.map(e=>e.amount),[1234.56,18765.44,30000]);
+  assert.deepEqual(P.investorCashProfit(account,i,[f.sale],[],false,Date.parse('2027-01-02')),{investor:13234.56,manager:8000});
+});

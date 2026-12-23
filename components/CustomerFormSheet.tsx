@@ -44,6 +44,7 @@ interface Props {
   onUpdate?: (customer: Customer) => void;
   /** Распознавание паспорта — только там, где его разрешает тариф */
   canScanPassport?: boolean;
+  canSeeDocuments?:boolean;
   watchlistCheck?: WatchlistCheckAccess;
 }
 
@@ -61,7 +62,7 @@ const toIsoDate = (value: string | undefined): string => {
 const initials = (name: string) =>
   name.trim().split(/\s+/).slice(0, 2).map(w => w[0]?.toUpperCase() || '').join('') || '?';
 
-const CustomerFormSheet: React.FC<Props> = ({ customer, onClose, onCreate, onUpdate, canScanPassport = false, watchlistCheck }) => {
+const CustomerFormSheet: React.FC<Props> = ({ customer, onClose, onCreate, onUpdate, canSeeDocuments=true,canScanPassport = false, watchlistCheck }) => {
   const nameInputId = useId();
   const editing = !!customer;
   const initial = useMemo(() => ({
@@ -283,7 +284,7 @@ const CustomerFormSheet: React.FC<Props> = ({ customer, onClose, onCreate, onUpd
           )}
         </SheetSection>
 
-        <SheetSection title="Адрес и документы" hint="Паспорт необязателен — нужен для печати полного договора.">
+        {canSeeDocuments&&<SheetSection title="Адрес и документы" hint="Паспорт необязателен — нужен для печати полного договора.">
           <SheetField label="Адрес">
             <input className={sheetInputClass} value={form.address} onChange={e => set('address', e.target.value)}
                    autoComplete="off" autoCorrect="off" spellCheck={false} enterKeyHint="next"
@@ -309,9 +310,9 @@ const CustomerFormSheet: React.FC<Props> = ({ customer, onClose, onCreate, onUpd
                    onChange={e => set('passportIssuedBy', e.target.value)} maxLength={100}
                    autoComplete="off" autoCorrect="off" spellCheck={false} placeholder="УФМС России по г. Москве" />
           </SheetField>
-        </SheetSection>
+        </SheetSection>}
 
-        {!editing && <SheetSection hint="Фото и PDF сохранятся вместе с клиентом.">
+        {canSeeDocuments&&!editing && <SheetSection hint="Фото и PDF сохранятся вместе с клиентом.">
           <button type="button" disabled={saving} onClick={() => setDocumentsOpen(true)}
             className="flex min-h-16 w-full items-center gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-700/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-400 disabled:opacity-50">
             <FileText size={22} className="shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />

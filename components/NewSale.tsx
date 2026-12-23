@@ -1,3 +1,4 @@
+import { canEmployee } from '../shared/employeeAccess';
 import SaleGuarantorsFields from './SalePeopleFields';
 import {customerPassportForSale,customerPassportSnapshot,secondGuarantorPrintData,passportEntryError} from '../src/salePeople';
 import CopyablePhone from './CopyablePhone';
@@ -843,7 +844,7 @@ if (mode === 'CASH') {
       // в списке договоров. Заодно в PDF уходит уже выверенный график платежей.
       setCreatedSale(savedSale && savedSale.id ? savedSale : fullSaleObject);
       setShowConfirmModal(false);
-      const autoSign = shouldAutoSendSigningLink(appSettings, { isNew: !formData.id, kind: mode });
+      const autoSign = canEmployee(user,'documents') && canEmployee(user,'whatsapp') && shouldAutoSendSigningLink(appSettings, { isNew: !formData.id, kind: mode });
       setAutomaticSignature(autoSign);
       setOpenManualSignature(false);
       setShowSuccessModal(true);
@@ -1540,7 +1541,7 @@ if (mode === 'CASH') {
           )}
         </div>
 
-        <SaleGuarantorsFields data={formData} onChange={patch=>setFormData(prev=>({...prev,...(typeof patch==='function'?patch(prev):patch)}))}/>
+        <SaleGuarantorsFields canSeeDocuments={canEmployee(user,'documents')} data={formData} onChange={patch=>setFormData(prev=>({...prev,...(typeof patch==='function'?patch(prev):patch)}))}/>
 
         <div
             className={`${mode === 'INSTALLMENT' ? 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-100 dark:border-indigo-900/50' : 'bg-emerald-50 dark:bg-emerald-900/30 border-emerald-100 dark:border-emerald-900/50'} p-5 rounded-xl space-y-3 border`}>
@@ -1681,7 +1682,7 @@ if (mode === 'CASH') {
                 <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">Сделка оформлена и сохранена.</p>
               </div>
               <div className="flex flex-col gap-3 animate-stage-in" style={{ animationDelay: '0.7s' }}>
-                {createdSale?.type === 'INSTALLMENT' && isContractSigningEnabled(appSettings) &&
+                {createdSale?.type === 'INSTALLMENT' && canEmployee(user,'documents') && canEmployee(user,'whatsapp') && isContractSigningEnabled(appSettings) &&
                   <ContractSigningPanel context={{sale:createdSale,sales,customers,appSettings,user,contractTemplatesAllowed}}
                     autoCreate={automaticSignature}
                     prepare={async()=>{

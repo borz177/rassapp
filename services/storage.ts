@@ -1,4 +1,5 @@
 import bcrypt from 'bcryptjs';
+import { withAppSettingsDefaults } from '../src/appSettings';
 import { Customer, Product, Sale, Expense, Account, Investor, User, UserPermissions, AppSettings, Partnership } from '../types';
 
 const STORAGE_KEYS = {
@@ -171,9 +172,13 @@ export const savePartnerships = (userId: string, data: Partnership[]) => saveUse
 // --- APP SETTINGS ---
 
 export const getAppSettings = (): AppSettings => {
-    const saved = localStorage.getItem(STORAGE_KEYS.APP_SETTINGS);
-    const defaults: AppSettings = { companyName: 'FinUchet', showCents: true, markupFromNetBuyPrice: false };
-    return saved ? { ...defaults, ...JSON.parse(saved) } : defaults;
+    try {
+        const saved = localStorage.getItem(STORAGE_KEYS.APP_SETTINGS);
+        return withAppSettingsDefaults(saved ? JSON.parse(saved) : null);
+    } catch {
+        // Повреждённая локальная копия не должна мешать загрузке настроек с сервера.
+        return withAppSettingsDefaults();
+    }
 };
 
 export const saveAppSettings = (settings: AppSettings): void => {

@@ -1,4 +1,5 @@
-import { isMonthlyPool } from '../shared/profit.js';
+import { isMonthlyPool, profitTransfers } from '../shared/profit.js';
+import { profitTransferHistory } from '../src/profitTransferHistory';
 import { investorProfitAccruals } from '../src/utils';
 import React, { useMemo, useState } from 'react';
 import Sheet from './Sheet';
@@ -139,6 +140,12 @@ const { totalProfitEarned, totalProfitWithdrawn, totalProfitPending, profitAccru
         profitSum+=row.amount;accruals.push({id:row.id,date:row.date,amount:row.amount,source:row.sale.productName,preliminary:row.preliminary});
       }
     }
+    for (const account of accounts) if (!isMonthlyPool(account) && investorAccountIds.includes(account.id)) {
+      for (const r of profitTransfers(account)) if (r.investorId === investor.id) {
+        profitSum += r.amount;
+        accruals.push({id:r.id, date:r.date, amount:r.amount, source:'Перевод от управляющего'});
+      }
+    }
     investorSalesFiltered.forEach(sale => {
       if(isMonthlyPool(accounts.find(a=>a.id===sale.accountId)))return;
       const totalSaleProfit = sale.totalAmount - sale.buyPrice;
@@ -188,6 +195,9 @@ const { totalProfitEarned, totalProfitWithdrawn, totalProfitPending, profitAccru
   // 🔹 История выплат этому инвестору — тот же фильтр, что и для withdrawnSum выше,
   // но со списком отдельных операций (для модалки "Мои выплаты"), а не только суммой.
   const myPayouts = profitOutflows.payouts;
+  const transfers = useMemo(() => accounts.flatMap(a => profitTransferHistory(a,investor.id)
+    .map(r=>({...r,accountName:a.name})))
+    .sort((a,b)=>Date.parse(b.date)-Date.parse(a.date)),[accounts,investor.id]);
 
   // 🔹 Выбранный период для графика/деталей прибыли
   const periodRange = useMemo(() => getPeriodDates(periodPreset), [periodPreset]);
@@ -470,6 +480,15 @@ const expectedTotalProfit = useMemo(() => {
               </button>
             </div>
 
+            {!!transfers.length && <details className="rounded-2xl bg-white p-4 text-slate-800 shadow-sm dark:bg-slate-800 dark:text-white">
+              <summary className="cursor-pointer font-semibold">Переводы от управляющего · {transfers.length}</summary>
+              <div className="mt-3 max-h-72 divide-y divide-slate-100 overflow-auto dark:divide-slate-700">
+                {transfers.map(t=><div key={t.id} className="flex items-center justify-between gap-2 py-3 text-sm">
+                  <span>{t.label}<span className="block text-xs text-slate-500 dark:text-slate-400">{formatDate(t.date)} · {t.accountName}</span></span>
+                  <strong className="shrink-0 tabular-nums">{formatCurrency(t.amount,appSettings.showCents)} ₽</strong>
+                </div>)}
+              </div>
+            </details>}
             {/* 🔹 Динамика прибыли */}
             <div className="bg-white dark:bg-slate-800 rounded-2xl p-6 shadow-sm border border-slate-100 dark:border-slate-700">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">

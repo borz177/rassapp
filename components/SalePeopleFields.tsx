@@ -11,17 +11,17 @@ const OptionalSection:React.FC<{title:string;summary?:string;children:React.Reac
 function TextField({label,value,onChange,passportDigits,tel=false,disabled=false}:{label:string;value?:string;onChange:(value:string)=>void;passportDigits?:number;tel?:boolean;disabled?:boolean}){
  return <label className="block text-xs font-medium text-slate-500 dark:text-slate-400">{label}<input aria-label={label} type={tel?'tel':'text'} inputMode={passportDigits?'numeric':tel?'tel':undefined} autoComplete="off" maxLength={passportDigits||500} disabled={disabled} className={input} value={value||''} onChange={event=>onChange(passportDigits?event.target.value.replace(/\D/g,'').slice(0,passportDigits):event.target.value)}/></label>;
 }
-export default function SaleGuarantorsFields({data,onChange}:{data:any;onChange:(patch:any)=>void}){
+export default function SaleGuarantorsFields({data,onChange,canSeeDocuments=true}:{data:any;canSeeDocuments?:boolean;onChange:(patch:any)=>void}){
  const [secondVisible,setSecondVisible]=useState(()=>hasGuarantorData(data,true)),[added,setAdded]=useState(false);
  const person=(second=false)=>{
   const values=guarantorValues(data,second),suffix=second?'второго поручителя':'поручителя';
   const change=(key:string,value:string)=>onChange({[(second?secondGuarantorFields:guarantorFields)[guarantorFields.indexOf(key)]]:value});
   return <OptionalSection key={second?'second':'first'} title={second?'Второй поручитель':'Поручитель'} summary={values.guarantorName||'По желанию'} defaultOpen={second&&added}>
    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><TextField label={second?'ФИО второго поручителя':'ФИО Поручителя'} value={values.guarantorName} onChange={value=>change('guarantorName',value)}/><TextField label={`Телефон ${suffix}`} value={values.guarantorPhone} tel onChange={value=>change('guarantorPhone',value)}/></div>
-   <OptionalSection title={second?'Паспорт и адрес второго поручителя':'Паспорт и адрес поручителя'} summary={values.guarantorPassportSeries||values.guarantorPassportNumber?'Данные заполнены':'Необязательно'}>
+   {canSeeDocuments&&<OptionalSection title={second?'Паспорт и адрес второго поручителя':'Паспорт и адрес поручителя'} summary={values.guarantorPassportSeries||values.guarantorPassportNumber?'Данные заполнены':'Необязательно'}>
     <div className="grid grid-cols-2 gap-3"><TextField label={`Серия паспорта ${suffix}`} passportDigits={4} value={values.guarantorPassportSeries} onChange={value=>change('guarantorPassportSeries',value)}/><TextField label={`Номер паспорта ${suffix}`} passportDigits={6} value={values.guarantorPassportNumber} onChange={value=>change('guarantorPassportNumber',value)}/></div>
     <TextField label={`Кем выдан паспорт ${suffix}`} value={values.guarantorPassportIssuedBy} onChange={value=>change('guarantorPassportIssuedBy',value)}/><TextField label={`Адрес ${suffix}`} value={values.guarantorAddress} onChange={value=>change('guarantorAddress',value)}/><TextField label={`Доп. телефон ${suffix}`} value={values.guarantorPhone2} tel onChange={value=>change('guarantorPhone2',value)}/>
-   </OptionalSection>
+   </OptionalSection>}
    {second&&<button type="button" className="text-xs font-medium text-rose-600 dark:text-rose-400" onClick={async()=>{if(hasGuarantorData(data,true)&&!await appConfirm({title:'Убрать второго поручителя?',message:'Его данные будут удалены из этой формы договора.',confirmLabel:'Убрать',cancelLabel:'Отмена'}))return;onChange(Object.fromEntries(secondGuarantorFields.map(key=>[key,''])));setSecondVisible(false);setAdded(false);}}>Убрать второго поручителя</button>}
   </OptionalSection>;
  };

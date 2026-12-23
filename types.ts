@@ -13,6 +13,27 @@ export interface UserSubscription {
 }
 
 export interface UserPermissions {
+  version?: 2;
+  preset?: 'viewer'|'cashier'|'manager'|'seller'|'custom';
+  createCustomer?:boolean;
+  editCustomer?:boolean;
+  deleteCustomer?:boolean;
+  documents?:boolean;
+  createContract?:boolean;
+  editContract?:boolean;
+  deleteContract?:boolean;
+  seeCost?:boolean;
+  collect?:boolean;
+  reverse?:boolean;
+  expense?:boolean;
+  balance?:boolean;
+  reports?:boolean;
+  exportData?:boolean;
+  whatsapp?:boolean;
+  shopWrite?:boolean;
+  approveDelete?:boolean;
+  approveReverse?:boolean;
+  expenseLimit?:number;
   canCreate: boolean;
   canEdit: boolean;
   canDelete: boolean;
@@ -246,20 +267,29 @@ export interface PoolAccounting {
   adjustments?: { id: string; date: string; amount: number; reason: string; saleId?: string }[];
   entryDateAdjustments?: PoolEntryDateAdjustment[];
   excludedSaleIds: string[]; closed: PoolMonthReport[];
-  reinvestments: { id: string; investorId: string; date: string; amount: number; managerAmount?: number; month?: string; reversalOf?:string }[];
+  profitTransfers?: ProfitTransfer[];
+  reinvestments: { id: string; investorId: string; date: string; amount: number; managerAmount?: number; fromManager?: boolean; month?: string; reversalOf?:string }[];
   requests?: { id: string; hash: string; action: string; refs?: { investors:string[]; sales:string[]; expenses:string[]; products?: string[]; deleted?: { sales: string[]; expenses: string[]; stockMovements: string[] } } }[];
+}
+export interface ProfitTransfer {
+  id: string;
+  date: string;
+  investorId: string;
+  amount: number;
 }
 export interface CashEntry {
   id: string;
   date: string;
   amount: number;
-  kind: 'REINVEST' | 'IN' | 'OUT';
+  kind: 'REINVEST' | 'IN' | 'OUT' | 'PROFIT_TRANSFER';
+  fromManager?: boolean;
   reversalOf?: string;
   peerId?: string;
   investorId?: string;
   month?: string;
 }
 export interface Account {
+  employeeBalance?: number;
   reinvestPlan?: {id:string; month:string; investor:boolean; manager:boolean};
   cashEntries?: CashEntry[];
   id: string;
@@ -552,6 +582,7 @@ export interface RetailPayment {
 
 /** Розничная продажа за наличные. Отдельно от Sale: там рассрочка с графиком. */
 export interface RetailSale {
+  warehouseId?: string;
   id: string;
   userId: string;
   accountId: string;

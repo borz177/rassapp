@@ -3,7 +3,7 @@ import type { Account, Investor } from '../types';
 import { poolCashContributed } from '../src/poolCashContributed';
 import { formatCurrency } from '../src/utils';
 
-export default function PoolCashContributed({ account, investor, showCents = true, field = false }: {
+export default function PoolCashContributed({ account, investor, showCents, field = false }: {
   account: Account; investor: Investor; showCents?: boolean; field?: boolean;
 }) {
   return <div className={field ? undefined : 'flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm'}>

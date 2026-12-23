@@ -162,7 +162,7 @@ export function SheetSegmented<T extends string>({ value, options, onChange }: {
   return (
     <div className="grid gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800" style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}>
       {options.map(o => (
-        <button key={o.id} type="button" onClick={() => onChange(o.id)}
+        <button key={o.id} type="button" aria-pressed={value===o.id} onClick={() => onChange(o.id)}
                 className={`h-9 rounded-[9px] text-[13px] font-semibold transition-all ${
                   value === o.id
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-600 dark:text-white'

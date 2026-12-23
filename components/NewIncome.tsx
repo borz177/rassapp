@@ -614,7 +614,7 @@ const commonData = {
         <TopBarBack onClick={() => void requestLeave()} />
         <h2 className="text-xl font-bold text-slate-800 dark:text-white">Оформление прихода</h2>
       </div>
-      {(() => {
+      {user?.role!=='employee'&&(() => {
         // Вкладка инвестора появляется не всегда — считаем ряд по факту,
         // иначе капсула встала бы мимо.
         const tabs: string[] = ['CUSTOMER', ...(investors.length > 0 ? ['INVESTOR'] : []), 'OTHER'];
@@ -779,7 +779,7 @@ const commonData = {
                      value={amount} onChange={e => setAmount(e.target.value)}/>
             </div>
 
-            {sourceType === 'CUSTOMER' && selectedSale && fullDebt > 0 && (Number(amount) >= fullDebt || discountAmount > 0) && (
+            {(user?.role!=='employee'||user.permissions?.editContract) && sourceType === 'CUSTOMER' && selectedSale && fullDebt > 0 && (Number(amount) >= fullDebt || discountAmount > 0) && (
               <div className="mt-4 p-4 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-900/50 rounded-xl">
                 <label className="block text-sm font-semibold text-amber-900 dark:text-amber-300 mb-2">
                   🎁 Скидка при полном погашении (опционально)

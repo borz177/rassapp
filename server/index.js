@@ -108,142 +108,12 @@ const PLAN_LIMITS = {
 };
 
 
-// 🔹 Фильтрация данных для сотрудника по allowed_investor_ids
-// 🔥 По умолчанию сотрудник видит только СВОИ записи (createdByUserId === employeeId).
-//    Если счёт/инвестор входит в fullAccessInvestorIds — сотрудник видит ВСЕ записи по нему.
-// Чьи уведомления показываем.
-// Менеджер и админ — только свой ящик.
-// Сотрудник всегда видит адресованное лично ему (поручения), а события по общим данным
-// менеджера — лишь если ему открыт полный доступ хотя бы к одному счёту или инвестору
-// (галочка «Видит все данные по этому счёту», поле full_access_investor_ids).
-// Без неё сотрудник ограничен своими записями, и показывать ему чужие платежи,
-// расходы и договоры в колокольчике было бы шире, чем его доступ к самим данным.
-const notificationAudience = async (user) => {
-  const target = getTargetUserId(user);
-  if (target === user.id) return [target];
+// Личная лента и состояние прочтения у каждого сотрудника свои.
+const notificationAudience = async user => [user.id];
+const {createEmployeePolicy,employeeView,filterDataForEmployee,validEmployeeGrants}=require('./employeePolicy');
+const employeeActions=require('./employeeActions');
+const {employeeRights}=require('../shared/employeeAccess.js');
 
-  try {
-    const res = await pool.query(
-      `SELECT full_access_investor_ids FROM users WHERE id = $1`,
-      [user.id]
-    );
-    const full = res.rows[0]?.full_access_investor_ids;
-    const hasFullAccess = Array.isArray(full) && full.length > 0;
-    return hasFullAccess ? [target, user.id] : [user.id];
-  } catch (e) {
-    // При сбое базы показываем только личные — безопаснее, чем открыть лишнее
-    console.error('❌ notificationAudience error:', e);
-    return [user.id];
-  }
-};
-
-const filterDataForEmployee = (dataByType, allowedInvestorIds, fullAccessInvestorIds, employeeId, permissions) => {
-    // 🛒 Магазин — отдельный раздел, а не часть доступа к счетам: продавцу за
-    // прилавком незачем видеть закупочные цены и остатки, если его туда не
-    // пускали. Право отсутствует у всех, кто заведён до появления магазина, —
-    // и это верно: доступа у них не было.
-    const shopAllowed = !!permissions?.canUseShop;
-    if (!shopAllowed) {
-        dataByType = { ...dataByType };
-        SHOP_DATA_TYPES.forEach(type => { dataByType[type] = []; });
-    }
-
-    // 🔥 Если доступов нет вообще — возвращаем пустоту (безопасность)
-    if (!allowedInvestorIds || allowedInvestorIds.length === 0) {
-        return {
-            ...dataByType,
-            investors: [],
-            accounts: [],
-            sales: [],
-            expenses: [],
-            customers: [], // Сотрудник без прав не видит никого
-            customerRecords: [],
-            // Поручения приходят лично, поэтому доступны и без прав на инвесторов
-            tasks: (dataByType.tasks || []).filter(t => t.assigneeId === employeeId)
-        };
-    }
-
-    const filtered = { ...dataByType };
-
-    // 0. Задачи: сотруднику видны только назначенные ему лично.
-    // Личные задачи менеджера и поручения другим сотрудникам скрыты.
-    filtered.tasks = (filtered.tasks || []).filter(t => t.assigneeId === employeeId);
-    const hasMainAccess = allowedInvestorIds.includes('MAIN_ACCOUNT');
-    const investorIds = allowedInvestorIds.filter(id => id !== 'MAIN_ACCOUNT');
-
-    // 🔒 Полный доступ считаем только по тем пунктам, на которые есть базовый доступ
-    const safeFullAccessIds = (fullAccessInvestorIds || []).filter(id => allowedInvestorIds.includes(id));
-    const hasFullMainAccess = safeFullAccessIds.includes('MAIN_ACCOUNT');
-    const fullAccessInvestorIdsSet = new Set(safeFullAccessIds.filter(id => id !== 'MAIN_ACCOUNT'));
-
-    // 1. Инвесторы: только явно разрешенные
-    filtered.investors = (filtered.investors || []).filter(inv => investorIds.includes(inv.id));
-
-    // 🔒 Принадлежность счёта инвестору: и обычный счёт (ownerId), и общий пул
-    // (poolMemberIds). Раньше проверялся только ownerId — а у пула его нет, участники
-    // лежат в poolMemberIds. Из-за этого пул подпадал под условие «нет ownerId → основной
-    // счёт», и сотрудник с доступом к участнику пула не видел ни сам пул, ни договоры
-    // в нём, сколько бы прав ему ни выдали.
-    const accountBelongsTo = (acc, ids) =>
-        (acc.ownerId && ids.includes(acc.ownerId)) ||
-        (acc.type === 'POOL' && (acc.poolMemberIds || []).some(id => ids.includes(id)));
-
-    // Основным считаем счёт без владельца И не являющийся пулом.
-    const isMainAccount = (acc) => acc.type === 'MAIN' || (!acc.ownerId && acc.type !== 'POOL');
-
-    // 2. Счета: Основной (если есть доступ) ИЛИ счета разрешенных инвесторов / пулы с ними
-    filtered.accounts = (filtered.accounts || []).filter(acc => {
-        if (isMainAccount(acc) && hasMainAccess) return true;
-        return accountBelongsTo(acc, investorIds);
-    });
-
-    // 2.1 Счета с полным доступом (видны ВСЕ записи, не только свои)
-    const fullAccessAccountIds = new Set(
-        filtered.accounts
-            .filter(acc => {
-                if (isMainAccount(acc) && hasFullMainAccess) return true;
-                return accountBelongsTo(acc, [...fullAccessInvestorIdsSet]);
-            })
-            .map(acc => acc.id)
-    );
-
-    // 3. Продажи и расходы: СТРОГО по разрешенным счетам,
-    //    и только свои — если по счёту не выдан полный доступ
-    const allowedAccountIds = new Set(filtered.accounts.map(acc => acc.id));
-    // Совместный договор (Sale.funding) относится ко всем своим счетам
-    const recordAccounts = (record) =>
-        [record.accountId, ...((record.funding || []).map(f => f && f.accountId))].filter(Boolean);
-    const canSeeRecord = (record) => {
-        const ids = recordAccounts(record);
-        if (!ids.some(id => allowedAccountIds.has(id))) return false;
-        if (ids.some(id => fullAccessAccountIds.has(id))) return true;
-        return record.createdByUserId === employeeId;
-    };
-    filtered.sales = (filtered.sales || []).filter(canSeeRecord);
-    filtered.expenses = (filtered.expenses || []).filter(canSeeRecord);
-
-    // 4. 🔥 КЛИЕНТЫ: те, у кого есть продажи на разрешенных счетах, + клиенты, которых сотрудник
-    // сам добавил (иначе только что созданный клиент без договора «пропадает» из списка).
-    const allowedCustomerIds = new Set(filtered.sales.map(s => s.customerId));
-    filtered.customers = (filtered.customers || []).filter(cust => allowedCustomerIds.has(cust.id) || cust.createdByUserId === employeeId);
-    const visibleCustomers = new Set(filtered.customers.map(c=>c.id));
-    const visibleSales = new Set(filtered.sales.map(s=>s.id));
-    filtered.customerRecords = (filtered.customerRecords || []).filter(r=>visibleCustomers.has(r.customerId)&&(!r.saleId||visibleSales.has(r.saleId)));
-
-    return filtered;
-};
-
-/**
- * 🔒 Проверка прав сотрудника при ЗАПИСИ данных.
- *
- * Права canCreate/canEdit/canDelete и список доступных счетов раньше существовали
- * только в интерфейсе: сервер их не смотрел вовсе, поэтому сотрудник без права
- * на удаление спокойно удалял записи прямым запросом к API, а имея id чужого
- * счёта — проводил по нему расходы, хотя сам этот счёт даже не видел.
- * Чтение фильтровалось (filterDataForEmployee), запись — нет.
- *
- * @returns {Promise<{ok: true} | {ok: false, status: number, body: object}>}
- */
 // У части записей логический id одинаков во всех аккаунтах: основной склад у
 // всех «main» — на этот id завязаны остатки товаров, движения без склада и права
 // сотрудников. А id строки в data_items — общий первичный ключ на всю базу.
@@ -254,121 +124,6 @@ const filterDataForEmployee = (dataByType, allowedInvestorIds, fullAccessInvesto
 const OWNER_SCOPED_IDS = { warehouses: new Set(['main']) };
 const storageIdFor = (type, id, ownerId) =>
   OWNER_SCOPED_IDS[type] && OWNER_SCOPED_IDS[type].has(id) ? `${id}:${ownerId}` : id;
-
-const checkEmployeeWriteAccess = async ({ user, type, itemId, accountId, isDelete, item }) => {
-  if (user.role !== 'employee') return { ok: true };
-  // Настройки сотрудник правит свои собственные — сюда не относится.
-  if (type === 'settings') return { ok: true };
-
-  const res = await pool.query(
-    'SELECT permissions, allowed_investor_ids, full_access_investor_ids FROM users WHERE id = $1',
-    [user.id]
-  );
-  const row = res.rows[0];
-  if (!row) return { ok: false, status: 403, body: { msg: 'Профиль сотрудника не найден' } };
-
-  const perms = (typeof row.permissions === 'string' ? JSON.parse(row.permissions) : row.permissions) || {};
-
-  // 1. Права на действие. Создание отличаем от правки по факту существования записи.
-  if (isDelete) {
-    if (!perms.canDelete) {
-      return { ok: false, status: 403, body: { msg: 'Нет прав на удаление' } };
-    }
-  } else {
-    // Существование ищем в своём аккаунте: чужая строка с тем же id не делает
-    // нашу запись «правкой».
-    const ownerId = getTargetUserId(user);
-    const existing = await pool.query(
-      'SELECT 1 FROM data_items WHERE id = $1 AND user_id = $2',
-      [storageIdFor(type, itemId, ownerId), ownerId]
-    );
-    const isNew = existing.rowCount === 0;
-    if (isNew && !perms.canCreate) {
-      return { ok: false, status: 403, body: { msg: 'Нет прав на создание записей' } };
-    }
-    if (!isNew && !perms.canEdit) {
-      return { ok: false, status: 403, body: { msg: 'Нет прав на изменение записей' } };
-    }
-  }
-
-  // 1.5 Магазин: без права на раздел писать в него нельзя. Проверяем здесь же,
-  //     а не только в интерфейсе — иначе запрет обходится прямым запросом к API.
-  if (SHOP_DATA_TYPES.includes(type) && !perms.canUseShop) {
-    return { ok: false, status: 403, body: { msg: 'Нет доступа к магазину и складу' } };
-  }
-
-  // 1.6 Склады: если сотруднику открыты только некоторые склады, движения по
-  //     другим складам и сами карточки чужих складов ему писать нельзя. Пустой
-  //     список — все склады. Как и в интерфейсе (employeeWarehouseScope в
-  //     src/utils.ts), ограничение действует лишь при нескольких живых складах:
-  //     иначе после архивации склада сотрудник остался бы без работы вовсе.
-  const warehouseScope = Array.isArray(perms.allowedWarehouseIds) && perms.allowedWarehouseIds.length > 0
-    ? perms.allowedWarehouseIds : null;
-  if (warehouseScope && item && (type === 'stockMovements' || type === 'warehouses')) {
-    const whRes = await pool.query(
-      `SELECT data FROM data_items WHERE type = 'warehouses' AND user_id = $1`,
-      [getTargetUserId(user)]
-    );
-    const live = whRes.rows.filter(r => !r.data?.isArchived).map(r => r.data);
-    // Пока основным не назначен свой склад, в списке есть ещё один — подставной
-    // «Основной», на котором лежит товар, заведённый до складов (listedWarehouses
-    // в src/utils.ts). Он такой же склад, как остальные: без него первый же
-    // новый склад отключал бы проверку прав.
-    const liveCount = live.length + (live.some(w => w?.isMain || w?.id === 'main') ? 0 : 1);
-    if (liveCount > 1) {
-      const outside = (warehouseId) => !warehouseScope.includes(warehouseId || 'main');
-      const denied = type === 'warehouses'
-        ? outside(item.id)
-        : outside(item.warehouseId) || (!!item.toWarehouseId && outside(item.toWarehouseId));
-      if (denied) {
-        return { ok: false, status: 403, body: { msg: 'Нет доступа к этому складу' } };
-      }
-    }
-  }
-
-  // 2. Область счетов: писать можно только по счетам, к которым выдан доступ.
-  //    Сопоставление такое же, как при чтении, — с поддержкой пулов.
-  if (accountId) {
-    const allowedIds = parseAllowedInvestorIds(row.allowed_investor_ids);
-    if (allowedIds.length === 0) {
-      return { ok: false, status: 403, body: { msg: 'Нет доступа ни к одному счёту' } };
-    }
-    const hasMainAccess = allowedIds.includes('MAIN_ACCOUNT');
-    const investorIds = allowedIds.filter(id => id !== 'MAIN_ACCOUNT');
-
-    const accRes = await pool.query(
-      `SELECT data FROM data_items WHERE type = 'accounts' AND data->>'id' = $1 LIMIT 1`,
-      [accountId]
-    );
-    const acc = accRes.rows[0]?.data;
-    if (!acc) return { ok: false, status: 403, body: { msg: 'Счёт не найден' } };
-
-    const isMain = acc.type === 'MAIN' || (!acc.ownerId && acc.type !== 'POOL');
-    const belongs = (acc.ownerId && investorIds.includes(acc.ownerId)) ||
-      (acc.type === 'POOL' && (acc.poolMemberIds || []).some(id => investorIds.includes(id)));
-
-    if (!((isMain && hasMainAccess) || belongs)) {
-      return { ok: false, status: 403, body: { msg: 'Нет доступа к этому счёту' } };
-    }
-  }
-
-  return { ok: true };
-};
-
-// 🔹 ХЕЛПЕР: Парсинг allowed_investor_ids (может быть строкой JSON или массивом)
-const parseAllowedInvestorIds = (ids) => {
-  if (!ids) return [];
-  if (Array.isArray(ids)) return ids;
-  if (typeof ids === 'string') {
-    try {
-      const parsed = JSON.parse(ids);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  }
-  return [];
-};
 
 // ✅ ХЕЛПЕР: Проверка платежа на дубликат
 const checkPaymentDuplicate = async (saleData, amount, date, excludePaymentId = null) => {
@@ -1045,6 +800,8 @@ const poolTransactions = require('./pools/transactions').createPoolTransactions(
   connectionString: process.env.DATABASE_URL || undefined,
 }));
 const pool = poolTransactions.db;
+const employeePolicy=createEmployeePolicy(pool,storageIdFor);
+const checkEmployeeWriteAccess=employeePolicy.check;
 const { settleInvestorCash } = require('./investorCash');
 const cashDeps = {pool, getSubscriptionState, getInvestorLimitState};
 let settlingCash = false;
@@ -1088,6 +845,7 @@ const initDB = async () => {
       );
     `);
 
+    await employeeActions.ensure(pool);
     // Ensure subscription column exists (Migration for existing DBs)
     await pool.query(`
       DO $$
@@ -1548,7 +1306,7 @@ initDB()
   .catch(e => console.error('❌ ensureApiTables:', e.message));
 
 // --- MIDDLEWARE ---
-const auth = (req, res, next) => {
+const auth = async (req, res, next) => {
   const token = req.header('x-auth-token');
   if (!token) return res.status(401).json({ code: 'NO_TOKEN', msg: 'Нет токена' });
 
@@ -1568,6 +1326,23 @@ if (e.name === 'TokenExpiredError') {
     return res.status(401).json({ code: 'INVALID_TOKEN', msg: 'Невалидный токен' });
   }
 
+  if(decoded.role==='employee'){
+    try {
+      const current=await employeePolicy.profile(decoded);
+      if(!current) return res.status(401).json({code:'INVALID_TOKEN',msg:'Доступ сотрудника отозван.'});
+      req.user.access=current;
+      const rights=employeeRights(current.permissions);
+      const path=(req.baseUrl+req.path).toLowerCase().replace(/\/+$/,'');
+      if(path==='/api/user/data' || path==='/api/user/whatsapp' || path==='/api/ai/assistant/guarantor-photo' ||
+         (path==='/api/ai/passport' && !rights.documents) ||
+         (path==='/api/upload/product-image' && !(rights.canUseShop && rights.shopWrite)) ||
+         (path==='/api/upload/document' && !(rights.documents && (rights.editCustomer || (req.method==='POST' && rights.createCustomer)))) ||
+         (path.startsWith('/api/integrations/whatsapp/') && (!rights.whatsapp ||
+           !['/api/integrations/whatsapp/send-document','/api/integrations/whatsapp/send-reminder'].includes(path))))
+        return res.status(403).json({msg:'Доступ ограничен владельцем.'});
+    } catch {return res.status(503).json({msg:'Не удалось проверить доступ.'});}
+  }
+
   // Скользящий срок: кто пользуется приложением, тот не вылетает. Токену старше
   // недели выдаём новый на полные 90 дней (заголовок x-renewed-token, клиент
   // его сохраняет). Данные для нового берём из базы, а не из старого токена:
@@ -1578,7 +1353,7 @@ if (e.name === 'TokenExpiredError') {
     .then(r => {
       const u = r.rows[0];
       if (u) {
-        const fresh = jwt.sign({ id: u.id, role: u.role, managerId: u.manager_id }, JWT_SECRET, { expiresIn: '90d' });
+        const fresh = jwt.sign({ id: u.id, role: u.role, managerId: u.manager_id, employeeSession:decoded.employeeSession }, JWT_SECRET, { expiresIn: '90d' });
         res.setHeader('x-renewed-token', fresh);
       }
     })
@@ -2236,8 +2011,19 @@ const waDocumentLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+async function employeeRecipient(req) {
+  if(req.user.role!=='employee') return true;
+  if(!employeeRights(req.user.access.permissions).whatsapp) return false;
+  const normalize=phone=>String(phone||'').replace(/\D/g,'').replace(/^8(?=\d{10}$)/,'7');
+  const target=normalize(req.body.phone);
+  if(!target) return false;
+  const visible=await employeePolicy.visibleCustomers(req.user,req.user.access);
+  return visible.some(c=>(!req.body.customerId||req.body.customerId===c.id) &&
+    [c.phone,...(c.extraPhones||[]).map(x=>x.phone)].some(phone=>normalize(phone)===target));
+}
 app.post('/api/integrations/whatsapp/send-document', auth, waDocumentLimiter, async (req, res) => {
   try {
+    if(!await employeeRecipient(req)) return res.status(403).json({error:'Нет доступа к отправке этому клиенту.'});
     const userId = getTargetUserId(req.user);
     const { settings } = await readWaSettings(userId);
     if (settings?.provider !== 'builtin' || !settings.enabled) {
@@ -2300,6 +2086,7 @@ const massReminderLimiter = rateLimit({
  */
 app.post('/api/integrations/whatsapp/send-reminder', auth, reminderLimiter, async (req, res) => {
   try {
+    if(!await employeeRecipient(req)) return res.status(403).json({error:'Нет доступа к отправке этому клиенту.'});
     const {
       customerId,
       phone,
@@ -2318,7 +2105,7 @@ app.post('/api/integrations/whatsapp/send-reminder', auth, reminderLimiter, asyn
       // 🔹 totalToPay больше не нужен — ИТОГО = только долг
     } = req.body;
 
-    const userId = req.user.id;
+    const userId = getTargetUserId(req.user);
 
     // 🔹 1. Валидация
     if (!phone || !customerName || overdueAmount === undefined) {
@@ -3235,7 +3022,7 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
             }
         }
 
-        const token = jwt.sign({ id: user.id, role: user.role, managerId: user.manager_id }, JWT_SECRET, { expiresIn: '90d' });
+        const token = jwt.sign({ id: user.id, role: user.role, managerId: user.manager_id, employeeSession:user.employee_session }, JWT_SECRET, { expiresIn: '90d' });
         
         res.json({
             token,
@@ -3386,6 +3173,14 @@ app.post('/api/user/subscription', auth, async (req, res) => {
 });
 
 
+const teamActions=employeeActions.createActions({db:pool,policy:employeePolicy,pools:poolAccountingService,getSubscriptionState,getInvestorLimitState,notify:createNotification});
+app.get('/api/team/access',auth,(req,res)=>{
+  if(req.user.role!=='employee') return res.sendStatus(403);
+  res.set('Cache-Control','private, no-store').json({employeeId:req.user.id,employeeAccess:req.user.access});
+});
+app.get('/api/team/actions',auth,teamActions.handle);
+app.post('/api/team/actions',auth,poolTransactions.middleware,teamActions.handle);
+
 app.get('/api/data', auth, async (req, res) => {
   try {
     const targetUserId = getTargetUserId(req.user);
@@ -3529,6 +3324,7 @@ app.get('/api/data', auth, async (req, res) => {
         name: u.name,
         email: u.email,
         role: u.role,
+        blocked:!!u.blocked, lastLogin:u.last_seen_at,
         permissions: u.permissions,
         allowedInvestorIds: u.allowed_investor_ids,
         fullAccessInvestorIds: u.full_access_investor_ids,
@@ -3548,17 +3344,26 @@ app.get('/api/data', auth, async (req, res) => {
     // поэтому фильтрация раньше никогда не срабатывала — сотрудник видел весь датасет менеджера.
     // Теперь берём актуальные права доступа прямо из БД.
     if (req.user.role === 'employee') {
-      const empResult = await pool.query(
-        'SELECT permissions, allowed_investor_ids, full_access_investor_ids FROM users WHERE id = $1',
-        [req.user.id]
-      );
-      const allowedIds = parseAllowedInvestorIds(empResult.rows[0]?.allowed_investor_ids);
-      const fullAccessIds = parseAllowedInvestorIds(empResult.rows[0]?.full_access_investor_ids);
-      const rawPerms = empResult.rows[0]?.permissions;
-      const empPerms = (typeof rawPerms === 'string' ? JSON.parse(rawPerms) : rawPerms) || {};
-      finalResult = filterDataForEmployee(finalResult, allowedIds, fullAccessIds, req.user.id, empPerms);
+      const access=await employeePolicy.profile(req.user);
+      if(!access) return res.status(401).json({code:'INVALID_TOKEN'});
+      finalResult=filterDataForEmployee(finalResult,access.allowedInvestorIds,access.fullAccessInvestorIds,req.user.id,access.permissions);
+      if(employeeRights(access.permissions).balance) {
+        const {computeAccountBalances}=require('../shared/accountBalances.js');
+        const {expandFundedSales}=await getFundingModule();
+        const {employeeScope}=require('../shared/employeeAccess.js');
+        const {levels}=employeeScope(finalResult.accounts,access.allowedInvestorIds,access.fullAccessInvestorIds,req.user.id,access.permissions);
+        const permitted=result.accounts.filter(a=>levels.get(a.id)===2);
+        const amounts=computeAccountBalances(permitted,expandFundedSales(result.sales),result.expenses,result.retailSales);
+        for(const a of finalResult.accounts) if(levels.get(a.id)===2) a.employeeBalance=amounts[a.id];
+      }
+      res.set('Cache-Control','private, no-store');
+      finalResult.employeeAccess=access;
+      finalResult.employeeId=req.user.id;
+      if(employeeRights(access.permissions).whatsapp) {
+        const {settings}=await readWaSettings(targetUserId);
+        if(settings?.enabled && settings.provider==='builtin') finalResult.settings.whatsapp={enabled:true,provider:'builtin'};
+      }
     }
-
     if(req.user.role==='employee') finalResult.accounts=finalResult.accounts.map(a=>require('./pools/view').poolAccountForViewer(a,req.user));
 
     // 🔒 Кто из инвесторов сверх лимита тарифа. Считаем на сервере и отдаём готовым списком,
@@ -3566,8 +3371,8 @@ app.get('/api/data', auth, async (req, res) => {
     try {
       const { limit, lockedIds, lockedAccountIds } = await getInvestorLimitState(targetUserId);
       finalResult.investorLimit = limit;
-      finalResult.lockedInvestorIds = lockedIds;
-      finalResult.lockedAccountIds = lockedAccountIds || [];
+      finalResult.lockedInvestorIds = req.user.role==='employee'?lockedIds.filter(id=>finalResult.investors.some(i=>i.id===id)):lockedIds;
+      finalResult.lockedAccountIds = req.user.role==='employee'?lockedAccountIds.filter(id=>finalResult.accounts.some(a=>a.id===id)):lockedAccountIds || [];
     } catch (e) {
       console.error('⚠️ Не удалось вычислить лимит инвесторов:', e.message);
       finalResult.lockedInvestorIds = [];
@@ -3612,7 +3417,7 @@ app.head('/api/health', (req, res) => {
 
 app.patch('/api/data/sales/:id/guarantor', auth, poolTransactions.middleware, require('./saleGuarantor').createGuarantorHandler({pool,getTargetUserId,canAccessUserData,getSubscriptionState,checkEmployeeWriteAccess}));
 
-const customerRecordHandlers=require('./customerRecords').createCustomerRecordHandlers({pool,getTargetUserId,canAccessUserData,getSubscriptionState,filterDataForEmployee});
+const customerRecordHandlers=require('./customerRecords').createCustomerRecordHandlers({pool,getTargetUserId,canAccessUserData,getSubscriptionState,filterDataForEmployee,logEmployee:employeeActions.log});
 app.post('/api/data/customerRecords',auth,customerRecordHandlers.save);
 app.delete('/api/data/customerRecords/:id',auth,customerRecordHandlers.remove);
 
@@ -3623,7 +3428,7 @@ app.post('/api/data/:type', auth, poolTransactions.middleware, async (req, res) 
       return res.status(400).json({ error: 'Недопустимый тип данных' });
     }
 
-    const itemData = req.body;
+    let itemData = req.body;
 
     // 🔹 ЗАЩИТА: проверяем, что данные — объект, а не массив или пустота
     if (!itemData || typeof itemData !== 'object' || Array.isArray(itemData)) {
@@ -3638,7 +3443,7 @@ app.post('/api/data/:type', auth, poolTransactions.middleware, async (req, res) 
 
     let targetUserId = getTargetUserId(req.user);
     const poolPrevious = (await pool.query('SELECT data FROM data_items WHERE user_id=$1 AND type=$2 AND id=$3', [targetUserId,type,itemData.id])).rows[0]?.data;
-    await poolAccountingService.guardWrite(targetUserId,type,itemData,poolPrevious);
+
 
     if (!canAccessUserData(req.user, targetUserId)) {
       return res.status(403).json({ error: 'Доступ запрещён' });
@@ -3665,6 +3470,9 @@ app.post('/api/data/:type', auth, poolTransactions.middleware, async (req, res) 
       user: req.user, type, itemId: itemData.id, accountId: itemData.accountId, isDelete: false, item: itemData
     });
     if (!empCheck.ok) return res.status(empCheck.status).json(empCheck.body);
+    if(empCheck.action==='retry') return res.json(employeeView(type,empCheck.item,empCheck.permissions));
+    if(empCheck.item) itemData=empCheck.item;
+    await poolAccountingService.guardWrite(targetUserId,type,itemData,poolPrevious);
 
     // 🔒 Вторая печатная форма договора — со «Стандарта». Настройки НЕ отклоняем
     // целиком, а возвращаем форму к базовой: настройки сохраняются одним объектом,
@@ -3819,8 +3627,8 @@ app.post('/api/data/:type', auth, poolTransactions.middleware, async (req, res) 
     // 🔥 Проверка лимита договоров
     if (type === 'sales' && itemData.status !== 'DELETED') {
       const exists = await pool.query(
-        `SELECT data FROM data_items WHERE id = $1 AND type = 'sales'`,
-        [itemData.id]
+        `SELECT data FROM data_items WHERE id = $1 AND type = 'sales' AND user_id=$2`,
+        [itemData.id,targetUserId]
       );
       const action = exists.rows.length > 0 ? 'update' : 'create';
       saleNotifyContext = { action, existingSale: exists.rows[0]?.data || null };
@@ -3866,13 +3674,7 @@ app.post('/api/data/:type', auth, poolTransactions.middleware, async (req, res) 
         if (new Set(own.rows.map(r => r.id)).size !== new Set(ids).size) {
           return res.status(400).json({ msg: 'Счёт закупа не найден.' });
         }
-        // Сотрудник тратит деньги только тех счетов, к которым у него доступ
-        for (const accId of ids.slice(1)) {
-          const accCheck = await checkEmployeeWriteAccess({
-            user: req.user, type, itemId: itemData.id, accountId: accId, isDelete: false, item: itemData
-          });
-          if (!accCheck.ok) return res.status(accCheck.status).json(accCheck.body);
-        }
+        // Все счета, включая исходные, уже проверены employeePolicy.
       }
       // Доли — всегда по правилам: старая версия приложения могла сменить закуп,
       // счёт или поставщика, ничего не зная о funding
@@ -3964,15 +3766,15 @@ app.post('/api/data/:type', auth, poolTransactions.middleware, async (req, res) 
       ON CONFLICT (id) DO UPDATE SET
         data = ${require('./contractSigning/sellerSignature').protectedSettingsDataSql},
         updated_at = NOW()
-      WHERE data_items.user_id = $2  -- 🔒 Защита: обновляем только свои данные
+      WHERE data_items.user_id = $2 AND data_items.type=$3  -- 🔒 Защита: обновляем только свои данные
     `, [id, targetUserId, type, JSON.stringify(itemData)]);
 
     // 🔹 Возвращаем сохранённые данные (с серверными полями).
     // Только строку своего аккаунта: при совпадении id с чужой записью upsert
     // ничего не меняет, и чтение по одному id отдавало бы чужие данные.
     const savedResult = await pool.query(
-      'SELECT data, updated_at FROM data_items WHERE id = $1 AND user_id = $2',
-      [id, targetUserId]
+      'SELECT data, updated_at FROM data_items WHERE id = $1 AND user_id = $2 AND type=$3',
+      [id, targetUserId,type]
     );
     if (savedResult.rows.length === 0) {
       return res.status(409).json({
@@ -4076,7 +3878,12 @@ app.post('/api/data/:type', auth, poolTransactions.middleware, async (req, res) 
       }
     }
 
-    res.json(savedResult.rows[0]?.data || itemData);
+    const stored=savedResult.rows[0]?.data || itemData;
+    if(req.user.role==='employee'){
+      await employeeActions.log(pool,req.user,empCheck.action,employeeActions.details(type,empCheck.old,stored));
+      return res.json(employeeView(type,stored,empCheck.permissions));
+    }
+    res.json(stored);
   } catch (err) {
     console.error('❌ POST /api/data/:type error:', err);
     res.status(err.status || 500).json({msg:err.status ? err.message : 'Не удалось сохранить данные.'});
@@ -4110,15 +3917,17 @@ app.delete('/api/data/:type/:id', auth, poolTransactions.middleware, async (req,
     // 🔒 Права сотрудника: удаление требует canDelete и доступа к счёту записи.
     // Запись ищем в своём аккаунте — по голому id нашлась бы и чужая.
     const existingRow = await pool.query(
-      'SELECT data FROM data_items WHERE id = ANY($1) AND user_id = $2',
-      [[storageId, id], targetUserId]
+      'SELECT data FROM data_items WHERE id = ANY($1) AND user_id = $2 AND type=$3',
+      [[storageId, id], targetUserId,type]
     );
-    await poolAccountingService.guardWrite(targetUserId,type,null,existingRow.rows[0]?.data,true);
+    if(req.user.role==='employee' && type==='sales') return res.status(403).json({msg:'Удалите договор из карточки рассрочки в обновлённом приложении.'});
     const delCheck = await checkEmployeeWriteAccess({
       user: req.user, type, itemId: id,
       accountId: existingRow.rows[0]?.data?.accountId, isDelete: true, item: existingRow.rows[0]?.data
     });
     if (!delCheck.ok) return res.status(delCheck.status).json(delCheck.body);
+    await poolAccountingService.guardWrite(targetUserId,type,null,existingRow.rows[0]?.data,true);
+    if(req.user.role==='employee') await employeeActions.log(pool,req.user,'delete',employeeActions.details(type,delCheck.old,null));
 
     // 🔒 Та же проверка, что и при записи (POST /api/data/:type): без активной подписки
     // менять данные нельзя. Удаление сюда изначально не попало — получалось, что
@@ -4229,6 +4038,9 @@ app.delete('/api/user/account', auth, async (req, res) => {
     const subs = await client.query('SELECT id FROM users WHERE manager_id = $1', [userId]);
     const allIds = [userId, ...subs.rows.map(r => r.id)];
 
+    await client.query('DELETE FROM employee_requests WHERE owner_id = ANY($1)', [allIds]);
+    await client.query('DELETE FROM employee_events WHERE owner_id = ANY($1)', [allIds]);
+    await client.query('DELETE FROM employee_uploads WHERE owner_id = ANY($1)', [allIds]);
     await client.query('DELETE FROM data_items WHERE user_id = ANY($1)', [allIds]);
     await client.query('DELETE FROM notifications WHERE user_id = ANY($1)', [allIds]);
     await client.query('DELETE FROM push_subscriptions WHERE user_id = ANY($1)', [allIds]);
@@ -4266,6 +4078,7 @@ app.delete('/api/user/account', auth, async (req, res) => {
 
 // Wipe User Data (Reset)
 app.delete('/api/user/data', auth, async (req, res) => {
+  if(req.user.role==='employee') return res.status(403).json({msg:'Только владелец может очистить данные.'});
   try {
     const targetUserId = getTargetUserId(req.user);
 
@@ -4276,6 +4089,9 @@ app.delete('/api/user/data', auth, async (req, res) => {
     await excelImport.ready();
     await pool.query('DELETE FROM excel_imports WHERE user_id=$1',[targetUserId]);
     await pool.query('DELETE FROM data_items WHERE user_id = $1', [targetUserId]);
+    await pool.query('DELETE FROM employee_requests WHERE owner_id=$1',[targetUserId]);
+    await pool.query('DELETE FROM employee_events WHERE owner_id=$1',[targetUserId]);
+    await pool.query('DELETE FROM employee_uploads WHERE owner_id=$1',[targetUserId]);
 
     const accId = `acc_main_${targetUserId}`;
     const accData = { id: accId, userId: targetUserId, name: 'Основной счет', type: 'MAIN' };
@@ -4354,6 +4170,7 @@ app.post('/api/upload/document', auth, upload.single('file'), async (req, res) =
     // 🔹 Сохранение на диск
     const uploadPath = path.join(uploadDir, filename);
     await fs.promises.writeFile(uploadPath, fileBuffer);
+    if(req.user.role==='employee') await pool.query('INSERT INTO employee_uploads(owner_id,employee_id,url) VALUES($1,$2,$3)',[req.user.managerId,req.user.id,'/uploads/documents/'+filename]);
 
     // 🔹 Ответ клиенту
     res.json({
@@ -4382,6 +4199,11 @@ app.post('/api/upload/document', auth, upload.single('file'), async (req, res) =
 // nginx перехватывал /uploads/ своим `location` и отдавал файлы с диска напрямую, вообще
 // не доходя до Node, — паспорта клиентов лежали в открытом доступе по прямой ссылке.
 const userOwnsDocument = async (user, filename) => {
+  if(user.role==='employee') {
+    if(!employeeRights(user.access.permissions).documents) return false;
+    const visible=await employeePolicy.visibleCustomers(user,user.access);
+    return visible.some(c=>c.documents?.some(d=>d.fileUrl==='/uploads/documents/'+filename));
+  }
   if (user.role === 'admin') return true;
   const targetUserId = getTargetUserId(user);
   if (!targetUserId) return false;
@@ -5292,6 +5114,9 @@ app.post('/api/users/manage', auth, require('./profileSecurity').guardSelfCreden
     return res.status(403).json({ msg: 'Permission denied' });
   }
 
+  if(['create','update'].includes(action) && (userData?.role==='employee'||userData?.permissions?.version!==undefined)
+      && !validEmployeeGrants(userData)) return res.status(400).json({msg:'Проверьте права, счета и процент сотрудника.'});
+
   try {
     // ========================================
     // 🔹 ACTION: CREATE
@@ -5359,14 +5184,15 @@ app.post('/api/users/manage', auth, require('./profileSecurity').guardSelfCreden
         }
       }
     } catch (err) {
-      // 🔹 При ошибке проверки — НЕ блокируем пользователя (fail-safe)
       console.error('❌ Limit check error:', err.message);
+      if(role==='employee') return res.status(503).json({msg:'Не удалось проверить тариф. Повторите позже.'});
       // Продолжаем создание, но логируем
     }
   }
 
       // 🔹 Проверка email (регистронезависимая). Храним очищенным: с заглавными
       // («Sher…@») сотрудник потом не мог войти — вход искал адрес в нижнем регистре
+      if(!['employee','investor'].includes(role)) return res.status(403).json({msg:'Недопустимая роль.'});
       const subEmail = normalizeEmail(email);
       if (!isValidEmail(subEmail)) return res.status(400).json({ msg: BAD_EMAIL_MSG });
       const userCheck = await pool.query(
@@ -5436,13 +5262,18 @@ app.post('/api/users/manage', auth, require('./profileSecurity').guardSelfCreden
       }
 
       return res.json({
-        id, name, email, role, managerId: req.user.id, permissions, allowedInvestorIds, fullAccessInvestorIds, phone
+        id, name, email:subEmail, role, managerId: req.user.id, permissions, allowedInvestorIds, fullAccessInvestorIds, phone,profitPercentage,profitBase,profitReducesManager,profitSource,profitSince
       });
     }
 
     if (action === 'delete') {
   const investorId = userData.id;
   const managerId = req.user.id;
+  const removedStaff=await pool.query("DELETE FROM users WHERE id=$1 AND manager_id=$2 AND role='employee'",[investorId,managerId]);
+  if(removedStaff.rowCount){
+    await pool.query('DELETE FROM employee_requests WHERE owner_id=$1 AND employee_id=$2',[managerId,investorId]);
+    return res.json({success:true,id:investorId});
+  }
   try {
     await poolAccountingService.guardMemberDeletion(pool, managerId, investorId);
     const capital = await pool.query(`SELECT 1 FROM data_items WHERE user_id=$1 AND type='accounts'
@@ -5518,6 +5349,7 @@ app.post('/api/users/manage', auth, require('./profileSecurity').guardSelfCreden
     const safePhone = phone?.trim() || null;
 
     // 🔹 COALESCE сохраняет старое значение, если пришло null
+    const newPassword=password?.trim() ? await bcrypt.hash(password,10) : null;
     let query = `UPDATE users SET
       name = COALESCE($1, name),
       email = COALESCE($2, email),
@@ -5530,6 +5362,8 @@ app.post('/api/users/manage', auth, require('./profileSecurity').guardSelfCreden
       profit_reduces_manager = COALESCE($10, profit_reduces_manager),
       profit_source = COALESCE($11, profit_source),
       profit_since = COALESCE($12, profit_since),
+      password = COALESCE($13, password),
+      employee_session = employee_session + CASE WHEN role='employee' AND $13 IS NOT NULL THEN 1 ELSE 0 END,
       updated_at = NOW()
       WHERE id = $7`;
 
@@ -5541,41 +5375,30 @@ app.post('/api/users/manage', auth, require('./profileSecurity').guardSelfCreden
       fullAccessJson,
       safePhone,  // ✅ Пустая строка → NULL → телефон очистится
       id,
-      profitPercentage === undefined || profitPercentage === null || profitPercentage === ''
-        ? null : Number(profitPercentage),
+      profitPercentage === undefined ? null : Number(profitPercentage),
       profitBase || null,
       typeof profitReducesManager === 'boolean' ? profitReducesManager : null,
       profitSource || null,
       // Дата начала: пришла явно — берём её; иначе, если процент включают впервые,
       // проставляем сегодняшний день (COALESCE не тронет уже заполненное значение).
-      profitSince || (Number(profitPercentage) > 0 ? new Date().toISOString().slice(0, 10) : null)
+      profitSince || (Number(profitPercentage) > 0 ? new Date().toISOString().slice(0, 10) : null),newPassword
     ];
 
     // Проверка manager_id только для чужих профилей
     if (!isSelfUpdate) {
-      query += ` AND manager_id = $13`;
+      query += ` AND manager_id = $14`;
       params.push(req.user.id);
     }
 
-    await pool.query(query, params);
-
-    // 🔹 Смена пароля (отдельно, без COALESCE)
-    if (password && password.trim().length > 0) {
-      const salt = await bcrypt.genSalt(10);
-      const hashedPassword = await bcrypt.hash(password, salt);
-      // Менять пароль можно только своему пользователю или самому себе
-      await pool.query(
-        'UPDATE users SET password = $1 WHERE id = $2 AND (manager_id = $3 OR id = $3)',
-        [hashedPassword, id, req.user.id]
-      );
-    }
+    const updated=await pool.query(query, params);
+    if(!updated.rowCount) return res.status(404).json({msg:'Сотрудник не найден.'});
 
     // 🔥 ПОЛУЧАЕМ ОБНОВЛЁННОГО ПОЛЬЗОВАТЕЛЯ С СЕРВЕРА
     const updatedUserResult = await pool.query(
       `SELECT
         id, name, email, phone, role, manager_id,
         permissions, allowed_investor_ids, full_access_investor_ids, subscription,
-        created_at, updated_at
+        created_at, updated_at,profit_percentage,profit_source,profit_base,profit_reduces_manager,profit_since
        FROM users WHERE id = $1`,
       [id]
     );
@@ -5994,7 +5817,7 @@ app.patch('/api/admin/users/:userId/status', adminAuth, async (req, res) => {
     `);
 
     await pool.query(
-      `UPDATE users SET blocked = $1, updated_at = NOW() WHERE id = $2`,
+      `UPDATE users SET blocked = $1, employee_session=employee_session+1, updated_at = NOW() WHERE id = $2`,
       [blocked, userId]
     );
 
@@ -7746,14 +7569,14 @@ app.get('/api/push/public-key', auth, async (req, res) => {
 // Подписать текущее устройство
 app.post('/api/push/subscribe', auth, async (req, res) => {
   try {
-    const targetUserId = getTargetUserId(req.user);
+    const targetUserId = req.user.id;
     const { endpoint, keys } = req.body;
 
     if (!endpoint || !keys?.p256dh || !keys?.auth) {
       return res.status(400).json({ msg: 'Некорректные данные подписки' });
     }
 
-    const featureAccess = await checkFeatureAccess(targetUserId, 'notifications');
+    const featureAccess = await checkFeatureAccess(getTargetUserId(req.user), 'notifications');
     if (!featureAccess.allowed) {
       return res.status(403).json({ msg: featureAccess.msg, hint: featureAccess.hint });
     }
@@ -7776,7 +7599,7 @@ app.post('/api/push/subscribe', auth, async (req, res) => {
 // Отписать устройство
 app.post('/api/push/unsubscribe', auth, async (req, res) => {
   try {
-    const targetUserId = getTargetUserId(req.user);
+    const targetUserId = req.user.id;
     const { endpoint } = req.body;
     if (!endpoint) return res.status(400).json({ msg: 'Отсутствует endpoint' });
 
@@ -7833,13 +7656,13 @@ app.get('/api/push/native-config', auth, async (req, res) => {
 // на телефоне вошли под другим пользователем: уведомления теперь его.
 app.post('/api/push/native/subscribe', auth, async (req, res) => {
   try {
-    const targetUserId = getTargetUserId(req.user);
+    const targetUserId = req.user.id;
     const { token, platform } = req.body || {};
     if (platform !== 'ios' || typeof token !== 'string' || !/^[0-9a-fA-F]{32,200}$/.test(token)) {
       return res.status(400).json({ msg: 'Некорректный токен устройства' });
     }
 
-    const featureAccess = await checkFeatureAccess(targetUserId, 'notifications');
+    const featureAccess = await checkFeatureAccess(getTargetUserId(req.user), 'notifications');
     if (!featureAccess.allowed) {
       return res.status(403).json({ msg: featureAccess.msg, hint: featureAccess.hint });
     }
@@ -7860,7 +7683,7 @@ app.post('/api/push/native/subscribe', auth, async (req, res) => {
 
 app.post('/api/push/native/unsubscribe', auth, async (req, res) => {
   try {
-    const targetUserId = getTargetUserId(req.user);
+    const targetUserId = req.user.id;
     const { token } = req.body || {};
     if (typeof token !== 'string') return res.status(400).json({ msg: 'Отсутствует токен' });
     await pool.query(
@@ -7877,7 +7700,7 @@ app.post('/api/push/native/unsubscribe', auth, async (req, res) => {
 // Список подписанных устройств — для отображения в Настройках
 app.get('/api/push/subscriptions', auth, async (req, res) => {
   try {
-    const targetUserId = getTargetUserId(req.user);
+    const targetUserId = req.user.id;
     // Веб-подписки и токены iPhone вместе: человеку важно число устройств, а не способ доставки
     const result = await pool.query(
       `SELECT id, endpoint, user_agent, created_at FROM push_subscriptions WHERE user_id = $1

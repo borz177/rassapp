@@ -15,7 +15,7 @@ function registerContractSigningRoutes(app,{pool,auth,checkEmployeeWriteAccess,g
     if(!owner)throw Object.assign(new Error('Владелец договора не найден.'),{status:403});
     const current=await signing.source(pool,owner,saleId);
     if(user.role==='employee'){
-      const checked=await checkEmployeeWriteAccess({user:{...req.user,...user,managerId:user.manager_id},type:'sales',itemId:saleId,accountId:current.sale.accountId,item:current.sale,isDelete:false});
+      const checked=await checkEmployeeWriteAccess({user:{...req.user,...user,managerId:user.manager_id},type:'sales',itemId:saleId,accountId:current.sale.accountId,item:current.sale,isDelete:false,purpose:write?"sign":"read"});
       if(!checked.ok)throw Object.assign(new Error(checked.body?.msg||'Нет доступа к договору.'),{status:checked.status||403});
     }
     if(write&&(await getSubscriptionState(owner)).expired)throw Object.assign(new Error('Создание ссылок недоступно после окончания подписки.'),{status:403});

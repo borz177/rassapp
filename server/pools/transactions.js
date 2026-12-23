@@ -49,14 +49,21 @@ function createPoolTransactions(raw) {
                     OR ($2::text IS NOT NULL AND data->>'ownerId'=$2)
                     OR (data->>'ownerId' IS NOT NULL AND (data ? 'reinvestPlan' OR data ? 'cashEntries'))
                 ) LIMIT 1`, [owner, memberId])).rows.length;
-            if (!has && !['accounts', 'investors'].includes(req.params?.type))
+            // Первая передача прибыли создаёт cashEntries. Параллельная выплата
+            // не должна пройти со старым доступным остатком до создания журнала.
+            const payout = req.params?.type === 'expenses' &&
+                (req.body?.payoutType === 'PROFIT' || req.body?.category === 'Моя выплата');
+            const employeeWrite = req.user?.role === 'employee' || req.originalUrl?.toLowerCase().startsWith('/api/team/actions');
+            if (!employeeWrite && !has && !payout && !['accounts', 'investors'].includes(req.params?.type))
                 return next();
             client = await raw.connect();
             await client.query('BEGIN');
             await client.query("SET LOCAL lock_timeout='10s'");
             await client.query("SET LOCAL statement_timeout='30s'");
             await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [owner]);
-            await client.query('SELECT id FROM data_items WHERE user_id=$1 ORDER BY id FOR UPDATE', [owner]);
+            if (has || !employeeWrite) await client.query('SELECT id FROM data_items WHERE user_id=$1 ORDER BY id FOR UPDATE', [owner]);
+            else if (['sales','customers','expenses','products','retailSales','stockMovements','warehouses','tasks'].includes(req.params?.type))
+                await client.query('SELECT id FROM data_items WHERE user_id=$1 AND id=$2 FOR UPDATE',[owner,req.params?.id || req.body?.id]);
             const finish = async (body, empty = false) => { if (ended)
                 return; ended = true; try {
                 await client.query(res.statusCode < 300 ? 'COMMIT' : 'ROLLBACK');

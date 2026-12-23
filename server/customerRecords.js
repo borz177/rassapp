@@ -1,7 +1,7 @@
 const shared = import('../shared/customerRecords.js');
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
-function createCustomerRecordHandlers({pool, getTargetUserId, canAccessUserData, getSubscriptionState, filterDataForEmployee}) {
+function createCustomerRecordHandlers({pool, getTargetUserId, canAccessUserData, getSubscriptionState, filterDataForEmployee, logEmployee}) {
   const access = async (client, user, customerId, saleId, action) => {
     const owner = getTargetUserId(user);
     if (!owner || !['admin','manager','employee'].includes(user.role) || !canAccessUserData(user, owner)) throw fail(403,'Нет доступа к истории общения.');
@@ -58,7 +58,10 @@ function createCustomerRecordHandlers({pool, getTargetUserId, canAccessUserData,
         record.priorPaymentIds=(sale.paymentPlan||[]).filter(p=>p.isPaid&&p.isRealPayment&&mskDay(p.actualDate||p.date)===day).map(p=>p.id);
       }
       const inserted=await client.query("INSERT INTO data_items(id,user_id,type,data,updated_at) VALUES($1,$2,'customerRecords',$3,NOW()) ON CONFLICT(id) DO NOTHING RETURNING data",[record.id,owner,JSON.stringify(record)]);
-      if (inserted.rows.length) return inserted.rows[0].data;
+      if (inserted.rows.length) {
+        await logEmployee?.(client,req.user,'create',{type:'customerRecords',itemId:record.id,title:record.saleTitle});
+        return inserted.rows[0].data;
+      }
       const existing=(await client.query("SELECT data FROM data_items WHERE id=$1 AND user_id=$2 AND type='customerRecords'",[record.id,owner])).rows[0]?.data;
       // Повтор после обрыва связи возвращает ту же запись, не создавая дубль.
       if (!existing || existing.createdByUserId!==req.user.id || existing.customerId!==record.customerId || (existing.saleId||'')!==(saleId||'') || ['kind','text','outcome','amount','dueDate'].some(key=>existing[key]!==content[key])) throw Object.assign(fail(409,'Запись с этим идентификатором уже существует.'),{code:'ID_TAKEN'});
@@ -72,6 +75,7 @@ function createCustomerRecordHandlers({pool, getTargetUserId, canAccessUserData,
       await access(client,req.user,existing.customerId,existing.saleId,'delete');
       if(req.user.role==='employee'&&existing.createdByUserId!==req.user.id)throw fail(403,'Можно удалить только свою запись.');
       await client.query("DELETE FROM data_items WHERE id=$1 AND user_id=$2 AND type='customerRecords'",[req.params.id,owner]);
+      await logEmployee?.(client,req.user,'delete',{type:'customerRecords',itemId:existing.id,title:existing.saleTitle});
       return {success:true,id:req.params.id};
     }),
   };

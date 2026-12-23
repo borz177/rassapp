@@ -410,7 +410,7 @@ export default function PoolAccountingSheet({ account, onClose, onChanged, onMon
                   [owner ? 'Начислено как инвестору' : 'Начислено', balance.earned],
                   ...(manager ? [['За управление', manager.earned], ['Всего начислено', balance.earned + manager.earned]] : []),
                   ['Реинвестировано', balance.reinvested + managementCapital],
-                  ...(managementCapital ? [['Из них за управление', managementCapital]] : []),
+                  ...(managementCapital ? [[owner ? 'Из них за управление' : 'Из прибыли управляющего', managementCapital]] : []),
                   ['Выплачено инвестору', balance.paid],
                   ...(manager ? [['Выплачено за управление', manager.paid]] : []),
                   [owner ? 'К получению как инвестору' : 'К получению', balance.available],

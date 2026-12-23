@@ -38,6 +38,8 @@ interface RetailSaleProps {
   /** Завести клиента прямо из выбора, не уходя из чека */
   /** Клиенты рассрочки: в выборе покупателя они ниже, находятся поиском */
   customerSecondaryIds?: ReadonlySet<string>;
+  canCreateCustomer?:boolean;
+  canSeeDocuments?:boolean;
   onQuickAddCustomer?: (data: NewCustomerData) => Promise<Customer | undefined>;
   onBack: () => void;
   showCents?: boolean;
@@ -70,7 +72,7 @@ const input = 'w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate
  * никому не понадобятся.
  */
 const RetailSale: React.FC<RetailSaleProps> = ({
-  products, customers, accounts, defaultAccountId, warehouseId = DEFAULT_WAREHOUSE_ID, warehouses = [], onQuickAddCustomer, customerSecondaryIds,
+  products, customers, accounts, defaultAccountId, warehouseId = DEFAULT_WAREHOUSE_ID, warehouses = [], onQuickAddCustomer, canCreateCustomer,canSeeDocuments,customerSecondaryIds,
   allowNegativeStock = false, canScanPassport = false,
   existingSales = [], onSubmit, onBack, showCents = false, receipt,
 }) => {
@@ -813,7 +815,7 @@ const RetailSale: React.FC<RetailSaleProps> = ({
       {pickCustomer && (
         <SubPage onClose={closeCustomerPicker}>
           {(close: () => void) => (
-            <SelectionList
+            <SelectionList canCreateCustomer={canCreateCustomer} canSeeDocuments={canSeeDocuments}
               title="Выберите клиента"
               canScanPassport={canScanPassport}
               items={customers.map(c => ({ id: c.id, title: c.name, subtitle: c.phone, phone: c.phone }))}

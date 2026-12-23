@@ -156,14 +156,16 @@ export function ownerHistory(
         rows.push({
           id: row.id,
           date: row.date,
-          title: source === ledger.manager ? 'За управление' : 'Доход с вложений',
+          title: row.kind === 'transfer' ? row.title : source === ledger.manager ? 'За управление' : 'Доход с вложений',
           amount: row.amount,
           kind: 'profit',
-          note: row.productName,
+          note: row.kind === 'transfer' ? row.investorName : row.productName,
         });
       }
     for (const row of source?.expenses || [])
-      if (row.kind === 'other' && !row.includedInAccruals) {
+      if (row.kind === 'reinvestment' && source === ledger.manager && row.investorId !== investor.id) {
+        rows.push({id:row.id, date:row.date, title:row.title, note:row.investorName, kind:'reinvest', amount:-row.amount});
+      } else if (row.kind === 'other' && !row.includedInAccruals) {
         rows.push({ id: row.id, date: row.date, title: row.title, kind: 'profit', amount: -row.amount });
       }
   }

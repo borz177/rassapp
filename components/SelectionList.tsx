@@ -19,6 +19,8 @@ interface SelectionListProps {
   // 🔹 Обновляем тип: добавляем паспортные данные (все необязательные)
   onAddNew: (customerData: NewCustomerData) => unknown;
   /** Распознавание паспорта — только там, где его разрешает тариф */
+  canCreateCustomer?:boolean;
+  canSeeDocuments?:boolean;
   canScanPassport?: boolean;
   watchlistCheck?: WatchlistCheckAccess;
   /**
@@ -32,7 +34,7 @@ interface SelectionListProps {
 }
 
 const SelectionList: React.FC<SelectionListProps> = ({
-  title, items, onSelect, onCancel, onAddNew, canScanPassport = false, watchlistCheck, secondaryIds, secondaryLabel = 'Остальные',
+  title, items, onSelect, onCancel, onAddNew, canCreateCustomer=true, canSeeDocuments=true, canScanPassport = false, watchlistCheck, secondaryIds, secondaryLabel = 'Остальные',
 }) => {
   const [search, setSearch] = useState('');
   const [isCreating, setIsCreating] = useState(false);
@@ -95,12 +97,12 @@ const SelectionList: React.FC<SelectionListProps> = ({
                 </div>
             </div>
 
-            <button
+            {canCreateCustomer && <button
                 onClick={() => setIsCreating(true)}
                 className="w-full py-3 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 rounded-xl font-semibold flex items-center justify-center gap-2 hover:bg-indigo-100 dark:hover:bg-indigo-900/50"
             >
                 {ICONS.AddSmall} Добавить нового клиента
-            </button>
+            </button>}
 
             <div className="flex-1 overflow-y-auto space-y-2">
                 {filteredItems.map(renderItem)}
@@ -124,9 +126,10 @@ const SelectionList: React.FC<SelectionListProps> = ({
 )}
 
       {/* Новый клиент — той же формой, что в «Клиентах» (CustomerFormSheet), листом поверх выбора */}
-      {isCreating && (
+      {canCreateCustomer && isCreating && (
         <CustomerFormSheet
-          canScanPassport={canScanPassport}
+          canSeeDocuments={canSeeDocuments}
+          canScanPassport={canSeeDocuments && canScanPassport}
           watchlistCheck={watchlistCheck}
           onClose={() => setIsCreating(false)}
           onCreate={data => onAddNew(data)}

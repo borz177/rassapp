@@ -11,6 +11,10 @@ function poolAccountForViewer(account, viewer) {
         delete copy.poolAccounting.requests;
     delete copy.poolRequests;
     if (viewer.role === 'investor') {
+        if (copy.poolAccounting?.profitTransfers)
+            copy.poolAccounting.profitTransfers = copy.poolAccounting.profitTransfers.filter(r => r.investorId === viewer.id);
+        if (copy.poolAccounting?.reinvestments)
+            copy.poolAccounting.reinvestments = copy.poolAccounting.reinvestments.filter(r => !r.fromManager || r.investorId === viewer.id);
         const hideOtherDates = row => {
             if (row.investorId === viewer.id) return;
             delete row.previousDate;

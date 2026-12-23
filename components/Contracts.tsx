@@ -1,3 +1,4 @@
+import {canEmployee} from '../shared/employeeAccess';
 import {useAgentScreen} from '../src/agentScreen';
 import { isContractSigningEnabled } from '../shared/contractSigning.js';
 import React, { useMemo, useRef, useState, useEffect, lazy, Suspense } from 'react';
@@ -24,7 +25,7 @@ import ShareDebtorsSheet, { type DebtorRow } from './ShareDebtorsSheet';
 import ShareContractSheet from './ShareContractSheet';
 import { watchlistCanRequestAccess, watchlistCanSubmit, type WatchlistStatus } from '../src/watchlist';
 import { getSellerPhone } from '../src/utils';
-import { contractMetrics, AGING, daysWord, type AgingBucket, type ContractMetrics } from '../src/contractMetrics';
+import { indexContracts, AGING, daysWord, type AgingBucket, type ContractMetrics } from '../src/contractMetrics';
 import { expectedPaymentsInPeriod } from '../src/utils';
 import { useSigningStatuses } from '../src/hooks/useSigningStatuses';
 
@@ -493,6 +494,166 @@ const EMPTY_FILTERS: ContractFilters = {
 const DAY_MS = 86400000;
 const time = (d?: string | null) => (d ? new Date(d).getTime() : 0);
 
+const callCustomer = (phone?: string) => {
+  const digits = (phone || '').replace(/\D/g, '');
+  if (!digits) return;
+  window.location.href = `tel:+${digits.startsWith('8') && digits.length === 11 ? '7' + digits.slice(1) : digits}`;
+};
+const openWhatsApp = (customer: Customer | undefined, sale: Sale, overdue: number) => {
+  const phone = normalizePhoneForWhatsApp(customer?.phone);
+  if (!phone) { alert('У клиента не указан телефон для WhatsApp'); return; }
+  // При просрочке — вежливое напоминание с суммой, иначе просто открыть чат
+  const text = overdue > 0
+    ? `Здравствуйте, ${customer?.name?.split(' ')[1] || customer?.name || ''}! Напоминаем о платеже по рассрочке (${sale.productName}): просрочено ${formatCurrency(overdue)} ₽. Пожалуйста, внесите оплату.`
+    : '';
+  window.open(`https://wa.me/${phone}${text ? `?text=${encodeURIComponent(text)}` : ''}`, '_blank', 'noopener');
+};
+
+interface RowActions {
+  openActionMenu: (sale: Sale) => void;
+  onViewSchedule: ContractsProps['onViewSchedule'];
+  setSelectedSaleForInfo: (sale: Sale) => void;
+}
+
+// При подгрузке следующей порции не пересоздаём уже показанные карточки и свайпы.
+const ContractRow = React.memo(function ContractRow({
+  sale, customer, activeTab, displayNumber, overdueSum, mm, creatorName, signed, readOnly, showCents, actions,
+}: {
+  sale: Sale; customer?: Customer; activeTab: ContractTab; displayNumber: string;
+  overdueSum: number; mm?: ContractMetrics; creatorName?: string; signed: boolean;
+  readOnly: boolean; showCents?: boolean; actions: React.RefObject<RowActions>;
+}) {
+  const isOverdue = activeTab === 'OVERDUE' || overdueSum > 0;
+  const isCompleted = sale.status === 'COMPLETED' || sale.remainingAmount === 0;
+  return (
+    <SwipeRow
+      className="rounded-2xl"
+      left={[{
+        key: 'schedule', label: 'График', tone: 'indigo', onAction: () => actions.current.onViewSchedule(sale),
+        icon: <Calendar size={20} />,
+      }]}
+      right={[
+        ...(customer?.phone ? [{
+          key: 'wa', label: overdueSum > 0 ? 'Напомнить' : 'WhatsApp', tone: 'emerald' as const,
+          onAction: () => openWhatsApp(customer, sale, overdueSum),
+          icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38a9.9 9.9 0 0 0 4.74 1.21h.01c5.46 0 9.91-4.45 9.91-9.91C21.96 6.45 17.5 2 12.04 2Zm5.8 14.06c-.24.68-1.42 1.3-1.95 1.35-.5.05-1.13.22-3.8-.79-3.2-1.26-5.26-4.53-5.42-4.74-.16-.21-1.29-1.72-1.29-3.28s.82-2.33 1.11-2.65c.29-.32.63-.4.84-.4l.6.01c.19.01.45-.07.71.54.26.63.88 2.18.96 2.34.08.16.13.34.03.55-.1.21-.16.34-.32.53-.16.18-.33.41-.48.55-.16.16-.32.33-.14.65.19.32.83 1.37 1.78 2.22 1.23 1.09 2.26 1.43 2.58 1.59.32.16.5.13.69-.08.18-.21.79-.92 1-1.24.21-.32.42-.26.71-.16.29.11 1.83.86 2.14 1.02.32.16.53.24.6.37.08.13.08.76-.16 1.44Z"/></svg>,
+        }, {
+          key: 'call', label: 'Позвонить', tone: 'sky' as const, onAction: () => callCustomer(customer.phone),
+          icon: <Phone size={20} />,
+        }] : []),
+        {
+          key: 'more', label: 'Ещё', tone: 'slate', onAction: () => actions.current.openActionMenu(sale),
+          icon: <MoreVertical size={20} />,
+        },
+      ]}
+    >
+    <div
+      className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm p-3.5 border border-slate-100 dark:border-slate-700 hover:border-blue-200 dark:hover:border-blue-800 hover:shadow transition-all cursor-pointer"
+      onClick={() => actions.current.setSelectedSaleForInfo(sale)}
+    >
+      <div className="flex items-start justify-between gap-2 mb-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="min-w-[34px] h-5.5 px-1 bg-gradient-to-br from-blue-500 to-indigo-500 rounded-lg flex items-center justify-center text-white font-bold text-[10px] shadow-sm shrink-0">
+            {displayNumber}
+          </span>
+          <span className={`px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide rounded-md ${
+            isOverdue ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400' : isCompleted ? 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300' : 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400'
+          }`}>
+            {isOverdue ? 'Просрочено' : isCompleted ? 'Закрыто' : 'Активно'}
+          </span>
+          {signed &&
+            <span className="px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" title="Клиент подписал текущую версию договора">Подписано</span>}
+        </div>
+        {!readOnly && (
+          <button
+            onClick={(e) => { e.stopPropagation(); actions.current.openActionMenu(sale); }}
+            className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded-lg transition-all shrink-0"
+            aria-label="Меню"
+          >
+            <MoreVertical size={16} />
+          </button>
+        )}
+      </div>
+
+      <div className="flex items-start justify-between gap-3 mb-2">
+        <div className="flex-1 min-w-0">
+          <p className="font-semibold text-slate-800 dark:text-white text-sm truncate flex items-center gap-1.5" title={customer?.name}>
+            <span className="truncate">{customer?.name || 'Неизвестно'}</span>
+            {/* Точка, если договор ещё только на этом устройстве. */}
+            <UnsyncedMark id={sale.id} />
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5" title={sale.productName}>
+            {sale.productName}
+          </p>
+          <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-1">
+            {/* Номер договора — тот же, что в журнале склада: одна бумага,
+                один номер, где бы на неё ни смотрели. */}
+            №{displayNumber} • {formatDate(sale.startDate)} • {sale.installments} мес.
+          </p>
+          {/* Просрочка: сколько дней, сколько платежей, когда платил последний раз */}
+          {activeTab === 'OVERDUE' && (() => {
+            if (!mm) return null;
+            return (
+              <p className="text-[11px] text-red-600 dark:text-red-400 mt-1 font-medium">
+                <b>{mm.overdueDays} {daysWord(mm.overdueDays)}</b>
+                {' · '}{mm.missed} {pluralRu(mm.missed, 'платёж', 'платежа', 'платежей')}
+                <span className="text-slate-500 dark:text-slate-400 font-normal">
+                  {' · '}{mm.lastPayment ? `платил ${formatDate(mm.lastPayment)}` : 'платежей не было'}
+                </span>
+              </p>
+            );
+          })()}
+          {creatorName && (
+            <p className="text-[10px] text-indigo-500 dark:text-indigo-400 mt-0.5 flex items-center gap-1">
+              <UserIcon size={10} /> {creatorName}
+            </p>
+          )}
+        </div>
+
+        <div className="text-right shrink-0">
+          <p className={`text-base font-bold ${isOverdue ? 'text-red-600 dark:text-red-400' : 'text-slate-800 dark:text-white'}`}>
+            {formatCurrency(isOverdue ? overdueSum : sale.totalAmount, showCents)} ₽
+          </p>
+        </div>
+      </div>
+
+      {/* Активный: ближайший платёж и полоса выплаты */}
+      {activeTab === 'ACTIVE' && (() => {
+        if (!mm) return null;
+        const soon = mm.nextDue && (time(mm.nextDue.date) - Date.now()) / DAY_MS < 3;
+        return (
+          <div className="mb-2">
+            {mm.nextDue && (
+              <p className={`text-[11px] mb-1.5 ${soon ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-slate-500 dark:text-slate-400'}`}>
+                Следующий платёж {new Date(mm.nextDue.date).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })} · {formatCurrency(mm.nextDue.amount, showCents)} ₽
+                {mm.hadLate && <span className="ml-1.5 text-rose-500 font-semibold">· были опоздания</span>}
+              </p>
+            )}
+            <div className="flex items-center gap-2">
+              <div className="flex-1 h-1.5 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
+                <div className="h-full rounded-full bg-emerald-500" style={{ width: `${mm.paidPercent}%` }} />
+              </div>
+              <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">{mm.paidPercent}%</span>
+            </div>
+          </div>
+        );
+      })()}
+
+      {activeTab !== 'OVERDUE' && !isCompleted && (
+        <div className="flex items-center justify-between pt-2 border-t border-slate-50 dark:border-slate-700">
+          <span className="text-[10px] text-slate-500 dark:text-slate-400">
+            Оплачено: <span className="font-medium text-emerald-600 dark:text-emerald-400">{formatCurrency(sale.totalAmount - sale.remainingAmount, showCents)} ₽</span>
+          </span>
+          <span className="text-[10px] text-slate-500 dark:text-slate-400">
+            Остаток: <span className="font-medium text-slate-700 dark:text-slate-300">{formatCurrency(sale.remainingAmount, showCents)} ₽</span>
+          </span>
+        </div>
+      )}
+    </div>
+    </SwipeRow>
+  );
+});
+
 // ─────────────────────────────────────────────────────────────
 // 📋 Основной компонент Contracts
 // ─────────────────────────────────────────────────────────────
@@ -557,35 +718,36 @@ const [riskAcknowledged, setRiskAcknowledged] = useState(false);
   // договора номер 0050 и в архиве, и в поиске по одному клиенту.
   const contractNo = useMemo(() => contractNumbers(sales, customers), [sales, customers]);
 
-  // Показатели каждого договора — один раз на набор данных (src/contractMetrics.ts)
-  const metrics = useMemo(() => {
-    const map = new Map<string, ContractMetrics>();
-    const now = new Date();
-    sales.forEach(sale => map.set(sale.id, contractMetrics(sale, now)));
-    return map;
-  }, [sales]);
+  const day = new Date().setHours(0, 0, 0, 0);
+  const { groups, starts, overdue, metrics } = useMemo(
+    () => indexContracts(sales, customerById, new Date(day)), [sales, customerById, day]
+  );
+  // После первого кадра готовим показатели открытых договоров короткими
+  // порциями. Без свободного времени вкладка сама вычислит недостающие строки.
+  useEffect(() => {
+    if (parked || !window.requestIdleCallback || groups.ACTIVE.length + groups.OVERDUE.length < 200) return;
+    let index = 0;
+    const prepare = (deadline: IdleDeadline) => {
+      const start = performance.now();
+      const total = groups.OVERDUE.length + groups.ACTIVE.length;
+      while (index < total && deadline.timeRemaining() > 1 && performance.now() - start < 4) {
+        metrics(groups.OVERDUE[index] ?? groups.ACTIVE[index - groups.OVERDUE.length]);
+        index++;
+      }
+      if (index < total) handle = window.requestIdleCallback(prepare);
+    };
+    let handle = window.requestIdleCallback(prepare);
+    return () => window.cancelIdleCallback(handle);
+  }, [groups, metrics, parked]);
+
+  const statusCounts = {
+    ALL: groups.ALL.length, ACTIVE: groups.ACTIVE.length,
+    OVERDUE: groups.OVERDUE.length, ARCHIVE: groups.ARCHIVE.length,
+  };
 
   const { filteredList, beforeAging } = useMemo(() => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const active: Sale[] = [], overdue: Sale[] = [], archive: Sale[] = [];
-    const customerIdSet = new Set(customers.map(c => c.id));
-    const actualSales = sales.filter(sale => customerIdSet.has(sale.customerId));
-
-    actualSales.forEach(sale => {
-      if (sale.status === 'COMPLETED' || sale.remainingAmount === 0) {
-        archive.push(sale);
-        return;
-      }
-      if ((metrics.get(sale.id)?.overdue ?? calculateSaleOverdue(sale)) > 0) overdue.push(sale);
-      else active.push(sale);
-    });
-
-    let list = activeTab === 'ACTIVE' ? active
-      : activeTab === 'OVERDUE' ? overdue
-      : activeTab === 'ARCHIVE' ? archive
-      : actualSales; // 'ALL' — все три категории разом (actualSales уже их полная сумма)
-
+    const today = new Date(day);
+    let list = groups[activeTab];
     if (searchTerm) {
       const lowerTerm = searchTerm.toLowerCase();
       list = list.filter(sale => {
@@ -612,14 +774,14 @@ const [riskAcknowledged, setRiskAcknowledged] = useState(false);
         if (f.dateFrom) a = new Date(`${f.dateFrom}T00:00:00`).getTime();
         if (f.dateTo) b = new Date(`${f.dateTo}T23:59:59`).getTime();
       }
-      list = list.filter(sale => { const t = time(sale.startDate); return t >= a && t <= b; });
+      list = list.filter(sale => { const t = starts.get(sale)!; return t >= a && t <= b; });
     }
 
-    const m = (sale: Sale) => metrics.get(sale.id)!;
+    const m = metrics;
     const todayMs = today.getTime();
     let beforeAging = list;
     if (activeTab === 'OVERDUE') {
-      if (f.overdueFrom) list = list.filter(sale => m(sale).overdue >= f.overdueFrom);
+      if (f.overdueFrom) list = list.filter(sale => overdue.get(sale)! >= f.overdueFrom);
       if (f.missed) list = list.filter(sale => f.missed >= 3 ? m(sale).missed >= 3 : m(sale).missed === f.missed);
       if (f.silentDays) list = list.filter(sale => {
         const last = m(sale).lastPayment;
@@ -644,13 +806,13 @@ const [riskAcknowledged, setRiskAcknowledged] = useState(false);
     }
 
     const name = (sale: Sale) => customerById.get(sale.customerId)?.name || '';
-    const byDate = (a: Sale, b: Sale) => time(b.startDate) - time(a.startDate);
+    const byDate = (a: Sale, b: Sale) => starts.get(b)! - starts.get(a)!;
     const cmp: Record<SortKey, (a: Sale, b: Sale) => number> = {
-      overdue: (a, b) => m(b).overdue - m(a).overdue,
+      overdue: (a, b) => overdue.get(b)! - overdue.get(a)!,
       days: (a, b) => m(b).overdueDays - m(a).overdueDays,
       // Давно не платил: без платежей вообще — первыми, дальше по дате последнего
       last: (a, b) => (time(m(a).lastPayment) || 0) - (time(m(b).lastPayment) || 0),
-      remaining: (a, b) => m(b).remaining - m(a).remaining,
+      remaining: (a, b) => Math.max(0, Number(b.remainingAmount) || 0) - Math.max(0, Number(a.remainingAmount) || 0),
       next: (a, b) => (time(m(a).nextDue?.date) || Infinity) - (time(m(b).nextDue?.date) || Infinity),
       percent: (a, b) => m(b).paidPercent - m(a).paidPercent,
       end: (a, b) => (time(m(a).endDate) || Infinity) - (time(m(b).endDate) || Infinity),
@@ -658,7 +820,7 @@ const [riskAcknowledged, setRiskAcknowledged] = useState(false);
       name: (a, b) => name(a).localeCompare(name(b), 'ru'),
     };
     return { filteredList: [...list].sort((a, b) => cmp[sortKey](a, b) || byDate(a, b)), beforeAging };
-  }, [sales, customers, customerById, activeTab, searchTerm, filters, sortKey, metrics]);
+  }, [groups, starts, overdue, day, customerById, activeTab, searchTerm, filters, sortKey, metrics]);
 
   // Список рисуется частями: 40 строк, дальше — по мере прокрутки
   const { visible: visibleContracts, hasMore: moreContracts, sentinel: contractsSentinel } = useProgressiveList<Sale>(
@@ -670,31 +832,18 @@ const [riskAcknowledged, setRiskAcknowledged] = useState(false);
 
   const totalOverdueSum = useMemo(() => {
     if (activeTab !== 'OVERDUE') return 0;
-    return filteredList.reduce((sum, s) => sum + (metrics.get(s.id)?.overdue ?? calculateSaleOverdue(s)), 0);
-  }, [filteredList, activeTab]);
-
-  // Сколько договоров в каждом статусе — для выбора в заголовке и красной метки
-  const statusCounts = useMemo(() => {
-    const ids = new Set(customers.map(c => c.id));
-    let active = 0, overdue = 0, archive = 0;
-    for (const s of sales) {
-      if (!ids.has(s.customerId)) continue;
-      if (s.status === 'COMPLETED' || s.remainingAmount === 0) archive++;
-      else if ((metrics.get(s.id)?.overdue || 0) > 0) overdue++;
-      else active++;
-    }
-    return { ALL: active + overdue + archive, ACTIVE: active, OVERDUE: overdue, ARCHIVE: archive } as Record<ContractTab, number>;
-  }, [sales, customers, metrics]);
+    return filteredList.reduce((sum, s) => sum + overdue.get(s)!, 0);
+  }, [filteredList, activeTab, overdue]);
 
   // Сводки над списком — по тому, что сейчас отобрано
   const overdueSummary = useMemo(() => {
     if (activeTab !== 'OVERDUE') return null;
-    const rows = filteredList.map(s => ({ sale: s, m: metrics.get(s.id)! }));
+    const rows = filteredList.map(s => ({ sale: s, m: metrics(s) }));
     const clients = new Set(filteredList.map(s => s.customerId)).size;
     const avgDays = rows.length ? Math.round(rows.reduce((sum, r) => sum + r.m.overdueDays, 0) / rows.length) : 0;
     const top = [...rows].sort((a, b) => b.m.overdue - a.m.overdue).slice(0, 3);
     // Сроки — по списку БЕЗ фильтра срока: кнопки показывают, что будет, если нажать
-    const all = beforeAging.map(s => metrics.get(s.id)!);
+    const all = beforeAging.map(s => metrics(s));
     const aging = AGING.map(b => {
       const inBucket = all.filter(m => b.test(m.overdueDays)).map(m => ({ m }));
       return { ...b, count: inBucket.length, sum: inBucket.reduce((sum, r) => sum + r.m.overdue, 0) };
@@ -709,7 +858,7 @@ const [riskAcknowledged, setRiskAcknowledged] = useState(false);
     const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
     let remaining = 0, thisMonth = 0;
     for (const s of filteredList) {
-      remaining += metrics.get(s.id)?.remaining || 0;
+      remaining += metrics(s).remaining;
       thisMonth += expectedPaymentsInPeriod(s, monthStart, monthEnd).reduce((sum, p) => sum + p.amount, 0);
     }
     return { remaining, thisMonth };
@@ -732,7 +881,7 @@ const [riskAcknowledged, setRiskAcknowledged] = useState(false);
   // Список должников нужен только окну «Поделиться» — не собираем его на каждый показ
   const debtorRows: DebtorRow[] = activeTab === 'OVERDUE' && shareOpen ? filteredList.map(s => {
     const c = customerById.get(s.customerId);
-    const mm = metrics.get(s.id)!;
+    const mm = metrics(s);
     return { name: c?.name || 'Без имени', birthDate: c?.birthDate, phone: c?.phone, product: s.productName, days: mm.overdueDays, amount: mm.overdue };
   }) : [];
 
@@ -816,26 +965,7 @@ React.useEffect(() => () => { if (closeTimerRef.current) clearTimeout(closeTimer
 // Меню действий: на телефоне лист снизу, на компьютере окно по центру —
 // координаты кнопки для этого не нужны.
 // Свайп по договору: позвонить, написать в WhatsApp, открыть меню действий
-const callCustomer = (phone?: string) => {
-  const digits = (phone || '').replace(/\D/g, '');
-  if (!digits) return;
-  window.location.href = `tel:+${digits.startsWith('8') && digits.length === 11 ? '7' + digits.slice(1) : digits}`;
-};
-const openWhatsApp = (customer: Customer | undefined, sale: Sale, overdue: number) => {
-  const phone = normalizePhoneForWhatsApp(customer?.phone);
-  if (!phone) { alert('У клиента не указан телефон для WhatsApp'); return; }
-  // При просрочке — вежливое напоминание с суммой, иначе просто открыть чат
-  const text = overdue > 0
-    ? `Здравствуйте, ${customer?.name?.split(' ')[1] || customer?.name || ''}! Напоминаем о платеже по рассрочке (${sale.productName}): просрочено ${formatCurrency(overdue)} ₽. Пожалуйста, внесите оплату.`
-    : '';
-  window.open(`https://wa.me/${phone}${text ? `?text=${encodeURIComponent(text)}` : ''}`, '_blank', 'noopener');
-};
-const openActionMenu = (sale: Sale) =>
-  handleActionClick({ stopPropagation() {} } as unknown as React.MouseEvent, sale);
-
-const handleActionClick = (e: React.MouseEvent, sale: Sale) => {
-  e.stopPropagation();
-
+const openActionMenu = (sale: Sale) => {
   if (activeMenuId === sale.id) {
     closeActionMenu();
     return;
@@ -849,6 +979,12 @@ const handleActionClick = (e: React.MouseEvent, sale: Sale) => {
   setActiveMenuId(sale.id);
   setCurrentMenuSale(sale);
 };
+
+  // Строки получают актуальные обработчики даже при обновлении родителя.
+  const rowActions = useRef<RowActions>({ openActionMenu, onViewSchedule, setSelectedSaleForInfo });
+  React.useLayoutEffect(() => {
+    rowActions.current = { openActionMenu, onViewSchedule, setSelectedSaleForInfo };
+  });
 
   // Удаление подтверждается в этой же модалке: «Удаляем…» → галочка → закрытие.
   // Причину отказа (платежи по графику, долг поставщику, нет прав) onDeleteSale
@@ -911,7 +1047,7 @@ const handleActionClick = (e: React.MouseEvent, sale: Sale) => {
         color: 'text-indigo-500 dark:text-indigo-400', hover: 'hover:bg-indigo-50 dark:hover:bg-indigo-900/30',
         run: () => onViewSchedule(sale),
       },
-      ...(!isEmployee || user?.permissions?.canEdit ? [{
+      ...(canEmployee(user,'editContract') ? [{
         key: 'edit', label: 'Редактировать', icon: <Edit3 size={18} />,
         color: 'text-slate-500 dark:text-slate-400', hover: 'hover:bg-slate-50 dark:hover:bg-slate-700',
         run: () => onEditSale(sale),
@@ -957,7 +1093,7 @@ const handleActionClick = (e: React.MouseEvent, sale: Sale) => {
         },
       }] : []),
     ];
-    const canDelete = !isEmployee || user?.permissions?.canDelete;
+    const canDelete = canEmployee(user,'deleteContract');
 
     const content = (
       <>
@@ -1251,144 +1387,14 @@ useEffect(() => {
             <div className="text-4xl mb-2">📄</div>
             <p className="text-slate-400 dark:text-slate-500 text-sm">Ничего не найдено</p>
           </div>
-        ) : visibleContracts.map((sale) => {
-          const customer = customerById.get(sale.customerId);
-          const overdueSum = metrics.get(sale.id)?.overdue ?? calculateSaleOverdue(sale);
-          const isOverdue = activeTab === 'OVERDUE' || overdueSum > 0;
-          const isCompleted = sale.status === 'COMPLETED' || sale.remainingAmount === 0;
-          const displayNumber = contractNo[sale.id] || '—';
-
-          return (
-            <SwipeRow
-              key={sale.id}
-              className="rounded-2xl"
-              left={[{
-                key: 'schedule', label: 'График', tone: 'indigo', onAction: () => onViewSchedule(sale),
-                icon: <Calendar size={20} />,
-              }]}
-              right={[
-                ...(customer?.phone ? [{
-                  key: 'wa', label: overdueSum > 0 ? 'Напомнить' : 'WhatsApp', tone: 'emerald' as const,
-                  onAction: () => openWhatsApp(customer, sale, overdueSum),
-                  icon: <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38a9.9 9.9 0 0 0 4.74 1.21h.01c5.46 0 9.91-4.45 9.91-9.91C21.96 6.45 17.5 2 12.04 2Zm5.8 14.06c-.24.68-1.42 1.3-1.95 1.35-.5.05-1.13.22-3.8-.79-3.2-1.26-5.26-4.53-5.42-4.74-.16-.21-1.29-1.72-1.29-3.28s.82-2.33 1.11-2.65c.29-.32.63-.4.84-.4l.6.01c.19.01.45-.07.71.54.26.63.88 2.18.96 2.34.08.16.13.34.03.55-.1.21-.16.34-.32.53-.16.18-.33.41-.48.55-.16.16-.32.33-.14.65.19.32.83 1.37 1.78 2.22 1.23 1.09 2.26 1.43 2.58 1.59.32.16.5.13.69-.08.18-.21.79-.92 1-1.24.21-.32.42-.26.71-.16.29.11 1.83.86 2.14 1.02.32.16.53.24.6.37.08.13.08.76-.16 1.44Z"/></svg>,
-                }, {
-                  key: 'call', label: 'Позвонить', tone: 'sky' as const, onAction: () => callCustomer(customer.phone),
-                  icon: <Phone size={20} />,
-                }] : []),
-                {
-                  key: 'more', label: 'Ещё', tone: 'slate', onAction: () => openActionMenu(sale),
-                  icon: <MoreVertical size={20} />,
-                },
-              ]}
-            >
-            <div
-              className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm p-3.5 border border-slate-100 dark:border-slate-700 hover:border-blue-200 dark:hover:border-blue-800 hover:shadow transition-all cursor-pointer"
-              onClick={() => setSelectedSaleForInfo(sale)}
-            >
-              <div className="flex items-start justify-between gap-2 mb-2.5">
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <span className="min-w-[34px] h-5.5 px-1 bg-gradient-to-br from-blue-500 to-indigo-500 rounded-lg flex items-center justify-center text-white font-bold text-[10px] shadow-sm shrink-0">
-                    {displayNumber}
-                  </span>
-                  <span className={`px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide rounded-md ${
-                    isOverdue ? 'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-400' : isCompleted ? 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300' : 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400'
-                  }`}>
-                    {isOverdue ? 'Просрочено' : isCompleted ? 'Закрыто' : 'Активно'}
-                  </span>
-                  {signingStatuses[sale.id]?.status === 'signed' && signingStatuses[sale.id]?.current &&
-                    <span className="px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" title="Клиент подписал текущую версию договора">Подписано</span>}
-                </div>
-                {!readOnly && (
-                  <button
-                    onClick={(e) => { e.stopPropagation(); handleActionClick(e, sale); }}
-                    className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded-lg transition-all shrink-0"
-                    aria-label="Меню"
-                  >
-                    <MoreVertical size={16} />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex items-start justify-between gap-3 mb-2">
-                <div className="flex-1 min-w-0">
-                  <p className="font-semibold text-slate-800 dark:text-white text-sm truncate flex items-center gap-1.5" title={customer?.name}>
-                    <span className="truncate">{customer?.name || 'Неизвестно'}</span>
-                    {/* Точка, если договор ещё только на этом устройстве. */}
-                    <UnsyncedMark id={sale.id} />
-                  </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5" title={sale.productName}>
-                    {sale.productName}
-                  </p>
-                  <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-1">
-                    {/* Номер договора — тот же, что в журнале склада: одна бумага,
-                        один номер, где бы на неё ни смотрели. */}
-                    №{contractNo[sale.id] || '—'} • {formatDate(sale.startDate)} • {sale.installments} мес.
-                  </p>
-                  {/* Просрочка: сколько дней, сколько платежей, когда платил последний раз */}
-                  {activeTab === 'OVERDUE' && (() => {
-                    const mm = metrics.get(sale.id);
-                    if (!mm) return null;
-                    return (
-                      <p className="text-[11px] text-red-600 dark:text-red-400 mt-1 font-medium">
-                        <b>{mm.overdueDays} {daysWord(mm.overdueDays)}</b>
-                        {' · '}{mm.missed} {pluralRu(mm.missed, 'платёж', 'платежа', 'платежей')}
-                        <span className="text-slate-500 dark:text-slate-400 font-normal">
-                          {' · '}{mm.lastPayment ? `платил ${formatDate(mm.lastPayment)}` : 'платежей не было'}
-                        </span>
-                      </p>
-                    );
-                  })()}
-                  {employees.length > 0 && getCreatorName(sale) && (
-                    <p className="text-[10px] text-indigo-500 dark:text-indigo-400 mt-0.5 flex items-center gap-1">
-                      <UserIcon size={10} /> {getCreatorName(sale)}
-                    </p>
-                  )}
-                </div>
-
-                <div className="text-right shrink-0">
-                  <p className={`text-base font-bold ${isOverdue ? 'text-red-600 dark:text-red-400' : 'text-slate-800 dark:text-white'}`}>
-                    {formatCurrency(isOverdue ? overdueSum : sale.totalAmount, appSettings?.showCents)} ₽
-                  </p>
-                </div>
-              </div>
-
-              {/* Активный: ближайший платёж и полоса выплаты */}
-              {activeTab === 'ACTIVE' && (() => {
-                const mm = metrics.get(sale.id);
-                if (!mm) return null;
-                const soon = mm.nextDue && (time(mm.nextDue.date) - Date.now()) / DAY_MS < 3;
-                return (
-                  <div className="mb-2">
-                    {mm.nextDue && (
-                      <p className={`text-[11px] mb-1.5 ${soon ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-slate-500 dark:text-slate-400'}`}>
-                        Следующий платёж {new Date(mm.nextDue.date).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })} · {formatCurrency(mm.nextDue.amount, appSettings?.showCents)} ₽
-                        {mm.hadLate && <span className="ml-1.5 text-rose-500 font-semibold">· были опоздания</span>}
-                      </p>
-                    )}
-                    <div className="flex items-center gap-2">
-                      <div className="flex-1 h-1.5 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
-                        <div className="h-full rounded-full bg-emerald-500" style={{ width: `${mm.paidPercent}%` }} />
-                      </div>
-                      <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">{mm.paidPercent}%</span>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {activeTab !== 'OVERDUE' && !isCompleted && (
-                <div className="flex items-center justify-between pt-2 border-t border-slate-50 dark:border-slate-700">
-                  <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                    Оплачено: <span className="font-medium text-emerald-600 dark:text-emerald-400">{formatCurrency(sale.totalAmount - sale.remainingAmount, appSettings?.showCents)} ₽</span>
-                  </span>
-                  <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                    Остаток: <span className="font-medium text-slate-700 dark:text-slate-300">{formatCurrency(sale.remainingAmount, appSettings?.showCents)} ₽</span>
-                  </span>
-                </div>
-              )}
-            </div>
-            </SwipeRow>
-          );
-        })}
+        ) : visibleContracts.map(sale => (
+          <ContractRow key={sale.id} sale={sale} customer={customerById.get(sale.customerId)}
+            activeTab={activeTab} displayNumber={contractNo[sale.id] || '—'}
+            overdueSum={overdue.get(sale)!} readOnly={readOnly} showCents={appSettings?.showCents}
+            mm={activeTab === 'OVERDUE' || activeTab === 'ACTIVE' ? metrics(sale) : undefined}
+            signed={signingStatuses[sale.id]?.status === 'signed' && !!signingStatuses[sale.id]?.current}
+            creatorName={getCreatorName(sale)} actions={rowActions} />
+        ))}
         {moreContracts && (
           <div ref={contractsSentinel} className="py-4 text-center text-xs text-slate-400">Загружаем ещё…</div>
         )}
@@ -1551,7 +1557,7 @@ useEffect(() => {
       )}
       {shareSale && (() => {
         const c = customers.find(x => x.id === shareSale.customerId);
-        const mm = metrics.get(shareSale.id) || contractMetrics(shareSale);
+        const mm = metrics(shareSale);
         const creator = employees.find(e => e.id === shareSale.createdByUserId);
         const managerPhone = normalizePhoneForWhatsApp(creator?.phone)
           ? creator?.phone

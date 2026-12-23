@@ -68,16 +68,17 @@ const metrics = [
   { key: 'available', label: 'К выводу', icon: WalletMinimal, color: 'bg-slate-600 text-white dark:bg-white/20' },
 ] as const;
 
-export function ProfitTiles({ who, origin, showCents, onOpen, ...values }: {
+export function ProfitTiles({ who, origin, showCents, onOpen, onTransfer, ...values }: {
   who: 'manager' | 'investors'; origin?: string; showCents?: boolean;
   expected: number; received: number; paid: number; available: number;
   onOpen: (view: CashProfitView) => void;
+  onTransfer?: () => void;
 }) {
   const manager = who === 'manager';
   const HeadingIcon = manager ? ChartNoAxesCombined : HandCoins;
   return (
     <section className="space-y-4">
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-3">
         <span className={'flex size-9 shrink-0 items-center justify-center rounded-xl text-white ' + (manager ? 'bg-emerald-600' : 'bg-purple-600')}>
           <HeadingIcon aria-hidden size={21} strokeWidth={1.8}/>
         </span>
@@ -85,6 +86,9 @@ export function ProfitTiles({ who, origin, showCents, onOpen, ...values }: {
           <h3 className="text-xl font-bold text-slate-800 dark:text-white">{manager ? 'Моя прибыль' : 'Прибыль инвестора'}</h3>
           {origin && <p className="break-words text-xs text-slate-500 dark:text-slate-400">От вложений · {origin}</p>}
         </div>
+        {onTransfer && <button type="button" className={cashAction+' ml-auto'} onClick={onTransfer}>
+          <HandCoins aria-hidden size={17}/>Перевести инвестору
+        </button>}
       </div>
       <div className="grid grid-cols-2 gap-3 sm:gap-4">
         {metrics.map(({ key, label, icon: Icon, color }) => {

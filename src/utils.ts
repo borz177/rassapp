@@ -1,3 +1,4 @@
+import {computeAccountBalances as sharedBalances,retailCashIn as sharedRetailCashIn} from '../shared/accountBalances';
 import {contractNumbers as sharedContractNumbers} from '../shared/contractNumbers.js';
 import { parsePhoneNumberFromString, type CountryCode } from 'libphonenumber-js';
 import * as Profit from '../shared/profit.js';
@@ -48,7 +49,7 @@ export const isDownPaymentOf: (sale: Pick<Sale, 'id'>, moneyId?: string) => bool
 export const moneyInProfit: (sale: Pick<Sale, 'id' | 'totalAmount' | 'buyPrice' | 'downPayment'> & { paymentPlan?: Payment[] }, money: { id?: string; amount: number; discountAmount?: number; discountFromProfit?: boolean }, paymentsOnly?: boolean) => number = Profit.moneyInProfit;
 /** Начисления прибыли инвестору по поступлениям на его счёт (экран инвестора, FinUchetGPT) */
 export const investorProfitAccruals: (account: Account | undefined, investors: Investor[], sales: Sale[], investorId: string, paymentsOnly?: boolean, expenses?: Expense[]) =>
-  { id: string; date: string; amount: number; sale: Sale; paymentAmount: number; isDownPayment: boolean; poolMonth?: string; preliminary?: boolean }[] = Profit.investorProfitAccruals;
+  { id: string; date: string; amount: number; sale: Sale; paymentAmount?: number; isDownPayment: boolean; poolMonth?: string; preliminary?: boolean; profitTransfer?: boolean }[] = Profit.investorProfitAccruals;
 /**
  * Начисленная сотруднику премия: от доли менеджера (или всей прибыли — SHARED) в
  * каждом фактическом платеже, по базе CONTRACTS / PAYMENTS / ALL, с даты profitSince.
@@ -480,7 +481,7 @@ export const investorProfitOutflows = (
   const payoutsSum = payouts.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
   const deductionsSum = deductions.reduce((sum, d) => sum + d.amount, 0);
   const reinvested = accounts.reduce((n,a)=>n+Profit.poolReinvested(a,investorId,-Infinity,Profit.isMonthlyPool(a)?Date.now():Infinity)
-    + (a.cashEntries || []).reduce((sum,r)=>sum+(r.kind==='REINVEST' && r.investorId===investorId?r.amount:0),0),0);
+    + (a.cashEntries || []).reduce((sum,r)=>sum+(r.kind==='REINVEST' && !r.fromManager && r.investorId===investorId?r.amount:0),0),0);
   return { payouts, payoutsSum, deductions, deductionsSum, reinvested, total: payoutsSum + deductionsSum + reinvested };
 };
 
@@ -546,7 +547,7 @@ export const employeeWarehouseScope = (
   if (!user || user.role !== 'employee') return null;
   const ids = user.permissions?.allowedWarehouseIds;
   if (!Array.isArray(ids) || ids.length === 0) return null;
-  if (warehouses.filter(w => !w.isArchived).length <= 1) return null;
+
   return ids;
 };
 
@@ -578,7 +579,7 @@ export const scopeRetailSales = (
     }
   });
   return sales.filter(s => {
-    const warehouseId = warehouseBySale.get(s.id);
+    const warehouseId = warehouseBySale.get(s.id) || s.warehouseId;
     return !!warehouseId && scope.includes(warehouseId);
   });
 };
@@ -792,10 +793,7 @@ export const isRetailReturn = (r: RetailSale): boolean => !!r.returnOf;
  * (в долг — ничего, деньги приносят платежи), возврат — минус отданное
  * покупателю. Одна формула для баланса, кассы и ленты операций.
  */
-export const retailCashIn = (r: RetailSale): number => {
-  if (r.returnOf) return -Math.max(0, Number(r.refund ?? -r.total) || 0);
-  return r.isCredit ? 0 : Number(r.total) || 0;
-};
+export const retailCashIn: (r:RetailSale)=>number = sharedRetailCashIn;
 
 /** Сколько штук каждого товара уже вернули по чеку */
 export const retailReturnedQty = (saleId: string, all: RetailSale[]): Record<string, number> => {
@@ -887,44 +885,11 @@ export const buildRetailReturn = (
  * проверить, а ошибка здесь стоит дороже любой другой в приложении.
  */
 export const computeAccountBalances = (
-  accounts: Account[],
-  sales: Sale[],
-  expenses: Expense[],
-  retailSales: RetailSale[] = [],
-): Record<string, number> => {
-  const balances: Record<string, number> = {};
-
-  accounts.forEach(acc => {
-    let total = acc.initialBalance || 0;
-    for (const entry of acc.cashEntries || []) {
-      if (entry.kind === 'IN') total += entry.amount;
-      if (entry.kind === 'OUT') total -= entry.amount;
-    }
-
-    sales.filter(s => s.accountId === acc.id).forEach(s => {
-      total += s.downPayment;
-      // isRealPayment === false — плановая строка графика, а не полученные
-      // деньги: она не должна попадать в кассу.
-      s.paymentPlan.filter(p => p.isPaid && p.isRealPayment !== false).forEach(p => { total += p.amount; });
-    });
-
-    // Возврат (isRefund) уменьшает не кассу, а обязательство: деньги по нему
-    // уже учтены другой записью.
-    total -= expenses
-      .filter(e => e.accountId === acc.id && e.isRefund !== true)
-      .reduce((sum, e) => sum + e.amount, 0);
-
-    retailSales.filter(r => !r.isCancelled).forEach(r => {
-      // Долговой чек денег в кассу не приносит — их приносят платежи по нему,
-      // и приходят они на тот счёт, куда их реально положили.
-      if (r.accountId === acc.id) total += retailCashIn(r);
-      (r.payments || []).forEach(pm => { if (pm.accountId === acc.id) total += pm.amount; });
-    });
-
-    balances[acc.id] = total;
-  });
-
-  return balances;
+  accounts:Account[],sales:Sale[],expenses:Expense[],retailSales:RetailSale[]=[]
+):Record<string,number> => {
+  const values=sharedBalances(accounts,sales,expenses,retailSales) as Record<string,number>;
+  for(const a of accounts) if(Number.isFinite(a.employeeBalance)) values[a.id]=a.employeeBalance!;
+  return values;
 };
 
 

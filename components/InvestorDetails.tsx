@@ -1,4 +1,4 @@
-import {inPoolProfitPeriod,monthlyPoolApplies} from '../shared/profit.js';
+import {inPoolProfitPeriod,monthlyPoolApplies,managerCapitalTransfers} from '../shared/profit.js';
 import { investorPalette } from '../src/investorPalette';
 import { isInvestorDeposit, isInvestorPayout } from '../src/investorHistory';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
@@ -105,6 +105,7 @@ type HistoryOp = {
   productName?: string; customerId?: string; customerName?: string;
   paymentAmount?: number; payoutType?: string; expenseTitle?: string;
   poolMonth?: string;
+  profitTransfer?: boolean;
   /** Начисление с первого взноса — его и называем взносом, остальное платежами */
   isDownPayment?: boolean;
 };
@@ -362,7 +363,8 @@ const InvestorProfile: React.FC<InvestorDetailsProps> = ({
     // Тот же расчёт, что у FinUchetGPT (shared/profit.js)
     const accruals = investorProfitAccruals(account, investors, sales, investor.id, profitFromPaymentsOnly, expenses).map(a => ({
       id: a.id, date: a.date, amount: a.amount, preliminary:a.preliminary,
-      source: a.poolMonth ? `${a.sale.productName}${a.preliminary?' · По данным на сегодня':''}` : `Платеж по '${a.sale.productName}'`,
+      profitTransfer: a.profitTransfer,
+      source: a.profitTransfer ? a.sale.productName : a.poolMonth ? `${a.sale.productName}${a.preliminary?' · По данным на сегодня':''}` : `Платеж по '${a.sale.productName}'`,
       productName: a.sale.productName,
       customerId: a.sale.customerId,
       // У месячного начисления paymentAmount содержит доход всего пула.
@@ -484,6 +486,10 @@ const InvestorProfile: React.FC<InvestorDetailsProps> = ({
   const history = useMemo((): HistoryOp[] => {
     if (!account) return [];
     const ops: HistoryOp[] = [];
+    for (const r of managerCapitalTransfers(account)) if (r.investorId === investor.id) {
+      ops.push({ id:r.id, date:r.date, amount:r.amount, opType:'DEPOSIT', profitTransfer:true,
+        title:r.reversalOf?'Отмена перевода во вложение':'Во вложение от управляющего' });
+    }
 
     sales
       .filter(s => isInvestorDeposit(s, account, investor.id))
@@ -506,7 +512,7 @@ const InvestorProfile: React.FC<InvestorDetailsProps> = ({
       const customerName = customers.find(c => c.id === p.customerId)?.name || '';
       ops.push({
         id: `profit_${p.id}`, date: p.date, amount: p.amount,
-        opType: 'PROFIT', title: p.poolMonth ? p.source : p.productName, poolMonth: p.poolMonth,
+        opType: 'PROFIT', title: p.poolMonth ? p.source : p.productName, poolMonth: p.poolMonth, profitTransfer: p.profitTransfer,
         productName: p.productName, customerId: p.customerId,
         customerName, paymentAmount: p.paymentAmount,
         // Чтобы в ленте операций взнос назывался взносом, а платёж — платежом
@@ -1021,12 +1027,13 @@ const InvestorProfile: React.FC<InvestorDetailsProps> = ({
             const isProfit = op.opType === 'PROFIT';
             const isDeposit = op.opType === 'DEPOSIT';
             const isPayout = op.opType === 'PAYOUT';
-            const isExpanded = !op.poolMonth && expandedOpId === op.id;
+            const expandable = !op.poolMonth && !op.profitTransfer;
+            const isExpanded = expandable && expandedOpId === op.id;
 
             return (
               <div key={op.id} className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
-                <div className={`p-4 flex items-center justify-between ${op.poolMonth ? '' : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700'}`}
-                  onClick={op.poolMonth ? undefined : () => setExpandedOpId(isExpanded ? null : op.id)}>
+                <div className={`p-4 flex items-center justify-between ${expandable ? 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700' : ''}`}
+                  onClick={expandable ? () => setExpandedOpId(isExpanded ? null : op.id) : undefined}>
                   <div className="flex items-center gap-3 min-w-0">
                     <div className={`p-2 rounded-full shrink-0 ${
                       isProfit ? 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400' :
@@ -1043,8 +1050,8 @@ const InvestorProfile: React.FC<InvestorDetailsProps> = ({
                   </div>
                   <div className="flex items-center gap-2 shrink-0 ml-2">
                     <div className="text-right">
-                      <p className={`font-bold text-sm ${isPayout ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                        {isPayout ? '−' : '+'}{formatCurrency(op.amount, appSettings.showCents)} ₽
+                      <p className={`font-bold text-sm ${isPayout || op.amount < 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                        {isPayout ? '−' : op.amount < 0 ? '' : '+'}{formatCurrency(op.amount, appSettings.showCents)} ₽
                       </p>
                       {isProfit && op.paymentAmount && (
                         <p className="text-xs text-slate-400">
@@ -1052,7 +1059,7 @@ const InvestorProfile: React.FC<InvestorDetailsProps> = ({
                         </p>
                       )}
                     </div>
-                    {!op.poolMonth && <span className={`text-slate-300 transition-transform ${isExpanded ? 'rotate-180' : ''}`}>
+                    {expandable && <span className={`text-slate-300 transition-transform ${isExpanded ? 'rotate-180' : ''}`}>
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="6 9 12 15 18 9" /></svg>
                     </span>}
                   </div>

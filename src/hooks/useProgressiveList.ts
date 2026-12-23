@@ -18,12 +18,13 @@ export function useProgressiveList<T>(items: T[], key: string, resetKey: string,
     const saved = shownByKey.get(key);
     return saved && saved.reset === resetKey ? Math.max(step, saved.count) : step;
   });
-  const first = useRef(true);
-  useEffect(() => {
-    // Первый запуск — значение уже взято из памяти
-    if (first.current) { first.current = false; return; }
+  // Сброс до рендера дочерних карточек. Иначе после длинной прокрутки
+  // первый символ поиска создавал весь прежний объём строк ещё на один кадр.
+  const [previousReset, setPreviousReset] = useState(resetKey);
+  if (previousReset !== resetKey) {
+    setPreviousReset(resetKey);
     setCount(step);
-  }, [resetKey, step]);
+  }
   useEffect(() => {
     shownByKey.set(key, { count, reset: resetKey });
   }, [key, count, resetKey]);
@@ -41,7 +42,7 @@ export function useProgressiveList<T>(items: T[], key: string, resetKey: string,
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [hasMore, items.length, step, count]);
+  }, [hasMore, items.length, step, count, resetKey]);
 
   return {
     visible: hasMore ? items.slice(0, count) : items,

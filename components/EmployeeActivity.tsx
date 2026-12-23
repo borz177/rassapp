@@ -7,6 +7,7 @@ import { expandFundedSales } from '../src/funding';
 
 interface EmployeeActivityProps {
   employee: User;
+  profitFromPaymentsOnly?: boolean;
   sales: Sale[];
   expenses: Expense[];
   customers: Customer[];
@@ -66,7 +67,7 @@ type ActivityItem = {
   sub?: string;
 };
 
-const EmployeeActivity: React.FC<EmployeeActivityProps> = ({ employee, sales, expenses, customers, accounts = [], investors = [] , onBack}) => {
+const EmployeeActivity: React.FC<EmployeeActivityProps> = ({ employee, profitFromPaymentsOnly=false, sales, expenses, customers, accounts = [], investors = [] , onBack}) => {
   const [period, setPeriod] = useState<Period>('MONTH');
 
   const customerName = (id: string) => customers.find(c => c.id === id)?.name || 'клиент';
@@ -105,7 +106,7 @@ const EmployeeActivity: React.FC<EmployeeActivityProps> = ({ employee, sales, ex
       expensesSum: myExpenses.reduce((s, e) => s + e.amount, 0),
       // 💰 Премия: начислено по проценту от прибыли и сколько уже выплачено зарплатой
       // Премия — по долям совместных договоров: доля инвесторов у каждого счёта своя
-      profitAccrued: getEmployeeProfitAccrued(employee, expandFundedSales(sales), accounts, investors, { start: from || undefined }),
+      profitAccrued: getEmployeeProfitAccrued(employee, expandFundedSales(sales), accounts, investors, { start: from || undefined }, profitFromPaymentsOnly),
       salaryPaid: getEmployeeSalaryPaid(employee.id, expenses, { start: from || undefined }),
     };
 
@@ -143,7 +144,7 @@ const EmployeeActivity: React.FC<EmployeeActivityProps> = ({ employee, sales, ex
     feed.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
     return { kpi, feed: feed.slice(0, 100) };
-  }, [employee, accounts, investors, period, sales, expenses, customers]);
+  }, [profitFromPaymentsOnly, employee, accounts, investors, period, sales, expenses, customers]);
 
   return (
     <div className="space-y-4 pb-20 animate-fade-in">
@@ -160,7 +161,7 @@ const EmployeeActivity: React.FC<EmployeeActivityProps> = ({ employee, sales, ex
 
       <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
         <span className="opacity-70">{ICONS.Clock}</span>
-        Последний вход: {employee.lastLogin ? formatRelativeTime(employee.lastLogin) : 'нет данных'}
+        Был в сети {employee.lastLogin ? formatRelativeTime(employee.lastLogin) : 'нет данных'}
       </div>
 
       <div className="flex gap-2 overflow-x-auto no-scrollbar">

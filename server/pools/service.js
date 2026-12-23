@@ -21,7 +21,7 @@ function isPoolOpening(data, account) {
         || data.expenses.some(e => e.accountId === account.id)
         || data.retailSales.some(s => s.accountId === account.id)) return false;
     if (config && (config.closed?.length || config.adjustments?.length || config.entryDateAdjustments?.length
-        || config.reinvestments?.length || Object.keys(config.openingTerms?.members || {}).length)) return false;
+        || config.reinvestments?.length || config.profitTransfers?.length || Object.keys(config.openingTerms?.members || {}).length)) return false;
     const deposits = new Map();
     for (const id of account.poolMemberIds || []) {
         const investor = data.investors.find(i => i.id === id);
@@ -47,7 +47,7 @@ function canExtendPoolOpening(data, account, P) {
         || config.adjustments?.length || config.entryDateAdjustments?.some(change =>
             change.months?.length || change.parts?.some(part => Number(part.amount) !== 0)
             || change.managerOrigins?.some(part => Number(part.amount) !== 0)) || config.reinvestments?.length
-        || account.lossEvents?.length) return false;
+        || config.profitTransfers?.length || account.lossEvents?.length) return false;
     if (config.closed.some(report => report.sources?.length || report.costRows?.length || report.issues?.length
         || [report.gross, report.costs, report.distributable, report.carryIn, report.carryOut, report.unallocated,
             ...report.allocations.map(row => row.amount), ...(report.managerAllocations || []).map(row => row.amount)]
@@ -164,6 +164,9 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
             investorBalances[id] = { earned: round(confirmed + pending), confirmed: round(confirmed), pending: round(pending), paid: round(paid), reinvested: round(reinvested), available: round(confirmed + pending - paid - legacyCosts - reinvested) };
         }
         let managerEarned = 0;
+        for (const r of P.profitTransfers(account)) {
+            if (P.poolTime(r.date) <= at) managerEarned -= r.amount;
+        }
         for (const s of ss.filter(s => s.accountId === account.id && s.buyPrice > 0 && s.totalAmount > s.buyPrice))
             for (const p of P.poolMoneyIn(s)) {
                 if (P.poolTime(p.date) > at || P.monthlyPoolApplies(account, p.date) && !account.poolAccounting.excludedSaleIds.includes(s.id))
@@ -725,7 +728,7 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
                         const unchanged = !previous || hash(head(item)) === hash(head(previous));
                         const preservesReceipts = [...oldReceipts].every(([id, p]) =>
                             hash(paymentFields(p)) === hash(paymentFields(incoming.get(id) || {})));
-                        const usedProfit = c.reinvestments?.length || c.adjustments?.length || c.entryDateAdjustments?.length
+                        const usedProfit = c.reinvestments?.length || c.profitTransfers?.length || c.adjustments?.length || c.entryDateAdjustments?.length
                             || a.lossEvents?.length || data.expenses.some(e => touched(e) && (e.fromProfit
                                 || ['PROFIT', 'INVESTMENT'].includes(e.payoutType) || e.category === 'Моя выплата'));
                         if (unchanged && preservesReceipts && !usedProfit
@@ -1196,6 +1199,34 @@ function createPoolService({ pool, checkFeatureAccess, getSubscriptionState, get
                     if (input.fingerprint !== hash(report))
                         fail(409, 'Данные изменились. Обновите расчёт перед закрытием.');
                     await closeReport(data, account, report, changedInvestors, P, now());
+                }
+                else if (action === 'transferProfit') {
+                    if (!P.canReceiveProfit(account, i, now()))
+                        fail(409, 'Выберите действующего инвестора этого пула.');
+                    const amount = money(input.amount);
+                    if (amount <= 0 || amount !== input.amount || input.confirmed !== true || !['PROFIT','CAPITAL'].includes(input.destination))
+                        fail(400, 'Укажите сумму и подтвердите перевод.');
+                    if (input.revision !== (config.revision || 0))
+                        fail(409, 'Данные пула изменились. Откройте перевод заново.');
+                    const at = P.poolTime(stamp);
+                    if (at < floor || (await reports(data, account, at)).some(r => r.issues?.length || r.unallocated > 0))
+                        fail(409, 'Сначала проверьте расчёт пула.');
+                    const totals = await balances(data, account, at);
+                    const limit = P.poolProfitTransfer(null, totals.manager, true).available;
+                    if (!Number.isFinite(limit) || amount > limit)
+                        fail(409, 'Недостаточно подтверждённой прибыли.');
+                    if (input.managerBefore !== totals.manager.available || input.investorBefore !== totals.investors[i.id].available)
+                        fail(409, 'Остатки изменились. Откройте перевод заново.');
+                    const entry = { id: `profit_${input.requestId}`, investorId: i.id, date: stamp, amount };
+                    if (input.destination === 'CAPITAL') {
+                        if (P.capitalLinkedElsewhere(data.accounts, account.id, i.id))
+                            fail(409, 'Вклад связан с другим счётом. Выберите перевод в прибыль.');
+                        if (input.capitalBefore !== i.initialAmount) fail(409, 'Вклад изменился. Откройте перевод заново.');
+                        applyCapital(i, amount, stamp, entry.id);
+                        config.reinvestments.push({ ...entry, fromManager:true, managerAmount:amount });
+                    } else {
+                        (config.profitTransfers ??= []).push(entry);
+                    }
                 }
                 else if (action === 'reinvest' || action === 'ownerPayout') {
                     if (!i) fail(404, 'Инвестор не найден.');
